@@ -39,6 +39,9 @@ const DEFAULT_GOOGLE_APPS_SCRIPT_URL =
 let gasSyncTimer: NodeJS.Timeout | null = null;
 let isGasSyncInFlight = false;
 let firestoreServerSyncTimer: NodeJS.Timeout | null = null;
+let firestoreRealtimeUnsubs: Array<() => void> = [];
+let firestoreRealtimeDebounceTimer: NodeJS.Timeout | null = null;
+let lastFirestoreShardSignature = '';
 let lastGasSyncStatus: {
   ok: boolean;
   timestamp: string | null;
@@ -51,11 +54,72 @@ let lastGasSyncStatus: {
   message: 'Menunggu sinkronisasi otomatis...',
 };
 
+const SERVER_FIRESTORE_SHARDS = [
+  'catalog',
+  'exemplars',
+  'members',
+  'users_data',
+  'circulation',
+  'visits',
+  'settings',
+  'settings_assets',
+] as const;
+
+const SERVER_SETTINGS_MEDIA_KEYS = [
+  'logoUrl',
+  'siteIconUrl',
+  'webLogoUrl',
+  'kopLogoKiriUrl',
+  'kopLogoKananUrl',
+  'ktaLogoUrl',
+  'ktaLogoPemprovUrl',
+  'ktaLogoOsisUrl',
+  'ktaBgImageUrl',
+  'ktaPerpusTtdUrl',
+  'ktaPerpusStempelUrl',
+  'ktaOsisTtdUrl',
+  'ktaOsisStempelUrl',
+  'ktaIdCardTtdUrl',
+  'ktaIdCardStempelUrl',
+  'ttdKepalaSekolahUrl',
+  'stempelKepalaSekolahUrl',
+  'ttdKepalaPerpustakaanUrl',
+  'stempelKepalaPerpustakaanUrl',
+  'publikHeroBgUrl',
+  'publikAboutImgUrl',
+] as const;
+
+let cachedServerFirestoreDb: any = null;
+
+async function getServerFirestoreDb(): Promise<any | null> {
+  if (cachedServerFirestoreDb) return cachedServerFirestoreDb;
+  const rootConfigPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+  const srcConfigPath = path.resolve(process.cwd(), 'src/firebase-applet-config.json');
+  const configPath = fs.existsSync(rootConfigPath) ? rootConfigPath : srcConfigPath;
+  if (!fs.existsSync(configPath)) return null;
+  const firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+  const { initializeApp, getApps } = await import('firebase/app');
+  const { initializeFirestore, getFirestore } = await import('firebase/firestore');
+  const fbApp =
+    getApps().find((a) => a.name === 'published-sync') ||
+    initializeApp(firebaseConfig, 'published-sync');
+  try {
+    cachedServerFirestoreDb = initializeFirestore(
+      fbApp,
+      { experimentalForceLongPolling: true },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    cachedServerFirestoreDb = getFirestore(fbApp, firebaseConfig.firestoreDatabaseId);
+  }
+  return cachedServerFirestoreDb;
+}
+
 /**
- * Pulls and merges all 6 Cloud Firestore shards into the central server database
- * so Draft and Published environments always share identical data.
+ * Pulls and merges all 8 Cloud Firestore shards into the central server database
+ * so Draft and Published environments always share identical settings & data online.
  */
-async function syncDatabaseFromFirestoreToServer(): Promise<{
+async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): Promise<{
   success: boolean;
   message: string;
   counts?: {
@@ -71,37 +135,77 @@ async function syncDatabaseFromFirestoreToServer(): Promise<{
   data?: any;
 }> {
   try {
-    const rootConfigPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    const srcConfigPath = path.resolve(process.cwd(), 'src/firebase-applet-config.json');
-    const configPath = fs.existsSync(rootConfigPath) ? rootConfigPath : srcConfigPath;
-    if (!fs.existsSync(configPath)) {
+    const fsDb = await getServerFirestoreDb();
+    if (!fsDb) {
       return { success: false, message: 'Konfigurasi Firebase tidak ditemukan' };
     }
-    const firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-    const { initializeApp, getApps } = await import('firebase/app');
-    const { getFirestore, doc, getDoc } = await import('firebase/firestore');
-    const fbApp =
-      getApps().find((a) => a.name === 'published-sync') ||
-      initializeApp(firebaseConfig, 'published-sync');
-    const fsDb = getFirestore(fbApp, firebaseConfig.firestoreDatabaseId);
+    const { doc, getDoc } = await import('firebase/firestore');
 
-    const [catSnap, exSnap, memSnap, circSnap, visSnap, settSnap] = await Promise.all([
-      getDoc(doc(fsDb, 'library_shards', 'catalog')),
-      getDoc(doc(fsDb, 'library_shards', 'exemplars')),
-      getDoc(doc(fsDb, 'library_shards', 'members')),
-      getDoc(doc(fsDb, 'library_shards', 'circulation')),
-      getDoc(doc(fsDb, 'library_shards', 'visits')),
-      getDoc(doc(fsDb, 'library_shards', 'settings')),
-    ]);
+    const [catSnap, exSnap, memSnap, usersSnap, circSnap, visSnap, settSnap, settAssetsSnap] =
+      await Promise.all([
+        getDoc(doc(fsDb, 'library_shards', 'catalog')),
+        getDoc(doc(fsDb, 'library_shards', 'exemplars')),
+        getDoc(doc(fsDb, 'library_shards', 'members')),
+        getDoc(doc(fsDb, 'library_shards', 'users_data')),
+        getDoc(doc(fsDb, 'library_shards', 'circulation')),
+        getDoc(doc(fsDb, 'library_shards', 'visits')),
+        getDoc(doc(fsDb, 'library_shards', 'settings')),
+        getDoc(doc(fsDb, 'library_shards', 'settings_assets')),
+      ]);
+
+    const snapSig = [
+      catSnap,
+      exSnap,
+      memSnap,
+      usersSnap,
+      circSnap,
+      visSnap,
+      settSnap,
+      settAssetsSnap,
+    ]
+      .map((s) => {
+        if (!s.exists()) return '0:0';
+        const d = s.data();
+        const ts = typeof d?.updatedAt?.toMillis === 'function' ? d.updatedAt.toMillis() : 0;
+        return `${d?.version || 0}:${ts}`;
+      })
+      .join('|');
+
+    const currentDb = readDatabase() || {};
+    if (!forceWrite && lastFirestoreShardSignature && snapSig === lastFirestoreShardSignature) {
+      return {
+        success: true,
+        message: 'Database server sudah selaras dengan Cloud Firestore.',
+        counts: {
+          buku: (currentDb.buku || []).length,
+          eksemplar: (currentDb.eksemplar || []).length,
+          anggota: (currentDb.anggota || []).length,
+          users: (currentDb.users || []).length,
+          peminjaman: (currentDb.peminjaman || []).length,
+          pengembalian: (currentDb.pengembalian || []).length,
+          denda: (currentDb.denda || []).length,
+          kunjungan: (currentDb.kunjungan || []).length,
+        },
+        data: currentDb,
+      };
+    }
 
     const cat = (catSnap.exists() ? catSnap.data()?.payload : {}) || {};
     const ex = (exSnap.exists() ? exSnap.data()?.payload : {}) || {};
     const mem = (memSnap.exists() ? memSnap.data()?.payload : {}) || {};
+    const usersPayload = (usersSnap.exists() ? usersSnap.data()?.payload : {}) || {};
     const circ = (circSnap.exists() ? circSnap.data()?.payload : {}) || {};
     const vis = (visSnap.exists() ? visSnap.data()?.payload : {}) || {};
     const sett = (settSnap.exists() ? settSnap.data()?.payload?.settings : {}) || {};
-
-    const currentDb = readDatabase() || {};
+    const settDocUpdatedAtMs =
+      settSnap.exists() && typeof settSnap.data()?.updatedAt?.toMillis === 'function'
+        ? settSnap.data().updatedAt.toMillis()
+        : 0;
+    const settAssetsPayload = (settAssetsSnap.exists() ? settAssetsSnap.data()?.payload : {}) || {};
+    const settAssetsDocUpdatedAtMs =
+      settAssetsSnap.exists() && typeof settAssetsSnap.data()?.updatedAt?.toMillis === 'function'
+        ? settAssetsSnap.data().updatedAt.toMillis()
+        : 0;
 
     // 1. Merge Books & Master Data
     const pubBooks = Array.isArray(cat.buku) ? cat.buku : [];
@@ -135,11 +239,17 @@ async function syncDatabaseFromFirestoreToServer(): Promise<{
     }
     currentDb.buku = Array.from(bookMap.values());
 
+    if (Array.isArray(cat.pengarang) && cat.pengarang.length >= (currentDb.pengarang?.length || 0)) {
+      currentDb.pengarang = cat.pengarang;
+    }
+    if (Array.isArray(cat.penerbit) && cat.penerbit.length >= (currentDb.penerbit?.length || 0)) {
+      currentDb.penerbit = cat.penerbit;
+    }
     if (Array.isArray(cat.kategori) && cat.kategori.length > 0) currentDb.kategori = cat.kategori;
     if (Array.isArray(cat.subjek) && cat.subjek.length > 0) currentDb.subjek = cat.subjek;
     if (Array.isArray(cat.rak) && cat.rak.length >= (currentDb.rak?.length || 0)) currentDb.rak = cat.rak;
 
-    // 2. Merge Circulation (Peminjaman, Pengembalian, Denda) by ID so neither Draft nor Published records are lost
+    // 2. Merge Circulation (Peminjaman, Pengembalian, Denda, Reservasi) by ID so neither Draft nor Published records are lost
     const mergeById = (localArr: any[], pubArr: any[]) => {
       const m = new Map();
       for (const item of localArr || []) {
@@ -162,6 +272,9 @@ async function syncDatabaseFromFirestoreToServer(): Promise<{
     }
     if (Array.isArray(circ.denda) && circ.denda.length > 0) {
       currentDb.denda = mergeById(currentDb.denda || [], circ.denda);
+    }
+    if (Array.isArray(circ.reservasiBuku) && circ.reservasiBuku.length > 0) {
+      currentDb.reservasiBuku = mergeById(currentDb.reservasiBuku || [], circ.reservasiBuku);
     }
 
     const activeBarcodes = new Set();
@@ -201,7 +314,7 @@ async function syncDatabaseFromFirestoreToServer(): Promise<{
       };
     });
 
-    // 4. Merge Members (Anggota) & Kelas
+    // 4. Merge Members (Anggota), Kelas & Users (from dedicated users_data shard or legacy members shard)
     const pubMembers = Array.isArray(mem.anggota) ? mem.anggota : [];
     const localMembers = Array.isArray(currentDb.anggota) ? currentDb.anggota : [];
     const memMap = new Map();
@@ -221,6 +334,14 @@ async function syncDatabaseFromFirestoreToServer(): Promise<{
     currentDb.anggota = Array.from(memMap.values());
     if (Array.isArray(mem.kelas) && mem.kelas.length >= (currentDb.kelas?.length || 0)) {
       currentDb.kelas = mem.kelas;
+    }
+    const cloudUsers = Array.isArray(usersPayload.users)
+      ? usersPayload.users
+      : Array.isArray(mem.users)
+      ? mem.users
+      : [];
+    if (cloudUsers.length > 0) {
+      currentDb.users = mergeById(currentDb.users || [], cloudUsers);
     }
 
     // 5. Merge Visits (Kunjungan), Request Buku & Logs by ID so visits from both Draft and Published are preserved
@@ -253,21 +374,32 @@ async function syncDatabaseFromFirestoreToServer(): Promise<{
     mergedLogs.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
     currentDb.logs = mergedLogs.slice(0, 1000);
 
-    // 6. Timestamp-aware Settings Sync between Draft & Deployed:
-    // Merge Cloud settings whenever Cloud has a strictly newer _settingsUpdatedAt timestamp or server has no settings yet,
-    // while preserving any non-empty high-res logo URLs stored locally.
+    // 6. Exact Timestamp-Aware Settings + Settings Assets Sync between Draft & Deployed (NEVER stamp Date.now()!)
     const localSettingsTime = Number(currentDb.settings?._settingsUpdatedAt || 0);
     const cloudSettingsTime = Number(sett?._settingsUpdatedAt || 0);
-    if (!currentDb.settings || Object.keys(currentDb.settings).length <= 1 || cloudSettingsTime > localSettingsTime) {
+    const effectiveCloudTime = Math.max(cloudSettingsTime, settDocUpdatedAtMs || 0);
+    if (
+      sett &&
+      Object.keys(sett).length > 0 &&
+      (!currentDb.settings ||
+        Object.keys(currentDb.settings).length <= 1 ||
+        localSettingsTime === 0 ||
+        effectiveCloudTime > localSettingsTime)
+    ) {
+      const preservedMedia: Record<string, string> = {};
+      for (const mediaKey of SERVER_SETTINGS_MEDIA_KEYS) {
+        const incomingVal = sett?.[mediaKey];
+        const localVal = currentDb.settings?.[mediaKey];
+        preservedMedia[mediaKey] =
+          typeof incomingVal === 'string' && incomingVal.trim().length > 0
+            ? incomingVal
+            : localVal || '';
+      }
       currentDb.settings = {
         ...(currentDb.settings || {}),
         ...sett,
-        _settingsUpdatedAt: Math.max(localSettingsTime, cloudSettingsTime, Date.now()),
-        webLogoUrl: sett?.webLogoUrl || currentDb.settings?.webLogoUrl || '',
-        ktaLogoUrl: sett?.ktaLogoUrl || currentDb.settings?.ktaLogoUrl || '',
-        kopLogoKiriUrl: sett?.kopLogoKiriUrl || currentDb.settings?.kopLogoKiriUrl || '',
-        kopLogoKananUrl: sett?.kopLogoKananUrl || currentDb.settings?.kopLogoKananUrl || '',
-        ktaBgImageUrl: sett?.ktaBgImageUrl || currentDb.settings?.ktaBgImageUrl || '',
+        ...preservedMedia,
+        _settingsUpdatedAt: effectiveCloudTime || localSettingsTime,
         googleAppsScriptUrl:
           sett?.googleAppsScriptUrl ||
           currentDb.settings?.googleAppsScriptUrl ||
@@ -275,13 +407,33 @@ async function syncDatabaseFromFirestoreToServer(): Promise<{
       };
     }
 
-    currentDb._revision = Date.now();
+    // Apply synced settings_assets logos/stamps/hero images whenever newer or missing locally
+    const cloudAssets = (settAssetsPayload?.assets as Record<string, string>) || {};
+    const assetsUpdatedAt = Math.max(
+      Number(settAssetsPayload?._settingsAssetsUpdatedAt || 0),
+      settAssetsDocUpdatedAtMs || 0
+    );
+    if (cloudAssets && typeof cloudAssets === 'object' && Object.keys(cloudAssets).length > 0) {
+      currentDb.settings = currentDb.settings || {};
+      const resolvedSettTime = Number(currentDb.settings._settingsUpdatedAt || 0);
+      for (const mediaKey of SERVER_SETTINGS_MEDIA_KEYS) {
+        const assetVal = cloudAssets[mediaKey];
+        if (typeof assetVal === 'string' && assetVal.trim().length > 0) {
+          if (!currentDb.settings[mediaKey] || assetsUpdatedAt >= resolvedSettTime) {
+            currentDb.settings[mediaKey] = assetVal;
+          }
+        }
+      }
+    }
+
+    lastFirestoreShardSignature = snapSig;
+    currentDb._revision = Math.max(Number(currentDb._revision || 0) + 1, Date.now());
     writeDatabase(currentDb, true);
     broadcastDatabaseUpdate('sync-published', 'SYNCED_FROM_PUBLISHED');
 
     return {
       success: true,
-      message: 'Data dari halaman yang sudah di-publish berhasil diimpor dan disamakan persis dengan draf!',
+      message: 'Data & pengaturan dari Cloud Firestore berhasil disinkronkan secara real-time!',
       counts: {
         buku: (currentDb.buku || []).length,
         eksemplar: (currentDb.eksemplar || []).length,
@@ -299,6 +451,52 @@ async function syncDatabaseFromFirestoreToServer(): Promise<{
       success: false,
       message: err?.message || 'Gagal menyinkronkan data dari Cloud Firestore',
     };
+  }
+}
+
+/**
+ * Starts continuous real-time onSnapshot listeners on all 8 Cloud Firestore shards
+ * so Draft & Deployed servers converge automatically within < 1 second of any change.
+ */
+async function startRealtimeFirestoreServerSync(): Promise<void> {
+  try {
+    const fsDb = await getServerFirestoreDb();
+    if (!fsDb) return;
+    const { doc, onSnapshot } = await import('firebase/firestore');
+
+    // Tear down previous listeners if restarted
+    for (const unsub of firestoreRealtimeUnsubs) {
+      try {
+        unsub();
+      } catch {}
+    }
+    firestoreRealtimeUnsubs = [];
+
+    const triggerCoalescedSync = () => {
+      if (firestoreRealtimeDebounceTimer) clearTimeout(firestoreRealtimeDebounceTimer);
+      firestoreRealtimeDebounceTimer = setTimeout(() => {
+        syncDatabaseFromFirestoreToServer(false).catch(() => {});
+      }, 450);
+    };
+
+    for (const shardId of SERVER_FIRESTORE_SHARDS) {
+      try {
+        const unsub = onSnapshot(
+          doc(fsDb, 'library_shards', shardId),
+          (snap) => {
+            if (snap.exists()) {
+              triggerCoalescedSync();
+            }
+          },
+          () => {
+            // Silently tolerate transient network hiccups; fallback timer & SDK auto-reconnect will resume
+          }
+        );
+        firestoreRealtimeUnsubs.push(unsub);
+      } catch {}
+    }
+  } catch {
+    // Non-fatal: fallback sync timer remains active
   }
 }
 
@@ -788,7 +986,7 @@ app.get('/api/gas-sync/status', (req, res) => {
 
 // POST /api/sync-from-published - Import & synchronize data from Published Firestore shards into Draft Server DB
 app.post('/api/sync-from-published', async (req, res) => {
-  const result = await syncDatabaseFromFirestoreToServer();
+  const result = await syncDatabaseFromFirestoreToServer(true);
   if (result.success) {
     return res.json(result);
   }
@@ -1036,7 +1234,9 @@ app.post('/api/db', (req, res) => {
       // Selalu prioritaskan pengaturan yang paling baru berdasarkan timestamp (_settingsUpdatedAt).
       // Jangan pernah menghapus konfigurasi pengaturan karena login, logout, atau background sync.
       const isExplicitAdminSettingsSave = Boolean(payload._explicitAdminSettingsSave);
+      const isCloudSyncOverride = Boolean(payload._cloudSyncOverride);
       delete payload._explicitAdminSettingsSave;
+      delete payload._cloudSyncOverride;
 
       if (payload.settings && typeof payload.settings === 'object') {
         const existingSettings = existing.settings || {};
@@ -1049,6 +1249,13 @@ app.post('/api/db', (req, res) => {
             ...existingSettings,
             ...payload.settings,
             _settingsUpdatedAt: Math.max(existingSettingsTime, incomingSettingsTime, Date.now()),
+          };
+        } else if (isCloudSyncOverride && incomingSettingsTime >= existingSettingsTime) {
+          // Pembaruan langsung dari Cloud Firestore (Draf <-> Deploy)
+          payload.settings = {
+            ...existingSettings,
+            ...payload.settings,
+            _settingsUpdatedAt: incomingSettingsTime || existingSettingsTime,
           };
         } else if (incomingSettingsTime > existingSettingsTime) {
           // Pengaturan yang masuk lebih baru
@@ -1076,6 +1283,7 @@ app.post('/api/db', (req, res) => {
       );
     } else {
       delete payload._explicitAdminSettingsSave;
+      delete payload._cloudSyncOverride;
       payload._revision = Math.max(Number(payload._revision || 0), Date.now());
     }
 
@@ -5837,13 +6045,14 @@ async function startServer() {
     console.log(`  ➜  Local:   http://localhost:${PORT}/`);
     console.log(`  ➜  Network: http://0.0.0.0:${PORT}/`);
     console.log(`[SIPERPUS SMASA FULL-STACK] Server running at http://localhost:${PORT}\n`);
-    // Sinkronisasi non-destruktif otomatis antara Draf & Deploy melalui Cloud Firestore saat boot dan berkala setiap 5 menit
+    // Sinkronisasi real-time online terus-menerus antara Draf & Deploy melalui Cloud Firestore (onSnapshot + fallback berkala)
     setTimeout(() => {
-      syncDatabaseFromFirestoreToServer().catch(() => {});
-    }, 1500);
+      syncDatabaseFromFirestoreToServer(false).catch(() => {});
+      startRealtimeFirestoreServerSync().catch(() => {});
+    }, 1000);
     if (firestoreServerSyncTimer) clearInterval(firestoreServerSyncTimer);
     firestoreServerSyncTimer = setInterval(() => {
-      syncDatabaseFromFirestoreToServer().catch(() => {});
+      syncDatabaseFromFirestoreToServer(false).catch(() => {});
     }, 5 * 60 * 1000);
   });
 

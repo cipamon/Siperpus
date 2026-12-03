@@ -69,6 +69,9 @@ import pixarBukuTamuIcon from '../assets/images/pixar_buku_tamu_1796269595357.jp
 import pixarCekPinjamIcon from '../assets/images/pixar_cek_pinjam_1796269598425.jpg';
 import pixarRequestBukuIcon from '../assets/images/pixar_request_buku_1796269598752.jpg';
 import pixarInfoAturanIcon from '../assets/images/pixar_info_aturan_1796269599131.jpg';
+import pixarAnggotaAktifIcon from '../assets/images/pixar_anggota_aktif_1796299911071.jpg';
+import pixarHeroFasilitasIcon from '../assets/images/pixar_hero_fasilitas_1796276102760.jpg';
+import pixarLayananDigitalIcon from '../assets/images/pixar_layanan_digital_1796301481717.jpg';
 import {
   resolveBookKategoriId,
   resolveBookKategoriName,
@@ -1360,13 +1363,18 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   setSearchScope('buku');
                   setActiveSection('opac');
                 }}
-                className="bg-white/90 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(37,99,235,0.24)] hover:-translate-y-1 transition-all flex flex-col sm:flex-row items-start sm:items-center gap-2.5 sm:gap-3.5 text-left relative cursor-pointer group"
+                className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(37,99,235,0.26)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-4 text-left relative cursor-pointer group"
               >
-                <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[#2563EB] text-white flex items-center justify-center shrink-0 shadow-md shadow-blue-600/25 group-hover:scale-105 transition-transform">
-                  <BookOpen className="w-4 h-4 sm:w-5 sm:h-5" />
+                <div className="w-12 h-12 sm:w-14 sm:h-14 lg:w-16 lg:h-16 rounded-2xl overflow-hidden bg-[#EEF5FF] ring-2 ring-white shadow-md shadow-blue-600/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
+                  <img
+                    src={pixarOpacIcon}
+                    alt="Ikon 3D Katalog OPAC"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
                 </div>
                 <div className="min-w-0 pr-4 sm:pr-5">
-                  <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 leading-snug">
+                  <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 group-hover:text-[#1D4ED8] transition-colors leading-snug">
                     Katalog OPAC
                   </div>
                   <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug tabular-nums">
@@ -1384,60 +1392,75 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   setRuangBacaInitialSource('ALL');
                   setActiveSection('ruangbaca');
                 }}
-                className="bg-white/90 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(16,185,129,0.22)] hover:-translate-y-1 transition-all flex flex-col sm:flex-row items-start sm:items-center gap-2.5 sm:gap-3.5 text-left relative cursor-pointer group"
+                className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(16,185,129,0.24)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-4 text-left relative cursor-pointer group"
               >
-                <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[#10B981] text-white flex items-center justify-center shrink-0 shadow-md shadow-emerald-600/25 group-hover:scale-105 transition-transform">
-                  <BookMarked className="w-4 h-4 sm:w-5 sm:h-5" />
+                <div className="w-12 h-12 sm:w-14 sm:h-14 lg:w-16 lg:h-16 rounded-2xl overflow-hidden bg-[#ECFDF5] ring-2 ring-white shadow-md shadow-emerald-600/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
+                  <img
+                    src={pixarRuangBacaIcon}
+                    alt="Ikon 3D Ruang Baca Virtual"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
                 </div>
                 <div className="min-w-0 pr-4 sm:pr-5">
-                  <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 leading-snug">
+                  <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 group-hover:text-[#047857] transition-colors leading-snug">
                     Ruang Baca Virtual
                   </div>
                   <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug tabular-nums">
                     {virtualEbooksForShelf.length.toLocaleString('id-ID')} e-book digital resmi siap baca online.
                   </p>
                 </div>
-                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#2563EB] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-4 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
+                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#059669] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-4 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
 
               {/* Card 3: Anggota & Sirkulasi */}
               <button
                 type="button"
                 onClick={() => setActiveSection('cekpinjam')}
-                className="bg-white/90 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(245,158,11,0.22)] hover:-translate-y-1 transition-all flex flex-col sm:flex-row items-start sm:items-center gap-2.5 sm:gap-3.5 text-left relative cursor-pointer group"
+                className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(245,158,11,0.24)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-4 text-left relative cursor-pointer group"
               >
-                <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[#F59E0B] text-white flex items-center justify-center shrink-0 shadow-md shadow-amber-500/25 group-hover:scale-105 transition-transform">
-                  <Award className="w-4 h-4 sm:w-5 sm:h-5" />
+                <div className="w-12 h-12 sm:w-14 sm:h-14 lg:w-16 lg:h-16 rounded-2xl overflow-hidden bg-[#FFF6E0] ring-2 ring-white shadow-md shadow-amber-500/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
+                  <img
+                    src={pixarAnggotaAktifIcon}
+                    alt="Ikon 3D Anggota Aktif"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
                 </div>
                 <div className="min-w-0 pr-4 sm:pr-5">
-                  <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 leading-snug">
+                  <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 group-hover:text-[#B45309] transition-colors leading-snug">
                     Anggota Aktif
                   </div>
                   <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug tabular-nums">
                     {anggota.length.toLocaleString('id-ID')} siswa, guru &amp; tendik terlayani mandiri.
                   </p>
                 </div>
-                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#2563EB] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-4 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
+                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#D97706] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-4 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
 
               {/* Card 4: Kunjungan & Fasilitas */}
               <button
                 type="button"
                 onClick={() => setActiveSection('bukutamu')}
-                className="bg-white/90 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(124,58,237,0.22)] hover:-translate-y-1 transition-all flex flex-col sm:flex-row items-start sm:items-center gap-2.5 sm:gap-3.5 text-left relative cursor-pointer group"
+                className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(124,58,237,0.24)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-4 text-left relative cursor-pointer group"
               >
-                <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[#7C3AED] text-white flex items-center justify-center shrink-0 shadow-md shadow-violet-600/25 group-hover:scale-105 transition-transform">
-                  <Library className="w-4 h-4 sm:w-5 sm:h-5" />
+                <div className="w-12 h-12 sm:w-14 sm:h-14 lg:w-16 lg:h-16 rounded-2xl overflow-hidden bg-[#C4B5FD]/35 ring-2 ring-white shadow-md shadow-violet-600/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
+                  <img
+                    src={pixarHeroFasilitasIcon}
+                    alt="Ikon 3D Fasilitas dan Kunjungan"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
                 </div>
                 <div className="min-w-0 pr-4 sm:pr-5">
-                  <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 leading-snug">
+                  <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 group-hover:text-[#6D28D9] transition-colors leading-snug">
                     Fasilitas &amp; Kunjungan
                   </div>
                   <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug tabular-nums">
                     {kunjungan.length.toLocaleString('id-ID')} kunjungan tercatat di ekosistem literasi.
                   </p>
                 </div>
-                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#2563EB] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-4 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
+                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#7C3AED] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-4 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
             </div>
           </div>
@@ -1692,11 +1715,16 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   </div>
                 </div>
 
-                {/* Right: 4 Vertical Metric Rows with Soft Pastel Icon Squares */}
+                {/* Right: 4 Vertical Metric Rows with Pixar 3D Icon Tiles */}
                 <div className="lg:col-span-3 grid grid-cols-2 lg:grid-cols-1 gap-3.5 sm:gap-4">
-                  <div className="flex items-center gap-3.5">
-                    <div className="w-11 h-11 rounded-2xl bg-[#EEF4FF] text-[#2563EB] flex items-center justify-center shrink-0">
-                      <BookOpen className="w-5 h-5" />
+                  <div className="flex items-center gap-3.5 group">
+                    <div className="w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-2xl overflow-hidden bg-[#EEF5FF] ring-2 ring-white shadow-sm shadow-blue-500/15 shrink-0 group-hover:scale-105 transition-transform duration-200">
+                      <img
+                        src={pixarOpacIcon}
+                        alt="Ikon 3D Judul Buku Cetak"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
                     </div>
                     <div className="min-w-0">
                       <div className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight">
@@ -1706,9 +1734,14 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3.5">
-                    <div className="w-11 h-11 rounded-2xl bg-[#ECFDF5] text-[#059669] flex items-center justify-center shrink-0">
-                      <BookMarked className="w-5 h-5" />
+                  <div className="flex items-center gap-3.5 group">
+                    <div className="w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-2xl overflow-hidden bg-[#ECFDF5] ring-2 ring-white shadow-sm shadow-emerald-500/15 shrink-0 group-hover:scale-105 transition-transform duration-200">
+                      <img
+                        src={pixarRuangBacaIcon}
+                        alt="Ikon 3D E-Book Digital"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
                     </div>
                     <div className="min-w-0">
                       <div className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight">
@@ -1718,9 +1751,14 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3.5">
-                    <div className="w-11 h-11 rounded-2xl bg-[#F0F9FF] text-[#0284C7] flex items-center justify-center shrink-0">
-                      <Users className="w-5 h-5" />
+                  <div className="flex items-center gap-3.5 group">
+                    <div className="w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-2xl overflow-hidden bg-[#FFF6E0] ring-2 ring-white shadow-sm shadow-amber-500/15 shrink-0 group-hover:scale-105 transition-transform duration-200">
+                      <img
+                        src={pixarAnggotaAktifIcon}
+                        alt="Ikon 3D Anggota Terdaftar"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
                     </div>
                     <div className="min-w-0">
                       <div className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight">
@@ -1730,9 +1768,14 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3.5">
-                    <div className="w-11 h-11 rounded-2xl bg-[#F5F3FF] text-[#7C3AED] flex items-center justify-center shrink-0">
-                      <TrendingUp className="w-5 h-5" />
+                  <div className="flex items-center gap-3.5 group">
+                    <div className="w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-2xl overflow-hidden bg-[#F5F3FF] ring-2 ring-white shadow-sm shadow-violet-500/15 shrink-0 group-hover:scale-105 transition-transform duration-200">
+                      <img
+                        src={pixarLayananDigitalIcon}
+                        alt="Ikon 3D Layanan Gratis dan Digital"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
                     </div>
                     <div className="min-w-0">
                       <div className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight">

@@ -42,6 +42,8 @@ import {
   loadLibraryShardFromFirestore,
   subscribeLibraryShard,
   isFirestoreQuotaExhausted,
+  ALL_LIBRARY_SHARD_IDS,
+  LibraryShardId,
 } from './firebaseClient';
 import { PRESET_EBOOK_SUNNAH_ALL } from '../data/ebookSunnahPresets';
 import { voiceNotifier } from '../utils/voiceNotifier';
@@ -1311,6 +1313,33 @@ class DatabaseService {
   private firestoreSubscriptions: (() => void)[] = [];
   private isApplyingRemoteFirestoreUpdate = false;
   private lastSyncedShardFingerprints: Record<string, string> = {};
+  private deferredFirestorePullTimer: any = null;
+  private lastVisibilitySyncTime = 0;
+  private hasPendingCloudPush = false;
+  private compressedAssetCache = new Map<string, string>();
+  private static readonly SETTINGS_MEDIA_KEYS: Array<keyof Settings> = [
+    'logoUrl',
+    'siteIconUrl',
+    'webLogoUrl',
+    'kopLogoKiriUrl',
+    'kopLogoKananUrl',
+    'ktaLogoUrl',
+    'ktaLogoPemprovUrl',
+    'ktaLogoOsisUrl',
+    'ktaBgImageUrl',
+    'ktaPerpusTtdUrl',
+    'ktaPerpusStempelUrl',
+    'ktaOsisTtdUrl',
+    'ktaOsisStempelUrl',
+    'ktaIdCardTtdUrl',
+    'ktaIdCardStempelUrl',
+    'ttdKepalaSekolahUrl',
+    'stempelKepalaSekolahUrl',
+    'ttdKepalaPerpustakaanUrl',
+    'stempelKepalaPerpustakaanUrl',
+    'publikHeroBgUrl',
+    'publikAboutImgUrl',
+  ];
 
   private computeShardFingerprint(obj: unknown): string {
     try {
@@ -1323,6 +1352,59 @@ class DatabaseService {
       return `${str.length}:${(hash >>> 0).toString(36)}`;
     } catch {
       return `${Date.now()}`;
+    }
+  }
+
+  private async compressDataUrlForCloud(dataUrl: string, maxChars: number = 85000): Promise<string> {
+    if (!dataUrl || typeof dataUrl !== 'string') return '';
+    if (!dataUrl.startsWith('data:image/')) {
+      return dataUrl.length <= maxChars ? dataUrl : '';
+    }
+    if (dataUrl.length <= maxChars) return dataUrl;
+    const cacheKey = `${dataUrl.length}:${dataUrl.slice(0, 48)}:${dataUrl.slice(-24)}`;
+    const cached = this.compressedAssetCache.get(cacheKey);
+    if (cached) return cached;
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+      return '';
+    }
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Image load failed'));
+        el.src = dataUrl;
+      });
+      const hasAlphaHint = dataUrl.startsWith('data:image/png') || dataUrl.startsWith('data:image/webp');
+      const attempts = [
+        { maxDim: 520, mime: 'image/webp', quality: 0.82 },
+        { maxDim: 400, mime: 'image/webp', quality: 0.72 },
+        { maxDim: 320, mime: 'image/webp', quality: 0.65 },
+        { maxDim: 280, mime: hasAlphaHint ? 'image/png' : 'image/jpeg', quality: 0.72 },
+        { maxDim: 220, mime: 'image/jpeg', quality: 0.68 },
+      ];
+      for (const cfg of attempts) {
+        const scale = Math.min(1, cfg.maxDim / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round((img.width || 1) * scale));
+        const h = Math.max(1, Math.round((img.height || 1) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) break;
+        if (cfg.mime === 'image/jpeg') {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const out = canvas.toDataURL(cfg.mime, cfg.quality);
+        if (out && out.length <= maxChars) {
+          this.compressedAssetCache.set(cacheKey, out);
+          return out;
+        }
+      }
+      return '';
+    } catch {
+      return '';
     }
   }
 
@@ -1343,10 +1425,10 @@ class DatabaseService {
         } catch {}
       }
       this.notifyListeners();
-      // Keep the local Express server DB in sync with the Cloud state without triggering another Firestore push
+      // Keep the local Express server DB in sync with authoritative Cloud state without triggering another Firestore push
       if (this.syncTimeout) clearTimeout(this.syncTimeout);
       this.syncTimeout = setTimeout(() => {
-        this.pushToServer().catch(() => {});
+        this.pushToServer(false, true).catch(() => {});
       }, 250);
     } finally {
       this.isApplyingRemoteFirestoreUpdate = false;
@@ -1354,8 +1436,9 @@ class DatabaseService {
   }
 
   private mergeRemoteShardPayload(
-    shardId: 'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings',
-    payload: Record<string, unknown>
+    shardId: LibraryShardId,
+    payload: Record<string, unknown>,
+    remoteUpdatedAtMs: number = 0
   ): boolean {
     if (!payload || typeof payload !== 'object') return false;
     const fp = this.computeShardFingerprint(payload);
@@ -1521,9 +1604,18 @@ class DatabaseService {
         this.state.kelas = payload.kelas as Kelas[];
         changed = true;
       }
+      // Backwards compatibility for legacy members shard that still embeds users
       if (Array.isArray(payload.users) && payload.users.length > 0) {
         const mergedUsers = this.mergeCollectionsById(this.state.users, payload.users as User[]);
-        if (mergedUsers.length !== this.state.users.length) {
+        if (JSON.stringify(mergedUsers) !== JSON.stringify(this.state.users)) {
+          this.state.users = mergedUsers;
+          changed = true;
+        }
+      }
+    } else if (shardId === 'users_data') {
+      if (Array.isArray(payload.users) && payload.users.length > 0) {
+        const mergedUsers = this.mergeCollectionsById(this.state.users, payload.users as User[]);
+        if (JSON.stringify(mergedUsers) !== JSON.stringify(this.state.users)) {
           this.state.users = mergedUsers;
           changed = true;
         }
@@ -1594,24 +1686,56 @@ class DatabaseService {
         const incomingSettings = payload.settings as Partial<Settings>;
         const localSettingsTime = Number(this.state.settings?._settingsUpdatedAt || 0);
         const cloudSettingsTime = Number(incomingSettings._settingsUpdatedAt || 0);
+        const effectiveCloudTime = Math.max(cloudSettingsTime, remoteUpdatedAtMs || 0);
 
-        // Terapkan pengaturan Cloud hanya jika pengaturan lokal belum diset atau Cloud lebih mutakhir
-        if (localSettingsTime === 0 || cloudSettingsTime > localSettingsTime) {
+        // Apply Cloud settings whenever local has no timestamp yet OR Cloud is strictly newer (never stamp Date.now()!)
+        if (localSettingsTime === 0 || effectiveCloudTime > localSettingsTime) {
+          const preservedMedia: Partial<Settings> = {};
+          for (const key of DatabaseService.SETTINGS_MEDIA_KEYS) {
+            const incomingVal = (incomingSettings as any)[key];
+            const localVal = (this.state.settings as any)?.[key];
+            // If cloud omitted a large base64 data URL (stored in settings_assets), keep local image until settings_assets arrives
+            (preservedMedia as any)[key] =
+              typeof incomingVal === 'string' && incomingVal.trim().length > 0
+                ? incomingVal
+                : localVal || '';
+          }
+
           this.state.settings = {
             ...DEFAULT_SETTINGS,
             ...this.state.settings,
             ...incomingSettings,
-            _settingsUpdatedAt: Math.max(localSettingsTime, cloudSettingsTime, Date.now()),
-            webLogoUrl: incomingSettings.webLogoUrl || this.state.settings.webLogoUrl || '',
-            ktaLogoUrl: incomingSettings.ktaLogoUrl || this.state.settings.ktaLogoUrl || '',
-            kopLogoKiriUrl: incomingSettings.kopLogoKiriUrl || this.state.settings.kopLogoKiriUrl || '',
-            kopLogoKananUrl: incomingSettings.kopLogoKananUrl || this.state.settings.kopLogoKananUrl || '',
-            ktaBgImageUrl: incomingSettings.ktaBgImageUrl || this.state.settings.ktaBgImageUrl || '',
+            ...preservedMedia,
+            _settingsUpdatedAt: effectiveCloudTime || localSettingsTime,
             googleAppsScriptUrl:
               incomingSettings.googleAppsScriptUrl ||
               this.state.settings.googleAppsScriptUrl ||
               DEFAULT_SETTINGS.googleAppsScriptUrl,
           };
+          changed = true;
+        }
+      }
+    } else if (shardId === 'settings_assets') {
+      const assets = (payload.assets as Record<string, string>) || {};
+      const assetsUpdatedAt = Math.max(Number(payload._settingsAssetsUpdatedAt || 0), remoteUpdatedAtMs || 0);
+      const localSettingsTime = Number(this.state.settings?._settingsUpdatedAt || 0);
+      if (assets && typeof assets === 'object') {
+        const nextSettings: Record<string, any> = { ...this.state.settings };
+        let mediaChanged = false;
+        for (const key of DatabaseService.SETTINGS_MEDIA_KEYS) {
+          const cloudAsset = assets[String(key)];
+          const localAsset = String(nextSettings[String(key)] || '');
+          if (typeof cloudAsset === 'string' && cloudAsset.trim().length > 0) {
+            if (!localAsset || assetsUpdatedAt >= localSettingsTime) {
+              if (localAsset !== cloudAsset) {
+                nextSettings[String(key)] = cloudAsset;
+                mediaChanged = true;
+              }
+            }
+          }
+        }
+        if (mediaChanged) {
+          this.state.settings = nextSettings as Settings;
           changed = true;
         }
       }
@@ -1621,6 +1745,16 @@ class DatabaseService {
     return changed;
   }
 
+  private scheduleDeferredFirestorePull() {
+    if (this.deferredFirestorePullTimer) clearTimeout(this.deferredFirestorePullTimer);
+    this.deferredFirestorePullTimer = setTimeout(() => {
+      this.deferredFirestorePullTimer = null;
+      if (!isFirestoreQuotaExhausted) {
+        this.pullFromFirestore().catch(() => {});
+      }
+    }, 4200);
+  }
+
   private initFirebaseSync() {
     if (typeof window !== 'undefined') {
       // 1. Initial non-destructive pull from Cloud Firestore shortly after boot so Draft & Deployed converge immediately
@@ -1628,23 +1762,19 @@ class DatabaseService {
         if (!isFirestoreQuotaExhausted) {
           this.pullFromFirestore().catch(() => {});
         }
-      }, 900);
+      }, 600);
 
-      // 2. Real-time onSnapshot listeners on ALL 6 shards so changes on Draft appear live on Deployed & vice versa
-      const shardIds: Array<'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings'> = [
-        'catalog',
-        'exemplars',
-        'members',
-        'circulation',
-        'visits',
-        'settings',
-      ];
-      for (const shardId of shardIds) {
+      // 2. Real-time onSnapshot listeners on ALL 8 shards so changes on Draft appear live on Deployed & vice versa
+      for (const shardId of ALL_LIBRARY_SHARD_IDS) {
         try {
           const unsub = subscribeLibraryShard(shardId, (data) => {
             if (this.isApplyingRemoteFirestoreUpdate) return;
-            if (this.hasPendingPush || Date.now() - this.lastLocalMutationTime < 3500) return;
-            const changed = this.mergeRemoteShardPayload(shardId, data.payload || {});
+            if (this.hasPendingPush || Date.now() - this.lastLocalMutationTime < 3500) {
+              // Never drop remote updates that arrive during a local write cooldown — re-pull right after cooldown
+              this.scheduleDeferredFirestorePull();
+              return;
+            }
+            const changed = this.mergeRemoteShardPayload(shardId, data.payload || {}, data.updatedAtMs);
             this.isFirestoreConnected = true;
             this.lastFirestoreSync = new Date().toISOString();
             if (changed) {
@@ -1654,9 +1784,31 @@ class DatabaseService {
           if (unsub) this.firestoreSubscriptions.push(unsub);
         } catch {}
       }
+
+      // 3. Automatic online & tab-focus reconciliation so switching between Draft & Deployed tabs ALWAYS stays identical
+      const triggerOnlineReconcile = () => {
+        const now = Date.now();
+        if (now - this.lastVisibilitySyncTime < 15000) return;
+        this.lastVisibilitySyncTime = now;
+        if (navigator.onLine === false || isFirestoreQuotaExhausted) return;
+        this.pullFromFirestore()
+          .catch(() => false)
+          .finally(() => {
+            if (this.hasPendingCloudPush && auth.currentUser?.emailVerified && !isFirestoreQuotaExhausted) {
+              this.pushToFirestore().catch(() => {});
+            }
+          });
+      };
+
+      window.addEventListener('online', triggerOnlineReconcile);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          triggerOnlineReconcile();
+        }
+      });
     }
 
-    // 3. When Google Auth connects: pull & merge Cloud FIRST so neither Draft nor Deployed overwrites newer data, then push local deltas
+    // 4. When Google Auth connects: pull & merge Cloud FIRST so neither Draft nor Deployed overwrites newer data, then push local deltas
     subscribeFirebaseAuth((fbUser) => {
       if (fbUser) {
         this.firebaseAuthUser = {
@@ -1683,6 +1835,7 @@ class DatabaseService {
 
   public async pushToFirestore(forceAll: boolean = false): Promise<boolean> {
     if (!auth.currentUser || !auth.currentUser.emailVerified) {
+      this.hasPendingCloudPush = true;
       return false;
     }
     this.isFirestoreSyncing = true;
@@ -1701,8 +1854,58 @@ class DatabaseService {
           foto: m.foto && m.foto.length > 2000 ? '' : m.foto,
         }));
 
+      // Build compact settings payload (<150 KB) + dedicated compressed settings_assets shard (<750 KB)
+      // so Settings NEVER hit Firestore's 1MB document limit even when high-res logos/stamps are uploaded!
+      const rawSettings: Record<string, any> = { ...this.state.settings };
+      const compactSettings: Record<string, any> = { ...rawSettings };
+      const cloudSettingsAssets: Record<string, string> = {};
+
+      let totalAssetsBytes = 0;
+      const MAX_TOTAL_ASSETS_BYTES = 720000;
+      for (const key of DatabaseService.SETTINGS_MEDIA_KEYS) {
+        const val = rawSettings[String(key)];
+        if (typeof val === 'string' && val.startsWith('data:image/')) {
+          if (val.length > 2000) {
+            // Move base64 image out of settings into compressed settings_assets shard
+            compactSettings[String(key)] = '';
+            const remainingBudget = Math.max(0, MAX_TOTAL_ASSETS_BYTES - totalAssetsBytes);
+            if (remainingBudget >= 20000) {
+              const targetMaxChars = Math.min(72000, remainingBudget);
+              const compressed = await this.compressDataUrlForCloud(val, targetMaxChars);
+              if (compressed && compressed.length <= remainingBudget) {
+                cloudSettingsAssets[String(key)] = compressed;
+                totalAssetsBytes += compressed.length;
+              }
+            }
+          }
+        }
+      }
+
+      // Guard any other unexpectedly large base64 data URLs inside settings (e.g., petugasPenandatangan TTD/stempel)
+      if (Array.isArray(compactSettings.petugasPenandatangan)) {
+        compactSettings.petugasPenandatangan = compactSettings.petugasPenandatangan.map((p: any) => ({
+          ...p,
+          ttdUrl: typeof p?.ttdUrl === 'string' && p.ttdUrl.length > 8000 ? '' : p?.ttdUrl,
+          stempelUrl: typeof p?.stempelUrl === 'string' && p.stempelUrl.length > 8000 ? '' : p?.stempelUrl,
+        }));
+      }
+
+      // Guard any other unexpectedly huge base64 values inside settings (e.g., custom book covers)
+      if (Array.isArray(compactSettings.ruangBacaReadLogs) && compactSettings.ruangBacaReadLogs.length > 150) {
+        compactSettings.ruangBacaReadLogs = compactSettings.ruangBacaReadLogs.slice(0, 150);
+      }
+      if (compactSettings.ruangBacaCoverOverrides && typeof compactSettings.ruangBacaCoverOverrides === 'object') {
+        const safeOverrides: Record<string, string> = {};
+        for (const [k, v] of Object.entries(compactSettings.ruangBacaCoverOverrides as Record<string, string>)) {
+          if (typeof v === 'string' && v.length <= 2000) {
+            safeOverrides[k] = v;
+          }
+        }
+        compactSettings.ruangBacaCoverOverrides = safeOverrides;
+      }
+
       const shardPayloads: Array<{
-        id: 'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings';
+        id: LibraryShardId;
         count: number;
         payload: Record<string, unknown>;
       }> = [
@@ -1727,10 +1930,16 @@ class DatabaseService {
         },
         {
           id: 'members',
-          count: this.state.anggota.length + this.state.users.length,
+          count: this.state.anggota.length,
           payload: {
             anggota: stripMemberPhotos(this.state.anggota),
             kelas: this.state.kelas,
+          },
+        },
+        {
+          id: 'users_data',
+          count: this.state.users.length,
+          payload: {
             users: this.state.users,
           },
         },
@@ -1757,35 +1966,24 @@ class DatabaseService {
           id: 'settings',
           count: 1,
           payload: {
-            settings: {
-              ...this.state.settings,
-              webLogoUrl:
-                this.state.settings.webLogoUrl && this.state.settings.webLogoUrl.length > 250000
-                  ? ''
-                  : this.state.settings.webLogoUrl,
-              ktaLogoUrl:
-                this.state.settings.ktaLogoUrl && this.state.settings.ktaLogoUrl.length > 250000
-                  ? ''
-                  : this.state.settings.ktaLogoUrl,
-              kopLogoKiriUrl:
-                this.state.settings.kopLogoKiriUrl && this.state.settings.kopLogoKiriUrl.length > 250000
-                  ? ''
-                  : this.state.settings.kopLogoKiriUrl,
-              kopLogoKananUrl:
-                this.state.settings.kopLogoKananUrl && this.state.settings.kopLogoKananUrl.length > 250000
-                  ? ''
-                  : this.state.settings.kopLogoKananUrl,
-              ktaBgImageUrl:
-                this.state.settings.ktaBgImageUrl && this.state.settings.ktaBgImageUrl.length > 250000
-                  ? ''
-                  : this.state.settings.ktaBgImageUrl,
-            },
+            settings: compactSettings,
+          },
+        },
+        {
+          id: 'settings_assets',
+          count: Object.keys(cloudSettingsAssets).length,
+          payload: {
+            assets: cloudSettingsAssets,
+            _settingsAssetsUpdatedAt: Number(this.state.settings?._settingsUpdatedAt || Date.now()),
           },
         },
       ];
 
       // Only write shards whose payload fingerprint actually changed (cuts Firestore quota usage drastically!)
       const shardsToWrite = shardPayloads.filter((s) => {
+        if (s.id === 'settings_assets' && Object.keys(cloudSettingsAssets).length === 0 && !forceAll) {
+          return false;
+        }
         if (forceAll) return true;
         const fp = this.computeShardFingerprint(s.payload);
         return this.lastSyncedShardFingerprints[s.id] !== fp;
@@ -1793,6 +1991,7 @@ class DatabaseService {
 
       if (shardsToWrite.length === 0) {
         this.isFirestoreConnected = true;
+        this.hasPendingCloudPush = false;
         this.lastFirestoreSync = new Date().toISOString();
         this.lastFirestoreSyncError = null;
         return true;
@@ -1811,6 +2010,7 @@ class DatabaseService {
       const allSuccess = results.every((r) => r && r.success !== false);
       if (allSuccess) {
         this.isFirestoreConnected = true;
+        this.hasPendingCloudPush = false;
         this.lastFirestoreSync = new Date().toISOString();
         this.lastFirestoreSyncError = null;
       } else {
@@ -1883,22 +2083,35 @@ class DatabaseService {
 
   public async pullFromFirestore(): Promise<boolean> {
     try {
-      const [catalog, exemplars, members, circulation, visits, settingsShard] = await Promise.all([
+      const [
+        catalog,
+        exemplars,
+        members,
+        usersData,
+        circulation,
+        visits,
+        settingsShard,
+        settingsAssetsShard,
+      ] = await Promise.all([
         loadLibraryShardFromFirestore('catalog'),
         loadLibraryShardFromFirestore('exemplars'),
         loadLibraryShardFromFirestore('members'),
+        loadLibraryShardFromFirestore('users_data'),
         loadLibraryShardFromFirestore('circulation'),
         loadLibraryShardFromFirestore('visits'),
         loadLibraryShardFromFirestore('settings'),
+        loadLibraryShardFromFirestore('settings_assets'),
       ]);
 
       let updated = false;
-      if (catalog?.payload) updated = this.mergeRemoteShardPayload('catalog', catalog.payload) || updated;
-      if (circulation?.payload) updated = this.mergeRemoteShardPayload('circulation', circulation.payload) || updated;
-      if (exemplars?.payload) updated = this.mergeRemoteShardPayload('exemplars', exemplars.payload) || updated;
-      if (members?.payload) updated = this.mergeRemoteShardPayload('members', members.payload) || updated;
-      if (visits?.payload) updated = this.mergeRemoteShardPayload('visits', visits.payload) || updated;
-      if (settingsShard?.payload) updated = this.mergeRemoteShardPayload('settings', settingsShard.payload) || updated;
+      if (catalog?.payload) updated = this.mergeRemoteShardPayload('catalog', catalog.payload, catalog.updatedAtMs) || updated;
+      if (circulation?.payload) updated = this.mergeRemoteShardPayload('circulation', circulation.payload, circulation.updatedAtMs) || updated;
+      if (exemplars?.payload) updated = this.mergeRemoteShardPayload('exemplars', exemplars.payload, exemplars.updatedAtMs) || updated;
+      if (members?.payload) updated = this.mergeRemoteShardPayload('members', members.payload, members.updatedAtMs) || updated;
+      if (usersData?.payload) updated = this.mergeRemoteShardPayload('users_data', usersData.payload, usersData.updatedAtMs) || updated;
+      if (visits?.payload) updated = this.mergeRemoteShardPayload('visits', visits.payload, visits.updatedAtMs) || updated;
+      if (settingsShard?.payload) updated = this.mergeRemoteShardPayload('settings', settingsShard.payload, settingsShard.updatedAtMs) || updated;
+      if (settingsAssetsShard?.payload) updated = this.mergeRemoteShardPayload('settings_assets', settingsAssetsShard.payload, settingsAssetsShard.updatedAtMs) || updated;
 
       if (updated) {
         this.persistRemoteStateLocally();
@@ -2470,7 +2683,10 @@ class DatabaseService {
     }
   }
 
-  public async pushToServer(explicitAdminSettingsSave: boolean = false): Promise<boolean> {
+  public async pushToServer(
+    explicitAdminSettingsSave: boolean = false,
+    isCloudSyncOverride: boolean = false
+  ): Promise<boolean> {
     this.isSendingToServer = true;
     const pushedRevision = this.stateRevision;
     try {
@@ -2479,6 +2695,7 @@ class DatabaseService {
         currentUser: null,
         _revision: pushedRevision,
         ...(explicitAdminSettingsSave ? { _explicitAdminSettingsSave: true } : {}),
+        ...(isCloudSyncOverride ? { _cloudSyncOverride: true } : {}),
       };
       const res = await fetch('/api/db', {
         method: 'POST',
@@ -3761,6 +3978,7 @@ class DatabaseService {
 
     // 4. Automatic real-time debounced autosave to Google Cloud Firestore on EVERY local data change (750ms debounce)
     if (!this.isApplyingRemoteFirestoreUpdate) {
+      this.hasPendingCloudPush = true;
       if (this.firestoreTimeout) clearTimeout(this.firestoreTimeout);
       if (auth.currentUser && auth.currentUser.emailVerified && !isFirestoreQuotaExhausted) {
         this.isFirestoreSyncing = true;

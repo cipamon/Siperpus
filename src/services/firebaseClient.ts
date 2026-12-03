@@ -9,6 +9,7 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
   doc,
   getDoc,
   getDocFromServer,
@@ -19,7 +20,7 @@ import {
   setLogLevel,
   Unsubscribe,
 } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { UserRole } from '../types';
 
 // Silence internal @firebase/firestore SDK console error spam on free-tier quota limits
@@ -28,7 +29,18 @@ try {
 } catch {}
 
 const app = initializeApp(firebaseConfig);
-export const firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+function createFirestoreDb() {
+  try {
+    return initializeFirestore(
+      app,
+      { experimentalForceLongPolling: true },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+export const firestoreDb = createFirestoreDb();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -117,13 +129,25 @@ export function handleFirestoreError(
 // Validate connection to Firestore on boot (non-blocking)
 async function testConnection() {
   if (isFirestoreQuotaExhausted) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   try {
     await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
   } catch (error) {
     if (isQuotaExceededError(error)) {
       isFirestoreQuotaExhausted = true;
     } else if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      // Retry once after brief warm-up delay in case the initial transport handshake is still settling
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
+      } catch (retryError) {
+        if (isQuotaExceededError(retryError)) {
+          isFirestoreQuotaExhausted = true;
+        } else if (retryError instanceof Error && retryError.message.includes('the client is offline')) {
+          console.error('Please check your Firebase configuration.');
+        }
+      }
     }
   }
 }
@@ -266,11 +290,34 @@ function sanitizeFirestorePayload<T>(value: T): T {
   return result as T;
 }
 
+export type LibraryShardId =
+  | 'catalog'
+  | 'exemplars'
+  | 'members'
+  | 'users_data'
+  | 'circulation'
+  | 'visits'
+  | 'settings'
+  | 'settings_assets';
+
+export const ALL_LIBRARY_SHARD_IDS: LibraryShardId[] = [
+  'catalog',
+  'exemplars',
+  'members',
+  'users_data',
+  'circulation',
+  'visits',
+  'settings',
+  'settings_assets',
+];
+
+const MAX_FIRESTORE_SHARD_BYTES = 920_000;
+
 /**
  * Syncs a library operational shard to Firestore (/library_shards/{shardId})
  */
 export async function saveLibraryShardToFirestore(
-  shardId: 'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings',
+  shardId: LibraryShardId,
   recordCount: number,
   payload: Record<string, unknown>
 ): Promise<{ success: boolean; error?: string }> {
@@ -287,6 +334,18 @@ export async function saveLibraryShardToFirestore(
   const uid = sanitizeId(currentUser.uid, 128);
   const safeCount = Math.max(0, Math.min(100000, Math.floor(recordCount)));
   const cleanPayload = sanitizeFirestorePayload(payload);
+
+  try {
+    const payloadSize = new Blob([JSON.stringify(cleanPayload)]).size;
+    if (payloadSize > MAX_FIRESTORE_SHARD_BYTES) {
+      return {
+        success: false,
+        error: `Ukuran shard ${cleanShardId} (${Math.round(payloadSize / 1024)} KB) melebihi batas aman Firestore.`,
+      };
+    }
+  } catch {
+    // Fallback size check if Blob is unavailable
+  }
 
   try {
     const shardRef = doc(firestoreDb, 'library_shards', cleanShardId);
@@ -324,7 +383,7 @@ export async function saveLibraryShardToFirestore(
  * Reads a library operational shard from Firestore
  */
 export async function loadLibraryShardFromFirestore(
-  shardId: 'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings'
+  shardId: LibraryShardId
 ): Promise<{ version: number; recordCount: number; payload: Record<string, unknown>; updatedAtMs: number } | null> {
   const cleanShardId = sanitizeId(shardId, 64);
   const path = `library_shards/${cleanShardId}`;
@@ -352,7 +411,7 @@ export async function loadLibraryShardFromFirestore(
  * Subscribes to a library shard in Firestore for real-time updates
  */
 export function subscribeLibraryShard(
-  shardId: 'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings',
+  shardId: LibraryShardId,
   onUpdate: (data: {
     version: number;
     recordCount: number;
@@ -463,13 +522,15 @@ export interface FirestoreShardInspection {
  * Inspects all library shards in Google Cloud Firestore for the Database Checker UI
  */
 export async function inspectFirestoreShards(): Promise<FirestoreShardInspection[]> {
-  const shardMeta: { id: 'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings'; label: string }[] = [
+  const shardMeta: { id: LibraryShardId; label: string }[] = [
     { id: 'catalog', label: 'Katalog Buku, Pengarang, Penerbit, Kategori & Rak' },
     { id: 'exemplars', label: 'Inventaris Eksemplar & Barcode Fisik' },
-    { id: 'members', label: 'Data Anggota, Kelas & Pengguna' },
+    { id: 'members', label: 'Data Anggota & Kelas' },
+    { id: 'users_data', label: 'Akun Pengguna & Petugas' },
     { id: 'circulation', label: 'Transaksi Peminjaman, Pengembalian & Denda' },
     { id: 'visits', label: 'Presensi Kunjungan & Log Aktivitas' },
-    { id: 'settings', label: 'Pengaturan Sistem Perpustakaan' },
+    { id: 'settings', label: 'Pengaturan Sistem & Portal Publik' },
+    { id: 'settings_assets', label: 'Aset Logo, Stempel & Gambar Pengaturan' },
   ];
 
   const results: FirestoreShardInspection[] = [];

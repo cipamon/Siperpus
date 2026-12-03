@@ -67,8 +67,9 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
 }) => {
   const popularShelfRef = useRef<HTMLDivElement | null>(null);
   const [leaderboardTab, setLeaderboardTab] = useState<'semua' | 'peminjam' | 'pengunjung'>('semua');
+  const [failedCoverIds, setFailedCoverIds] = useState<Record<string, boolean>>({});
 
-  // 1. Etalase Buku Terpopuler (prioritas: peminjaman terbanyak -> foto sampul asli -> eksemplar terbanyak)
+  // 1. Etalase Buku Terpopuler (khusus buku yang memiliki cover asli & berhasil dimuat; urut peminjaman terbanyak -> eksemplar terbanyak)
   const popularBooks = useMemo(() => {
     const loanCounts: Record<string, number> = {};
     for (const pj of peminjaman) {
@@ -91,14 +92,14 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
       }
     }
 
-    const sorted = [...buku].sort((a, b) => {
+    const booksWithRealCover = buku.filter(
+      (b) => hasRealBookCover(b.coverUrl) && !failedCoverIds[b.id]
+    );
+
+    const sorted = [...booksWithRealCover].sort((a, b) => {
       const loansA = loanCounts[a.id] || 0;
       const loansB = loanCounts[b.id] || 0;
       if (loansA !== loansB) return loansB - loansA;
-
-      const covA = hasRealBookCover(a.coverUrl) ? 1 : 0;
-      const covB = hasRealBookCover(b.coverUrl) ? 1 : 0;
-      if (covA !== covB) return covB - covA;
 
       const copiesA = copyCounts[a.id] || 0;
       const copiesB = copyCounts[b.id] || 0;
@@ -133,7 +134,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
       copyCount: copyCounts[book.id] || 0,
       availableCount: availCounts[book.id] || 0,
     }));
-  }, [buku, peminjaman, eksemplar, pengarang, kategori]);
+  }, [buku, peminjaman, eksemplar, pengarang, kategori, failedCoverIds]);
 
   // 2. Papan Pemustaka Teraktif (Duta Literasi: bulan ini, fallback ke rekap keseluruhan jika bulan ini < 3)
   const { activeReaders, periodLabel } = useMemo(() => {
@@ -378,6 +379,11 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                     year={item.book.tahunTerbit}
                     size="md"
                     className="!w-full !h-full rounded-xl group-hover:scale-[1.03] transition-transform duration-300"
+                    onAllImagesFailed={() => {
+                      setFailedCoverIds((prev) =>
+                        prev[item.book.id] ? prev : { ...prev, [item.book.id]: true }
+                      );
+                    }}
                   />
                   <div className="absolute top-2 left-2 z-10 w-6 h-6 rounded-full bg-[#2563EB]/92 text-white text-[11px] font-extrabold font-mono tabular-nums flex items-center justify-center shadow-xs">
                     {String(idx + 1).padStart(2, '0')}

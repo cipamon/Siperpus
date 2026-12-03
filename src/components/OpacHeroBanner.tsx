@@ -66,12 +66,15 @@ export const OpacHeroBanner: React.FC<OpacHeroBannerProps> = ({
       }
     }
 
-    // Buku Terpopuler: prioritaskan buku dengan peminjaman terbanyak, jika belum ada peminjaman pilih foto asli + eksemplar terbanyak
+    // Buku Terpopuler: khusus buku dengan foto cover asli (prioritas peminjaman terbanyak -> eksemplar terbanyak)
     let topBook: Buku | null = null;
     let topBookLoans = 0;
     let topBookCopies = 0;
 
-    for (const b of buku) {
+    const booksWithRealCover = buku.filter((b) => hasRealBookCover(b.coverUrl));
+    const candidatePool = booksWithRealCover.length > 0 ? booksWithRealCover : buku;
+
+    for (const b of candidatePool) {
       const loans = loanCountsByBook[b.id] || 0;
       const copies = copyCountsByBook[b.id] || 0;
       if (!topBook) {
@@ -80,18 +83,10 @@ export const OpacHeroBanner: React.FC<OpacHeroBannerProps> = ({
         topBookCopies = copies;
         continue;
       }
-      if (loans > topBookLoans) {
+      if (loans > topBookLoans || (loans === topBookLoans && copies > topBookCopies)) {
         topBook = b;
         topBookLoans = loans;
         topBookCopies = copies;
-      } else if (loans === topBookLoans) {
-        const curCover = hasRealBookCover(b.coverUrl) ? 1 : 0;
-        const bestCover = hasRealBookCover(topBook.coverUrl) ? 1 : 0;
-        if (curCover > bestCover || (curCover === bestCover && copies > topBookCopies)) {
-          topBook = b;
-          topBookLoans = loans;
-          topBookCopies = copies;
-        }
       }
     }
 
