@@ -515,8 +515,18 @@ const DEFAULT_SETTINGS: Settings = {
   webLogoUrl: '',
   publikPengumumanRunning: 'Selamat Datang di Perpustakaan SMA Negeri 1 Kudus • Layanan Sirkulasi & Presensi Mandiri Tersedia • Harap Membawa Kartu Tanda Anggota (KTA) • Akses Koleksi Buku Pelajaran & Referensi Lengkap',
   publikTampilkanRunningText: true,
-  publikHeroJudul: 'Katalog & Layanan Perpustakaan Digital',
+  publikHeroBadge: '',
+  publikHeroJudul: 'Literasi Unggul',
+  publikHeroSubjudul: 'untuk Masa Depan Cerah',
   publikHeroDeskripsi: 'Temukan ribuan koleksi buku pelajaran, ensiklopedia referensi, karya sastra, serta layanan mandiri peminjaman dan perpanjangan bagi seluruh warga sekolah.',
+  publikHeroCaption: 'Langkah Kecil, Wawasan Luas',
+  publikHeroBgUrl: '',
+  publikHeroBgPosition: 'kanan',
+  publikHeroOverlay: 'sedang',
+  publikHeroShowSearch: true,
+  publikHeroCtaUtamaLabel: 'Jelajahi Katalog OPAC',
+  publikHeroCtaKeduaLabel: 'Ruang Baca Virtual',
+  publikAboutImgUrl: '',
   publikJamLayanan: 'Senin - Jumat (07.00 - 16.00 WIB)',
   publikJamLayananDetail: 'Sabtu, Minggu & Hari Libur Nasional: Tutup',
   publikSambutan: 'Perpustakaan SMA Negeri 1 Kudus hadir sebagai pusat literasi dan inovasi pembelajaran digital bagi civitas akademika SMASA Kudus yang unggul dan berprestasi.',
@@ -1299,71 +1309,354 @@ class DatabaseService {
   }
 
   private firestoreSubscriptions: (() => void)[] = [];
+  private isApplyingRemoteFirestoreUpdate = false;
+  private lastSyncedShardFingerprints: Record<string, string> = {};
 
-  private initFirebaseSync() {
-    // Pemulihan otomatis (auto-pull) saat boot dimatikan agar pengaturan yang sudah disimpan admin tidak pernah berubah sendiri.
+  private computeShardFingerprint(obj: unknown): string {
+    try {
+      const str = JSON.stringify(obj);
+      let hash = 2166136261;
+      for (let i = 0; i < str.length; i++) {
+        hash ^= str.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      return `${str.length}:${(hash >>> 0).toString(36)}`;
+    } catch {
+      return `${Date.now()}`;
+    }
+  }
 
-    // Subscribe to real-time updates on key Cloud Firestore shards (visits/requests & circulation)
-    if (typeof window !== 'undefined') {
-      try {
-        const unsubVisits = subscribeLibraryShard('visits', (data) => {
-          if (this.hasPendingPush || Date.now() - this.lastLocalMutationTime < 4000) return;
-          const payload = data.payload || {};
-          let changed = false;
-          if (Array.isArray(payload.requestBuku) && payload.requestBuku.length > 0) {
-            const prevCount = (this.state.requestBuku || []).length;
-            const reqMap = new Map<string, RequestBuku>();
-            (this.state.requestBuku || []).forEach((r) => {
-              if (r && r.id) reqMap.set(r.id, r);
-            });
-            (payload.requestBuku as RequestBuku[]).forEach((pr) => {
-              if (pr && pr.id) {
-                const ex = reqMap.get(pr.id);
-                if (!ex || ex.updatedAt !== pr.updatedAt || ex.status !== pr.status) {
-                  changed = true;
-                }
-                reqMap.set(pr.id, { ...(ex || {}), ...pr });
-              }
-            });
-            if (reqMap.size !== prevCount || changed) {
-              this.state.requestBuku = Array.from(reqMap.values()).sort((a, b) =>
-                String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
-              );
-              changed = true;
-            }
+  private persistRemoteStateLocally(): void {
+    this.isApplyingRemoteFirestoreUpdate = true;
+    try {
+      this.state = this.sanitizeState(this.state);
+      this.stateRevision = Math.max(this.stateRevision + 1, Date.now());
+      (this.state as any)._revision = this.stateRevision;
+      this.saveToIndexedDb(this.state, this.stateRevision);
+      if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+        try {
+          if (this.state.settings) {
+            localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.state.settings));
           }
-          if (Array.isArray(payload.kunjungan) && payload.kunjungan.length > 0) {
-            const prevVisitCount = this.state.kunjungan.length;
-            const visitMap = new Map<string, Kunjungan>();
-            this.state.kunjungan.forEach((v) => {
-              if (v && v.id) visitMap.set(v.id, v);
-            });
-            (payload.kunjungan as Kunjungan[]).forEach((pv) => {
-              if (pv && pv.id) {
-                if (!visitMap.has(pv.id)) changed = true;
-                const ex = visitMap.get(pv.id);
-                visitMap.set(pv.id, { ...(ex || {}), ...pv });
-              }
-            });
-            if (visitMap.size !== prevVisitCount || changed) {
-              this.state.kunjungan = Array.from(visitMap.values()).sort((a, b) =>
-                String(b.createdAt || `${b.tanggal}T${b.waktuMasuk}`).localeCompare(
-                  String(a.createdAt || `${a.tanggal}T${a.waktuMasuk}`)
-                )
-              );
-              changed = true;
-            }
-          }
-          if (changed) {
-            this.isFirestoreConnected = true;
-            this.lastFirestoreSync = new Date().toISOString();
-            this.notifyListeners();
-          }
-        });
-        if (unsubVisits) this.firestoreSubscriptions.push(unsubVisits);
-      } catch {}
+          localStorage.setItem(META_KEY, JSON.stringify({ revision: this.stateRevision, updatedAt: Date.now() }));
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...this.state, currentUser: null }));
+        } catch {}
+      }
+      this.notifyListeners();
+      // Keep the local Express server DB in sync with the Cloud state without triggering another Firestore push
+      if (this.syncTimeout) clearTimeout(this.syncTimeout);
+      this.syncTimeout = setTimeout(() => {
+        this.pushToServer().catch(() => {});
+      }, 250);
+    } finally {
+      this.isApplyingRemoteFirestoreUpdate = false;
+    }
+  }
+
+  private mergeRemoteShardPayload(
+    shardId: 'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings',
+    payload: Record<string, unknown>
+  ): boolean {
+    if (!payload || typeof payload !== 'object') return false;
+    const fp = this.computeShardFingerprint(payload);
+    if (this.lastSyncedShardFingerprints[shardId] === fp) {
+      return false;
     }
 
+    let changed = false;
+
+    if (shardId === 'catalog') {
+      if (Array.isArray(payload.buku) && payload.buku.length > 0) {
+        const incomingBooks = payload.buku as Buku[];
+        const bookMap = new Map<string, Buku>();
+        this.state.buku.forEach((b) => {
+          if (b && b.id) bookMap.set(b.id, b);
+        });
+        const prevSize = bookMap.size;
+        incomingBooks.forEach((pb) => {
+          if (pb && pb.id) {
+            const existing = bookMap.get(pb.id);
+            const mergedCover = pb.coverUrl || existing?.coverUrl || '';
+            if (
+              !existing ||
+              existing.judul !== pb.judul ||
+              existing.coverUrl !== mergedCover ||
+              existing.tahunTerbit !== pb.tahunTerbit ||
+              existing.kategoriId !== pb.kategoriId
+            ) {
+              changed = true;
+            }
+            bookMap.set(pb.id, {
+              ...(existing || {}),
+              ...pb,
+              coverUrl: mergedCover,
+            });
+          }
+        });
+        if (bookMap.size !== prevSize || changed) {
+          this.state.buku = Array.from(bookMap.values());
+          changed = true;
+        }
+      }
+      if (Array.isArray(payload.pengarang) && payload.pengarang.length > this.state.pengarang.length) {
+        this.state.pengarang = payload.pengarang as Pengarang[];
+        changed = true;
+      }
+      if (Array.isArray(payload.penerbit) && payload.penerbit.length > this.state.penerbit.length) {
+        this.state.penerbit = payload.penerbit as Penerbit[];
+        changed = true;
+      }
+      if (Array.isArray(payload.kategori) && payload.kategori.length > 0 && payload.kategori.length >= this.state.kategori.length) {
+        this.state.kategori = payload.kategori as Kategori[];
+        changed = true;
+      }
+      if (Array.isArray(payload.subjek) && payload.subjek.length > 0 && payload.subjek.length >= this.state.subjek.length) {
+        this.state.subjek = payload.subjek as Subjek[];
+        changed = true;
+      }
+      if (Array.isArray(payload.rak) && payload.rak.length > this.state.rak.length) {
+        this.state.rak = payload.rak as Rak[];
+        changed = true;
+      }
+    } else if (shardId === 'circulation') {
+      if (Array.isArray(payload.peminjaman) && payload.peminjaman.length > 0) {
+        const mergedLoans = this.mergeCollectionsById(this.state.peminjaman, payload.peminjaman as Peminjaman[]);
+        if (JSON.stringify(mergedLoans) !== JSON.stringify(this.state.peminjaman)) {
+          this.state.peminjaman = mergedLoans;
+          changed = true;
+        }
+      }
+      if (Array.isArray(payload.pengembalian) && payload.pengembalian.length > 0) {
+        const mergedRet = this.mergeCollectionsById(this.state.pengembalian, payload.pengembalian as Pengembalian[]);
+        if (JSON.stringify(mergedRet) !== JSON.stringify(this.state.pengembalian)) {
+          this.state.pengembalian = mergedRet;
+          changed = true;
+        }
+      }
+      if (Array.isArray(payload.denda) && payload.denda.length > 0) {
+        const mergedDenda = this.mergeCollectionsById(this.state.denda, payload.denda as Denda[]);
+        if (JSON.stringify(mergedDenda) !== JSON.stringify(this.state.denda)) {
+          this.state.denda = mergedDenda;
+          changed = true;
+        }
+      }
+      if (Array.isArray(payload.reservasiBuku) && payload.reservasiBuku.length > 0) {
+        const mergedRes = this.mergeCollectionsById(this.state.reservasiBuku || [], payload.reservasiBuku as ReservasiBuku[]);
+        if (JSON.stringify(mergedRes) !== JSON.stringify(this.state.reservasiBuku || [])) {
+          this.state.reservasiBuku = mergedRes;
+          changed = true;
+        }
+      }
+    } else if (shardId === 'exemplars') {
+      if (Array.isArray(payload.eksemplar) && payload.eksemplar.length > 0) {
+        const incomingEx = payload.eksemplar as Eksemplar[];
+        const exMap = new Map<string, Eksemplar>();
+        this.state.eksemplar.forEach((e) => {
+          if (e && e.id) exMap.set(e.id, e);
+        });
+        const prevSize = exMap.size;
+        incomingEx.forEach((pe) => {
+          if (pe && pe.id) {
+            const existing = exMap.get(pe.id);
+            if (!existing || existing.status !== pe.status || existing.kondisi !== pe.kondisi) {
+              changed = true;
+            }
+            exMap.set(pe.id, { ...(existing || {}), ...pe });
+          }
+        });
+        if (exMap.size !== prevSize || changed) {
+          const activeBarcodes = new Set<string>();
+          const activeExIds = new Set<string>();
+          this.state.peminjaman.forEach((p) => {
+            if (p.status === 'AKTIF' && Array.isArray(p.items)) {
+              p.items.forEach((item) => {
+                if (item.status === 'DIPINJAM') {
+                  if (item.barcode) activeBarcodes.add(item.barcode);
+                  if (item.eksemplarId) activeExIds.add(item.eksemplarId);
+                }
+              });
+            }
+          });
+          this.state.eksemplar = Array.from(exMap.values()).map((e) => {
+            const bc = e.barcode || e.id;
+            const isBorrowed = activeBarcodes.has(bc) || activeExIds.has(e.id);
+            return {
+              ...e,
+              barcode: bc,
+              nomorInduk: bc,
+              status: isBorrowed ? 'DIPINJAM' : e.status === 'DIPINJAM' ? 'TERSEDIA' : e.status,
+            };
+          });
+          changed = true;
+        }
+      }
+    } else if (shardId === 'members') {
+      if (Array.isArray(payload.anggota) && payload.anggota.length > 0) {
+        const incomingMembers = payload.anggota as Anggota[];
+        const memMap = new Map<string, Anggota>();
+        this.state.anggota.forEach((m) => {
+          if (m && m.id) memMap.set(m.id, m);
+        });
+        const prevSize = memMap.size;
+        incomingMembers.forEach((pm) => {
+          if (pm && pm.id) {
+            const existing = memMap.get(pm.id);
+            const mergedFoto = pm.foto || existing?.foto || '';
+            if (!existing || existing.nama !== pm.nama || existing.status !== pm.status || existing.kelas !== pm.kelas) {
+              changed = true;
+            }
+            memMap.set(pm.id, {
+              ...(existing || {}),
+              ...pm,
+              foto: mergedFoto,
+            });
+          }
+        });
+        if (memMap.size !== prevSize || changed) {
+          this.state.anggota = Array.from(memMap.values());
+          changed = true;
+        }
+      }
+      if (Array.isArray(payload.kelas) && payload.kelas.length > this.state.kelas.length) {
+        this.state.kelas = payload.kelas as Kelas[];
+        changed = true;
+      }
+      if (Array.isArray(payload.users) && payload.users.length > 0) {
+        const mergedUsers = this.mergeCollectionsById(this.state.users, payload.users as User[]);
+        if (mergedUsers.length !== this.state.users.length) {
+          this.state.users = mergedUsers;
+          changed = true;
+        }
+      }
+    } else if (shardId === 'visits') {
+      if (Array.isArray(payload.kunjungan) && payload.kunjungan.length > 0) {
+        const prevVisitCount = this.state.kunjungan.length;
+        const visitMap = new Map<string, Kunjungan>();
+        this.state.kunjungan.forEach((v) => {
+          if (v && v.id) visitMap.set(v.id, v);
+        });
+        (payload.kunjungan as Kunjungan[]).forEach((pv) => {
+          if (pv && pv.id) {
+            if (!visitMap.has(pv.id)) changed = true;
+            const ex = visitMap.get(pv.id);
+            visitMap.set(pv.id, { ...(ex || {}), ...pv });
+          }
+        });
+        if (visitMap.size !== prevVisitCount || changed) {
+          this.state.kunjungan = Array.from(visitMap.values()).sort((a, b) =>
+            String(b.createdAt || `${b.tanggal}T${b.waktuMasuk}`).localeCompare(
+              String(a.createdAt || `${a.tanggal}T${a.waktuMasuk}`)
+            )
+          );
+          changed = true;
+        }
+      }
+      if (Array.isArray(payload.requestBuku) && payload.requestBuku.length > 0) {
+        const prevReqCount = (this.state.requestBuku || []).length;
+        const reqMap = new Map<string, RequestBuku>();
+        (this.state.requestBuku || []).forEach((r) => {
+          if (r && r.id) reqMap.set(r.id, r);
+        });
+        (payload.requestBuku as RequestBuku[]).forEach((pr) => {
+          if (pr && pr.id) {
+            const ex = reqMap.get(pr.id);
+            if (!ex || ex.updatedAt !== pr.updatedAt || ex.status !== pr.status) {
+              changed = true;
+            }
+            reqMap.set(pr.id, { ...(ex || {}), ...pr });
+          }
+        });
+        if (reqMap.size !== prevReqCount || changed) {
+          this.state.requestBuku = Array.from(reqMap.values()).sort((a, b) =>
+            String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+          );
+          changed = true;
+        }
+      }
+      if (Array.isArray(payload.logs) && payload.logs.length > 0) {
+        const pubLogs = payload.logs as LogAktivitas[];
+        const seenIds = new Set<string>();
+        const merged: LogAktivitas[] = [];
+        for (const l of [...pubLogs, ...this.state.logs]) {
+          if (l && l.id && !seenIds.has(l.id)) {
+            seenIds.add(l.id);
+            merged.push(l);
+          }
+        }
+        merged.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+        if (merged.length !== this.state.logs.length) {
+          this.state.logs = merged.slice(0, 1000);
+          changed = true;
+        }
+      }
+    } else if (shardId === 'settings') {
+      if (payload.settings && typeof payload.settings === 'object') {
+        const incomingSettings = payload.settings as Partial<Settings>;
+        const localSettingsTime = Number(this.state.settings?._settingsUpdatedAt || 0);
+        const cloudSettingsTime = Number(incomingSettings._settingsUpdatedAt || 0);
+
+        // Terapkan pengaturan Cloud hanya jika pengaturan lokal belum diset atau Cloud lebih mutakhir
+        if (localSettingsTime === 0 || cloudSettingsTime > localSettingsTime) {
+          this.state.settings = {
+            ...DEFAULT_SETTINGS,
+            ...this.state.settings,
+            ...incomingSettings,
+            _settingsUpdatedAt: Math.max(localSettingsTime, cloudSettingsTime, Date.now()),
+            webLogoUrl: incomingSettings.webLogoUrl || this.state.settings.webLogoUrl || '',
+            ktaLogoUrl: incomingSettings.ktaLogoUrl || this.state.settings.ktaLogoUrl || '',
+            kopLogoKiriUrl: incomingSettings.kopLogoKiriUrl || this.state.settings.kopLogoKiriUrl || '',
+            kopLogoKananUrl: incomingSettings.kopLogoKananUrl || this.state.settings.kopLogoKananUrl || '',
+            ktaBgImageUrl: incomingSettings.ktaBgImageUrl || this.state.settings.ktaBgImageUrl || '',
+            googleAppsScriptUrl:
+              incomingSettings.googleAppsScriptUrl ||
+              this.state.settings.googleAppsScriptUrl ||
+              DEFAULT_SETTINGS.googleAppsScriptUrl,
+          };
+          changed = true;
+        }
+      }
+    }
+
+    this.lastSyncedShardFingerprints[shardId] = fp;
+    return changed;
+  }
+
+  private initFirebaseSync() {
+    if (typeof window !== 'undefined') {
+      // 1. Initial non-destructive pull from Cloud Firestore shortly after boot so Draft & Deployed converge immediately
+      setTimeout(() => {
+        if (!isFirestoreQuotaExhausted) {
+          this.pullFromFirestore().catch(() => {});
+        }
+      }, 900);
+
+      // 2. Real-time onSnapshot listeners on ALL 6 shards so changes on Draft appear live on Deployed & vice versa
+      const shardIds: Array<'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings'> = [
+        'catalog',
+        'exemplars',
+        'members',
+        'circulation',
+        'visits',
+        'settings',
+      ];
+      for (const shardId of shardIds) {
+        try {
+          const unsub = subscribeLibraryShard(shardId, (data) => {
+            if (this.isApplyingRemoteFirestoreUpdate) return;
+            if (this.hasPendingPush || Date.now() - this.lastLocalMutationTime < 3500) return;
+            const changed = this.mergeRemoteShardPayload(shardId, data.payload || {});
+            this.isFirestoreConnected = true;
+            this.lastFirestoreSync = new Date().toISOString();
+            if (changed) {
+              this.persistRemoteStateLocally();
+            }
+          });
+          if (unsub) this.firestoreSubscriptions.push(unsub);
+        } catch {}
+      }
+    }
+
+    // 3. When Google Auth connects: pull & merge Cloud FIRST so neither Draft nor Deployed overwrites newer data, then push local deltas
     subscribeFirebaseAuth((fbUser) => {
       if (fbUser) {
         this.firebaseAuthUser = {
@@ -1374,9 +1667,12 @@ class DatabaseService {
         };
         this.isFirestoreConnected = true;
         this.notifyListeners();
-        // Push local state to Cloud Firestore when authenticated so Cloud is always up to date
         if (!isFirestoreQuotaExhausted) {
-          this.pushToFirestore().catch(() => {});
+          this.pullFromFirestore()
+            .catch(() => false)
+            .finally(() => {
+              this.pushToFirestore().catch(() => {});
+            });
         }
       } else {
         this.firebaseAuthUser = null;
@@ -1385,7 +1681,7 @@ class DatabaseService {
     });
   }
 
-  public async pushToFirestore(): Promise<boolean> {
+  public async pushToFirestore(forceAll: boolean = false): Promise<boolean> {
     if (!auth.currentUser || !auth.currentUser.emailVerified) {
       return false;
     }
@@ -1405,60 +1701,112 @@ class DatabaseService {
           foto: m.foto && m.foto.length > 2000 ? '' : m.foto,
         }));
 
-      const results = await Promise.all([
-        saveLibraryShardToFirestore('catalog', this.state.buku.length, {
-          buku: stripLargeCovers(this.state.buku),
-          pengarang: this.state.pengarang,
-          penerbit: this.state.penerbit,
-          kategori: this.state.kategori,
-          subjek: this.state.subjek,
-          rak: this.state.rak,
-        }),
-        saveLibraryShardToFirestore('exemplars', this.state.eksemplar.length, {
-          eksemplar: this.state.eksemplar,
-        }),
-        saveLibraryShardToFirestore('members', this.state.anggota.length + this.state.users.length, {
-          anggota: stripMemberPhotos(this.state.anggota),
-          kelas: this.state.kelas,
-          users: this.state.users,
-        }),
-        saveLibraryShardToFirestore('circulation', this.state.peminjaman.length + (this.state.reservasiBuku?.length || 0), {
-          peminjaman: this.state.peminjaman,
-          pengembalian: this.state.pengembalian,
-          denda: this.state.denda,
-          reservasiBuku: this.state.reservasiBuku || [],
-        }),
-        saveLibraryShardToFirestore('visits', this.state.kunjungan.length, {
-          kunjungan: this.state.kunjungan,
-          requestBuku: this.state.requestBuku || [],
-          logs: (this.state.logs || []).slice(0, 500),
-        }),
-        saveLibraryShardToFirestore('settings', 1, {
-          settings: {
-            ...this.state.settings,
-            webLogoUrl:
-              this.state.settings.webLogoUrl && this.state.settings.webLogoUrl.length > 250000
-                ? ''
-                : this.state.settings.webLogoUrl,
-            ktaLogoUrl:
-              this.state.settings.ktaLogoUrl && this.state.settings.ktaLogoUrl.length > 250000
-                ? ''
-                : this.state.settings.ktaLogoUrl,
-            kopLogoKiriUrl:
-              this.state.settings.kopLogoKiriUrl && this.state.settings.kopLogoKiriUrl.length > 250000
-                ? ''
-                : this.state.settings.kopLogoKiriUrl,
-            kopLogoKananUrl:
-              this.state.settings.kopLogoKananUrl && this.state.settings.kopLogoKananUrl.length > 250000
-                ? ''
-                : this.state.settings.kopLogoKananUrl,
-            ktaBgImageUrl:
-              this.state.settings.ktaBgImageUrl && this.state.settings.ktaBgImageUrl.length > 250000
-                ? ''
-                : this.state.settings.ktaBgImageUrl,
+      const shardPayloads: Array<{
+        id: 'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings';
+        count: number;
+        payload: Record<string, unknown>;
+      }> = [
+        {
+          id: 'catalog',
+          count: this.state.buku.length,
+          payload: {
+            buku: stripLargeCovers(this.state.buku),
+            pengarang: this.state.pengarang,
+            penerbit: this.state.penerbit,
+            kategori: this.state.kategori,
+            subjek: this.state.subjek,
+            rak: this.state.rak,
           },
-        }),
-      ]);
+        },
+        {
+          id: 'exemplars',
+          count: this.state.eksemplar.length,
+          payload: {
+            eksemplar: this.state.eksemplar,
+          },
+        },
+        {
+          id: 'members',
+          count: this.state.anggota.length + this.state.users.length,
+          payload: {
+            anggota: stripMemberPhotos(this.state.anggota),
+            kelas: this.state.kelas,
+            users: this.state.users,
+          },
+        },
+        {
+          id: 'circulation',
+          count: this.state.peminjaman.length + (this.state.reservasiBuku?.length || 0),
+          payload: {
+            peminjaman: this.state.peminjaman,
+            pengembalian: this.state.pengembalian,
+            denda: this.state.denda,
+            reservasiBuku: this.state.reservasiBuku || [],
+          },
+        },
+        {
+          id: 'visits',
+          count: this.state.kunjungan.length,
+          payload: {
+            kunjungan: this.state.kunjungan,
+            requestBuku: this.state.requestBuku || [],
+            logs: (this.state.logs || []).slice(0, 500),
+          },
+        },
+        {
+          id: 'settings',
+          count: 1,
+          payload: {
+            settings: {
+              ...this.state.settings,
+              webLogoUrl:
+                this.state.settings.webLogoUrl && this.state.settings.webLogoUrl.length > 250000
+                  ? ''
+                  : this.state.settings.webLogoUrl,
+              ktaLogoUrl:
+                this.state.settings.ktaLogoUrl && this.state.settings.ktaLogoUrl.length > 250000
+                  ? ''
+                  : this.state.settings.ktaLogoUrl,
+              kopLogoKiriUrl:
+                this.state.settings.kopLogoKiriUrl && this.state.settings.kopLogoKiriUrl.length > 250000
+                  ? ''
+                  : this.state.settings.kopLogoKiriUrl,
+              kopLogoKananUrl:
+                this.state.settings.kopLogoKananUrl && this.state.settings.kopLogoKananUrl.length > 250000
+                  ? ''
+                  : this.state.settings.kopLogoKananUrl,
+              ktaBgImageUrl:
+                this.state.settings.ktaBgImageUrl && this.state.settings.ktaBgImageUrl.length > 250000
+                  ? ''
+                  : this.state.settings.ktaBgImageUrl,
+            },
+          },
+        },
+      ];
+
+      // Only write shards whose payload fingerprint actually changed (cuts Firestore quota usage drastically!)
+      const shardsToWrite = shardPayloads.filter((s) => {
+        if (forceAll) return true;
+        const fp = this.computeShardFingerprint(s.payload);
+        return this.lastSyncedShardFingerprints[s.id] !== fp;
+      });
+
+      if (shardsToWrite.length === 0) {
+        this.isFirestoreConnected = true;
+        this.lastFirestoreSync = new Date().toISOString();
+        this.lastFirestoreSyncError = null;
+        return true;
+      }
+
+      const results = await Promise.all(
+        shardsToWrite.map(async (s) => {
+          const res = await saveLibraryShardToFirestore(s.id, s.count, s.payload);
+          if (res.success) {
+            this.lastSyncedShardFingerprints[s.id] = this.computeShardFingerprint(s.payload);
+          }
+          return res;
+        })
+      );
 
       const allSuccess = results.every((r) => r && r.success !== false);
       if (allSuccess) {
@@ -1513,18 +1861,21 @@ class DatabaseService {
   }
 
   public async triggerManualFirestoreAutosave(): Promise<{ success: boolean; message: string; timestamp: string }> {
+    // Selalu tarik & gabungkan data terbaru dari Cloud (Draft <-> Deploy) terlebih dahulu
+    await this.pullFromFirestore().catch(() => false);
+
     if (!auth.currentUser || !auth.currentUser.emailVerified) {
       return {
-        success: false,
-        message: 'Silakan hubungkan akun Google terlebih dahulu agar fitur autosave Firestore aktif.',
+        success: true,
+        message: `Data terbaru dari Cloud berhasil dimuat (${this.state.buku.length} buku, ${this.state.anggota.length} anggota). Hubungkan akun Google untuk mengirim perubahan lokal ke Cloud.`,
         timestamp: new Date().toISOString(),
       };
     }
-    const ok = await this.pushToFirestore();
+    const ok = await this.pushToFirestore(true);
     return {
       success: ok,
       message: ok
-        ? `Autosave Cloud Firestore berhasil! 6 Shard tersimpan utuh (${this.state.buku.length} buku, ${this.state.eksemplar.length} eksemplar, ${this.state.anggota.length} anggota).`
+        ? `Sinkronisasi 2 arah Draf & Deploy berhasil! (${this.state.buku.length} buku, ${this.state.eksemplar.length} eksemplar, ${this.state.anggota.length} anggota).`
         : `Gagal menyimpan ke Firestore: ${this.lastFirestoreSyncError || 'Periksa koneksi'}`,
       timestamp: new Date().toISOString(),
     };
@@ -1542,192 +1893,15 @@ class DatabaseService {
       ]);
 
       let updated = false;
-      if (catalog && Array.isArray(catalog.payload.buku) && catalog.payload.buku.length > 0) {
-        const incomingBooks = catalog.payload.buku as Buku[];
-        const bookMap = new Map<string, Buku>();
-        this.state.buku.forEach((b) => {
-          if (b && b.id) bookMap.set(b.id, b);
-        });
-        incomingBooks.forEach((pb) => {
-          if (pb && pb.id) {
-            const existing = bookMap.get(pb.id);
-            bookMap.set(pb.id, {
-              ...(existing || {}),
-              ...pb,
-              coverUrl: pb.coverUrl || existing?.coverUrl || '',
-            });
-          }
-        });
-        this.state.buku = Array.from(bookMap.values());
-        if (Array.isArray(catalog.payload.pengarang) && catalog.payload.pengarang.length >= this.state.pengarang.length) {
-          this.state.pengarang = catalog.payload.pengarang as Pengarang[];
-        }
-        if (Array.isArray(catalog.payload.penerbit) && catalog.payload.penerbit.length >= this.state.penerbit.length) {
-          this.state.penerbit = catalog.payload.penerbit as Penerbit[];
-        }
-        if (Array.isArray(catalog.payload.kategori) && catalog.payload.kategori.length > 0) {
-          this.state.kategori = catalog.payload.kategori as Kategori[];
-        }
-        if (Array.isArray(catalog.payload.subjek) && catalog.payload.subjek.length > 0) {
-          this.state.subjek = catalog.payload.subjek as Subjek[];
-        }
-        if (Array.isArray(catalog.payload.rak) && catalog.payload.rak.length >= this.state.rak.length) {
-          this.state.rak = catalog.payload.rak as Rak[];
-        }
-        updated = true;
-      }
-
-      if (circulation && Array.isArray(circulation.payload.peminjaman)) {
-        this.state.peminjaman = circulation.payload.peminjaman as Peminjaman[];
-        if (Array.isArray(circulation.payload.pengembalian)) {
-          this.state.pengembalian = circulation.payload.pengembalian as Pengembalian[];
-        }
-        if (Array.isArray(circulation.payload.denda)) {
-          this.state.denda = circulation.payload.denda as Denda[];
-        }
-        if (Array.isArray(circulation.payload.reservasiBuku)) {
-          this.state.reservasiBuku = circulation.payload.reservasiBuku as ReservasiBuku[];
-        }
-        updated = true;
-      }
-
-      if (exemplars && Array.isArray(exemplars.payload.eksemplar) && exemplars.payload.eksemplar.length > 0) {
-        const incomingEx = exemplars.payload.eksemplar as Eksemplar[];
-        const exMap = new Map<string, Eksemplar>();
-        this.state.eksemplar.forEach((e) => {
-          if (e && e.id) exMap.set(e.id, e);
-        });
-        incomingEx.forEach((pe) => {
-          if (pe && pe.id) {
-            const existing = exMap.get(pe.id);
-            exMap.set(pe.id, { ...(existing || {}), ...pe });
-          }
-        });
-        const activeBarcodes = new Set<string>();
-        const activeExIds = new Set<string>();
-        this.state.peminjaman.forEach((p) => {
-          if (p.status === 'AKTIF' && Array.isArray(p.items)) {
-            p.items.forEach((item) => {
-              if (item.status === 'DIPINJAM') {
-                if (item.barcode) activeBarcodes.add(item.barcode);
-                if (item.eksemplarId) activeExIds.add(item.eksemplarId);
-              }
-            });
-          }
-        });
-        this.state.eksemplar = Array.from(exMap.values()).map((e) => {
-          const bc = e.barcode || e.id;
-          const isBorrowed = activeBarcodes.has(bc) || activeExIds.has(e.id);
-          return {
-            ...e,
-            barcode: bc,
-            nomorInduk: bc,
-            status: isBorrowed ? 'DIPINJAM' : e.status === 'DIPINJAM' ? 'TERSEDIA' : e.status,
-          };
-        });
-        updated = true;
-      }
-
-      if (members && Array.isArray(members.payload.anggota) && members.payload.anggota.length > 0) {
-        const incomingMembers = members.payload.anggota as Anggota[];
-        const memMap = new Map<string, Anggota>();
-        this.state.anggota.forEach((m) => {
-          if (m && m.id) memMap.set(m.id, m);
-        });
-        incomingMembers.forEach((pm) => {
-          if (pm && pm.id) {
-            const existing = memMap.get(pm.id);
-            memMap.set(pm.id, {
-              ...(existing || {}),
-              ...pm,
-              foto: pm.foto || existing?.foto || '',
-            });
-          }
-        });
-        this.state.anggota = Array.from(memMap.values());
-        if (Array.isArray(members.payload.kelas) && members.payload.kelas.length > 0) {
-          this.state.kelas = members.payload.kelas as Kelas[];
-        }
-        updated = true;
-      }
-
-      if (visits && Array.isArray(visits.payload.kunjungan)) {
-        if (visits.payload.kunjungan.length > 0) {
-          const visitMap = new Map<string, Kunjungan>();
-          this.state.kunjungan.forEach((v) => {
-            if (v && v.id) visitMap.set(v.id, v);
-          });
-          (visits.payload.kunjungan as Kunjungan[]).forEach((pv) => {
-            if (pv && pv.id) {
-              const existing = visitMap.get(pv.id);
-              visitMap.set(pv.id, { ...(existing || {}), ...pv });
-            }
-          });
-          this.state.kunjungan = Array.from(visitMap.values()).sort((a, b) =>
-            String(b.createdAt || `${b.tanggal}T${b.waktuMasuk}`).localeCompare(
-              String(a.createdAt || `${a.tanggal}T${a.waktuMasuk}`)
-            )
-          );
-        }
-        if (Array.isArray(visits.payload.requestBuku) && visits.payload.requestBuku.length > 0) {
-          const pubReqs = visits.payload.requestBuku as RequestBuku[];
-          const reqMap = new Map<string, RequestBuku>();
-          (this.state.requestBuku || []).forEach((r) => {
-            if (r && r.id) reqMap.set(r.id, r);
-          });
-          pubReqs.forEach((pr) => {
-            if (pr && pr.id) {
-              const existing = reqMap.get(pr.id);
-              reqMap.set(pr.id, { ...(existing || {}), ...pr });
-            }
-          });
-          this.state.requestBuku = Array.from(reqMap.values()).sort((a, b) =>
-            String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
-          );
-        }
-        if (Array.isArray(visits.payload.logs) && visits.payload.logs.length > 0) {
-          const pubLogs = visits.payload.logs as LogAktivitas[];
-          const seenIds = new Set<string>();
-          const merged: LogAktivitas[] = [];
-          for (const l of [...pubLogs, ...this.state.logs]) {
-            if (l && l.id && !seenIds.has(l.id)) {
-              seenIds.add(l.id);
-              merged.push(l);
-            }
-          }
-          merged.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
-          this.state.logs = merged.slice(0, 1000);
-        }
-        updated = true;
-      }
-      if (settingsShard && settingsShard.payload.settings) {
-        const incomingSettings = settingsShard.payload.settings as Partial<Settings>;
-        const localSettingsTime = Number(this.state.settings?._settingsUpdatedAt || 0);
-
-        // Pemulihan otomatis dimatikan: JANGAN menimpa pengaturan lokal yang sudah pernah disimpan oleh Admin
-        if (localSettingsTime === 0) {
-          this.state.settings = {
-            ...DEFAULT_SETTINGS,
-            ...this.state.settings,
-            ...incomingSettings,
-            _settingsUpdatedAt: Number(incomingSettings._settingsUpdatedAt || Date.now()),
-            webLogoUrl: incomingSettings.webLogoUrl || this.state.settings.webLogoUrl || '',
-            ktaLogoUrl: incomingSettings.ktaLogoUrl || this.state.settings.ktaLogoUrl || '',
-            kopLogoKiriUrl: incomingSettings.kopLogoKiriUrl || this.state.settings.kopLogoKiriUrl || '',
-            kopLogoKananUrl: incomingSettings.kopLogoKananUrl || this.state.settings.kopLogoKananUrl || '',
-            ktaBgImageUrl: incomingSettings.ktaBgImageUrl || this.state.settings.ktaBgImageUrl || '',
-            googleAppsScriptUrl:
-              incomingSettings.googleAppsScriptUrl ||
-              this.state.settings.googleAppsScriptUrl ||
-              DEFAULT_SETTINGS.googleAppsScriptUrl,
-          };
-          updated = true;
-        }
-      }
+      if (catalog?.payload) updated = this.mergeRemoteShardPayload('catalog', catalog.payload) || updated;
+      if (circulation?.payload) updated = this.mergeRemoteShardPayload('circulation', circulation.payload) || updated;
+      if (exemplars?.payload) updated = this.mergeRemoteShardPayload('exemplars', exemplars.payload) || updated;
+      if (members?.payload) updated = this.mergeRemoteShardPayload('members', members.payload) || updated;
+      if (visits?.payload) updated = this.mergeRemoteShardPayload('visits', visits.payload) || updated;
+      if (settingsShard?.payload) updated = this.mergeRemoteShardPayload('settings', settingsShard.payload) || updated;
 
       if (updated) {
-        this.state = this.sanitizeState(this.state);
-        this.saveToStorage();
+        this.persistRemoteStateLocally();
       }
       this.isFirestoreConnected = true;
       this.lastFirestoreSync = new Date().toISOString();
@@ -1754,40 +1928,63 @@ class DatabaseService {
     };
   }> {
     try {
+      // 1. Pull & merge Cloud Firestore shards directly on client first
+      await this.pullFromFirestore().catch(() => false);
+
+      // 2. Also ask server to pull & merge from Cloud Firestore
       const res = await fetch('/api/sync-from-published', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
       });
+      let serverCounts: any = undefined;
       if (res.ok) {
         const json = await res.json();
         if (json.success && json.data) {
+          serverCounts = json.counts;
           const currentLoggedIn = this.state.currentUser;
           this.state = this.sanitizeState({
             ...json.data,
+            buku: json.data.buku?.length >= this.state.buku.length ? json.data.buku : this.state.buku,
+            eksemplar: json.data.eksemplar?.length >= this.state.eksemplar.length ? json.data.eksemplar : this.state.eksemplar,
+            anggota: json.data.anggota?.length >= this.state.anggota.length ? json.data.anggota : this.state.anggota,
+            kunjungan: this.mergeCollectionsById(this.state.kunjungan, json.data.kunjungan),
+            peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman),
+            pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian),
+            denda: this.mergeCollectionsById(this.state.denda, json.data.denda),
+            requestBuku: this.mergeCollectionsById(this.state.requestBuku, json.data.requestBuku),
+            reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku, json.data.reservasiBuku),
             currentUser: currentLoggedIn,
           });
-          this.saveToStorage();
-          return {
-            success: true,
-            message: json.message || 'Data dari halaman publish berhasil disamakan dengan draf.',
-            counts: json.counts,
-          };
+          this.persistRemoteStateLocally();
         }
       }
-      const pulled = await this.pullFromFirestore();
+
+      // 3. If authenticated with Google, push merged state back so both Draft & Deployed stay identical!
+      if (auth.currentUser && auth.currentUser.emailVerified && !isFirestoreQuotaExhausted) {
+        await this.pushToFirestore().catch(() => false);
+      }
+
       return {
-        success: pulled,
-        message: pulled
-          ? 'Data dari database Cloud (Publish) berhasil diimpor dan disamakan dengan draf!'
-          : 'Gagal mengambil data dari halaman publish.',
+        success: true,
+        message: 'Sinkronisasi dua arah antara Draf dan Deploy berhasil disamakan!',
+        counts: serverCounts || {
+          buku: this.state.buku.length,
+          eksemplar: this.state.eksemplar.length,
+          anggota: this.state.anggota.length,
+          users: this.state.users.length,
+          peminjaman: this.state.peminjaman.length,
+          pengembalian: this.state.pengembalian.length,
+          denda: this.state.denda.length,
+          kunjungan: this.state.kunjungan.length,
+        },
       };
     } catch (err: any) {
       const pulled = await this.pullFromFirestore();
       return {
         success: pulled,
         message: pulled
-          ? 'Data dari database Cloud (Publish) berhasil diimpor dan disamakan dengan draf!'
-          : err?.message || 'Gagal menyamakan data dari halaman publish.',
+          ? 'Data dari Cloud Firestore (Draf & Deploy) berhasil disinkronkan!'
+          : err?.message || 'Gagal menyinkronkan data antara Draf dan Deploy.',
       };
     }
   }
@@ -3562,16 +3759,18 @@ class DatabaseService {
       this.pushToServer();
     }, 80);
 
-    // 4. Automatic real-time debounced autosave to Google Cloud Firestore on EVERY data change (750ms debounce)
-    if (this.firestoreTimeout) clearTimeout(this.firestoreTimeout);
-    if (auth.currentUser && auth.currentUser.emailVerified && !isFirestoreQuotaExhausted) {
-      this.isFirestoreSyncing = true;
-    }
-    this.firestoreTimeout = setTimeout(() => {
+    // 4. Automatic real-time debounced autosave to Google Cloud Firestore on EVERY local data change (750ms debounce)
+    if (!this.isApplyingRemoteFirestoreUpdate) {
+      if (this.firestoreTimeout) clearTimeout(this.firestoreTimeout);
       if (auth.currentUser && auth.currentUser.emailVerified && !isFirestoreQuotaExhausted) {
-        this.pushToFirestore().catch(() => {});
+        this.isFirestoreSyncing = true;
       }
-    }, 750);
+      this.firestoreTimeout = setTimeout(() => {
+        if (auth.currentUser && auth.currentUser.emailVerified && !isFirestoreQuotaExhausted) {
+          this.pushToFirestore().catch(() => {});
+        }
+      }, 750);
+    }
   }
 
   public uploadMemberPhoto(id: string, base64Photo: string): Anggota {

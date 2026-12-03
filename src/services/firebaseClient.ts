@@ -118,10 +118,12 @@ export function handleFirestoreError(
 async function testConnection() {
   if (isFirestoreQuotaExhausted) return;
   try {
-    await getDoc(doc(firestoreDb, 'test', 'connection'));
+    await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
   } catch (error) {
     if (isQuotaExceededError(error)) {
       isFirestoreQuotaExhausted = true;
+    } else if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
     }
   }
 }
@@ -323,7 +325,7 @@ export async function saveLibraryShardToFirestore(
  */
 export async function loadLibraryShardFromFirestore(
   shardId: 'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings'
-): Promise<{ version: number; recordCount: number; payload: Record<string, unknown> } | null> {
+): Promise<{ version: number; recordCount: number; payload: Record<string, unknown>; updatedAtMs: number } | null> {
   const cleanShardId = sanitizeId(shardId, 64);
   const path = `library_shards/${cleanShardId}`;
 
@@ -332,10 +334,13 @@ export async function loadLibraryShardFromFirestore(
     const snap = await getDoc(shardRef);
     if (!snap.exists()) return null;
     const data = snap.data();
+    const updatedAtMs =
+      typeof data.updatedAt?.toMillis === 'function' ? data.updatedAt.toMillis() : 0;
     return {
       version: Number(data.version || 1),
       recordCount: Number(data.recordCount || 0),
       payload: (data.payload as Record<string, unknown>) || {},
+      updatedAtMs,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
@@ -348,7 +353,13 @@ export async function loadLibraryShardFromFirestore(
  */
 export function subscribeLibraryShard(
   shardId: 'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings',
-  onUpdate: (data: { version: number; recordCount: number; payload: Record<string, unknown> }) => void
+  onUpdate: (data: {
+    version: number;
+    recordCount: number;
+    payload: Record<string, unknown>;
+    updatedAtMs: number;
+    fromCache: boolean;
+  }) => void
 ): Unsubscribe | null {
   const cleanShardId = sanitizeId(shardId, 64);
   const path = `library_shards/${cleanShardId}`;
@@ -359,10 +370,14 @@ export function subscribeLibraryShard(
     (snap) => {
       if (snap.exists()) {
         const d = snap.data();
+        const updatedAtMs =
+          typeof d.updatedAt?.toMillis === 'function' ? d.updatedAt.toMillis() : 0;
         onUpdate({
           version: Number(d.version || 1),
           recordCount: Number(d.recordCount || 0),
           payload: (d.payload as Record<string, unknown>) || {},
+          updatedAtMs,
+          fromCache: Boolean(snap.metadata?.fromCache),
         });
       }
     },

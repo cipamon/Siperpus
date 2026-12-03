@@ -246,8 +246,8 @@ export default function App() {
             onOpenChangePassword={() => setIsChangePasswordOpen(true)}
           />
 
-          <main className="flex-1 p-4 sm:p-6 lg:p-8 w-full min-w-0 overflow-x-clip">
-            <div key={currentTab} className={tabTransitionClass}>
+          <main className="flex-1 p-3.5 sm:p-6 lg:p-7 w-full min-w-0 overflow-x-clip">
+            <div key={currentTab} className={`${tabTransitionClass} w-full max-w-[1600px] mx-auto`}>
             {currentTab === 'dashboard' && (
               <DashboardView dbState={dbState} onNavigate={(tab) => setCurrentTab(tab)} />
             )}

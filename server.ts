@@ -71,7 +71,9 @@ async function syncDatabaseFromFirestoreToServer(): Promise<{
   data?: any;
 }> {
   try {
-    const configPath = path.resolve(process.cwd(), 'src/firebase-applet-config.json');
+    const rootConfigPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    const srcConfigPath = path.resolve(process.cwd(), 'src/firebase-applet-config.json');
+    const configPath = fs.existsSync(rootConfigPath) ? rootConfigPath : srcConfigPath;
     if (!fs.existsSync(configPath)) {
       return { success: false, message: 'Konfigurasi Firebase tidak ditemukan' };
     }
@@ -251,17 +253,24 @@ async function syncDatabaseFromFirestoreToServer(): Promise<{
     mergedLogs.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
     currentDb.logs = mergedLogs.slice(0, 1000);
 
-    // 6. Settings Protection — Pemulihan otomatis dimatikan untuk pengaturan:
-    // Jangan pernah menimpa pengaturan server yang sudah ada dari pemulihan otomatis Cloud,
-    // kecuali server sama sekali belum memiliki objek settings.
-    if (!currentDb.settings || Object.keys(currentDb.settings).length <= 1) {
+    // 6. Timestamp-aware Settings Sync between Draft & Deployed:
+    // Merge Cloud settings whenever Cloud has a strictly newer _settingsUpdatedAt timestamp or server has no settings yet,
+    // while preserving any non-empty high-res logo URLs stored locally.
+    const localSettingsTime = Number(currentDb.settings?._settingsUpdatedAt || 0);
+    const cloudSettingsTime = Number(sett?._settingsUpdatedAt || 0);
+    if (!currentDb.settings || Object.keys(currentDb.settings).length <= 1 || cloudSettingsTime > localSettingsTime) {
       currentDb.settings = {
-        ...sett,
         ...(currentDb.settings || {}),
-        _settingsUpdatedAt: Number(currentDb.settings?._settingsUpdatedAt || sett?._settingsUpdatedAt || Date.now()),
+        ...sett,
+        _settingsUpdatedAt: Math.max(localSettingsTime, cloudSettingsTime, Date.now()),
+        webLogoUrl: sett?.webLogoUrl || currentDb.settings?.webLogoUrl || '',
+        ktaLogoUrl: sett?.ktaLogoUrl || currentDb.settings?.ktaLogoUrl || '',
+        kopLogoKiriUrl: sett?.kopLogoKiriUrl || currentDb.settings?.kopLogoKiriUrl || '',
+        kopLogoKananUrl: sett?.kopLogoKananUrl || currentDb.settings?.kopLogoKananUrl || '',
+        ktaBgImageUrl: sett?.ktaBgImageUrl || currentDb.settings?.ktaBgImageUrl || '',
         googleAppsScriptUrl:
-          currentDb.settings?.googleAppsScriptUrl ||
           sett?.googleAppsScriptUrl ||
+          currentDb.settings?.googleAppsScriptUrl ||
           DEFAULT_GOOGLE_APPS_SCRIPT_URL,
       };
     }
@@ -5828,12 +5837,14 @@ async function startServer() {
     console.log(`  ➜  Local:   http://localhost:${PORT}/`);
     console.log(`  ➜  Network: http://0.0.0.0:${PORT}/`);
     console.log(`[SIPERPUS SMASA FULL-STACK] Server running at http://localhost:${PORT}\n`);
-    // Pemulihan otomatis dimatikan: hanya inisialisasi dari Cloud jika database lokal benar-benar belum ada
-    if (!fs.existsSync(DB_FILE)) {
-      setTimeout(() => {
-        syncDatabaseFromFirestoreToServer().catch(() => {});
-      }, 1000);
-    }
+    // Sinkronisasi non-destruktif otomatis antara Draf & Deploy melalui Cloud Firestore saat boot dan berkala setiap 5 menit
+    setTimeout(() => {
+      syncDatabaseFromFirestoreToServer().catch(() => {});
+    }, 1500);
+    if (firestoreServerSyncTimer) clearInterval(firestoreServerSyncTimer);
+    firestoreServerSyncTimer = setInterval(() => {
+      syncDatabaseFromFirestoreToServer().catch(() => {});
+    }, 5 * 60 * 1000);
   });
 
   server.on('error', (err: any) => {

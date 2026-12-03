@@ -25,6 +25,7 @@ interface PortalBerandaExtrasProps {
   settings: Settings;
   ebookCount: number;
   requestBukuCount: number;
+  hideNoticePanel?: boolean;
   onSelectBook: (book: Buku) => void;
   onGoToOpac: () => void;
   onGoToRuangBaca: () => void;
@@ -56,6 +57,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
   settings,
   ebookCount,
   requestBukuCount,
+  hideNoticePanel = false,
   onSelectBook,
   onGoToOpac,
   onGoToRuangBaca,
@@ -303,26 +305,31 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
   const cleanWaDigits = (settings.publikWhatsappHelpdesk || '').replace(/[^0-9]/g, '');
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6 sm:space-y-7">
       {/* D. BUKU TERPOPULER (Horizontal Showcase matching Koleksi Terbaru) */}
       {popularBooks.length > 0 && (
-        <section aria-labelledby="buku-terpopuler-heading" className="space-y-4">
+        <section
+          aria-labelledby="buku-terpopuler-heading"
+          className="bg-white rounded-3xl border border-slate-200/70 shadow-[0_8px_28px_-12px_rgba(14,52,126,0.09)] p-5 sm:p-6 space-y-5"
+        >
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
             <div>
+              <div className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#2563EB]">
+                Favorit Pemustaka
+              </div>
               <h2
                 id="buku-terpopuler-heading"
-                className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight"
+                className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight mt-0.5"
               >
-                Buku Terpopuler
+                Buku <span className="text-[#2563EB]">Terpopuler</span>
               </h2>
-              <div className="w-11 h-1 bg-[#1D5FD6] rounded-full mt-1.5" />
             </div>
 
             <div className="flex items-center gap-3 flex-wrap">
               <button
                 type="button"
                 onClick={onGoToOpac}
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0B428A] hover:text-[#1D5FD6] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#2563EB] hover:text-[#1D4ED8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <span>Lihat Semua di Katalog OPAC</span>
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -332,7 +339,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                 <button
                   type="button"
                   onClick={() => popularShelfRef.current?.scrollBy({ left: -420, behavior: 'smooth' })}
-                  className="w-8 h-8 rounded-lg bg-white border border-slate-200 hover:border-blue-300 hover:text-[#0B428A] text-slate-600 flex items-center justify-center transition-colors cursor-pointer"
+                  className="w-8 h-8 rounded-full bg-white border border-slate-200 hover:border-blue-300 hover:text-[#2563EB] text-slate-600 flex items-center justify-center transition-colors cursor-pointer"
                   aria-label="Geser buku terpopuler ke kiri"
                 >
                   <ChevronLeft className="w-4 h-4" />
@@ -340,7 +347,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                 <button
                   type="button"
                   onClick={() => popularShelfRef.current?.scrollBy({ left: 420, behavior: 'smooth' })}
-                  className="w-8 h-8 rounded-lg bg-white border border-slate-200 hover:border-blue-300 hover:text-[#0B428A] text-slate-600 flex items-center justify-center transition-colors cursor-pointer"
+                  className="w-8 h-8 rounded-full bg-white border border-slate-200 hover:border-blue-300 hover:text-[#2563EB] text-slate-600 flex items-center justify-center transition-colors cursor-pointer"
                   aria-label="Geser buku terpopuler ke kanan"
                 >
                   <ChevronRight className="w-4 h-4" />
@@ -351,14 +358,14 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
 
           <div
             ref={popularShelfRef}
-            className="flex gap-3.5 overflow-x-auto pb-2.5 scroll-smooth"
+            className="flex gap-3.5 overflow-x-auto overscroll-x-contain pb-2 scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             {popularBooks.map((item, idx) => (
               <button
                 key={item.book.id}
                 type="button"
                 onClick={() => onSelectBook(item.book)}
-                className="w-[152px] sm:w-[166px] shrink-0 bg-white rounded-2xl border border-slate-200/80 p-2.5 shadow-xs hover:shadow-lg hover:-translate-y-1 hover:border-blue-300 transition-all text-left flex flex-col cursor-pointer group"
+                className="w-[146px] sm:w-[162px] lg:w-[172px] shrink-0 bg-[#F9FBFF] hover:bg-white rounded-2xl border border-slate-200/75 p-2.5 shadow-2xs hover:shadow-lg hover:-translate-y-1 hover:border-blue-300 transition-all text-left flex flex-col cursor-pointer group"
               >
                 <div className="w-full aspect-[2/3] rounded-xl overflow-hidden bg-slate-100 mb-2.5 shadow-2xs ring-1 ring-black/5 relative">
                   <BookCover
@@ -372,19 +379,19 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                     size="md"
                     className="!w-full !h-full rounded-xl group-hover:scale-[1.03] transition-transform duration-300"
                   />
-                  <div className="absolute top-2 left-2 z-10 w-6 h-6 rounded-lg bg-[#092C61]/90 text-white text-[11px] font-extrabold font-mono tabular-nums flex items-center justify-center shadow-xs">
+                  <div className="absolute top-2 left-2 z-10 w-6 h-6 rounded-full bg-[#2563EB]/92 text-white text-[11px] font-extrabold font-mono tabular-nums flex items-center justify-center shadow-xs">
                     {String(idx + 1).padStart(2, '0')}
                   </div>
                 </div>
 
-                <h3 className="text-xs font-bold text-slate-900 line-clamp-2 leading-snug group-hover:text-[#0B428A] transition-colors">
+                <h3 className="text-xs font-bold text-slate-900 line-clamp-2 leading-snug group-hover:text-[#2563EB] transition-colors">
                   {item.book.judul}
                 </h3>
 
                 <div className="mt-auto pt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500 truncate">
                   <span className="truncate">{item.author}</span>
                   <span aria-hidden="true">·</span>
-                  <span className="shrink-0 tabular-nums font-semibold text-[#0B428A]">
+                  <span className="shrink-0 tabular-nums font-semibold text-[#2563EB]">
                     {item.loanCount > 0
                       ? `${item.loanCount}x pinjam`
                       : `${item.copyCount} eks`}
@@ -396,17 +403,21 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
         </section>
       )}
 
-      {/* E. DUA KOLOM: PEMUSTAKA TERAKTIF (DUTA LITERASI) & INFO LAYANAN + PENGUMUMAN */}
+      {/* E. DUA KOLOM: PEMUSTAKA TERAKTIF (DUTA LITERASI) & INFO LAYANAN / KONTAK */}
       <section aria-label="Duta Literasi dan Informasi Layanan" className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Left Column: Papan Pemustaka Teraktif */}
-        <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 sm:p-6 flex flex-col justify-between">
+        <div
+          className={`${
+            hideNoticePanel ? 'lg:col-span-7' : 'lg:col-span-6'
+          } bg-white rounded-3xl border border-slate-200/70 shadow-[0_8px_28px_-12px_rgba(14,52,126,0.09)] p-5 sm:p-6 flex flex-col justify-between`}
+        >
           <div>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
               <div>
                 <div className="flex items-center gap-2">
-                  <Trophy className="w-4 h-4 text-[#0B428A] shrink-0" />
-                  <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
-                    Pemustaka Teraktif
+                  <Trophy className="w-4 h-4 text-[#2563EB] shrink-0" />
+                  <h2 className="text-lg font-extrabold text-slate-900 tracking-tight">
+                    Pemustaka <span className="text-[#2563EB]">Teraktif</span>
                   </h2>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
@@ -415,7 +426,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
               </div>
 
               {/* Functional Segmented Filter */}
-              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl self-start sm:self-auto">
+              <div className="inline-flex items-center gap-1 p-1 bg-[#F1F6FF] border border-blue-100 rounded-full self-start sm:self-auto">
                 {[
                   { id: 'semua' as const, label: 'Semua' },
                   { id: 'peminjam' as const, label: 'Peminjam' },
@@ -425,9 +436,9 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                     key={tab.id}
                     type="button"
                     onClick={() => setLeaderboardTab(tab.id)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                       leaderboardTab === tab.id
-                        ? 'bg-white text-[#0B428A] shadow-2xs'
+                        ? 'bg-[#2563EB] text-white shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
@@ -460,7 +471,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                         {String(idx + 1).padStart(2, '0')}
                       </span>
 
-                      <div className="w-10 h-10 rounded-xl overflow-hidden bg-slate-100 border border-slate-200/80 shrink-0">
+                      <div className="w-10 h-10 rounded-full overflow-hidden bg-slate-100 border border-slate-200/80 shrink-0">
                         <MemberPhoto
                           foto={reader.foto}
                           jenisAnggota={reader.jenisAnggota}
@@ -488,7 +499,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                     </div>
 
                     <div className="text-right shrink-0">
-                      <div className="text-xs sm:text-sm font-extrabold text-[#0B428A] tabular-nums">
+                      <div className="text-xs sm:text-sm font-extrabold text-[#2563EB] tabular-nums">
                         {leaderboardTab === 'peminjam'
                           ? `${reader.loanCount} buku`
                           : leaderboardTab === 'pengunjung'
@@ -529,7 +540,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
             <button
               type="button"
               onClick={onGoToBukuTamu}
-              className="inline-flex items-center gap-1 text-xs font-bold text-[#0B428A] hover:text-[#1D5FD6] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs font-bold text-[#2563EB] hover:text-[#1D4ED8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <span>Isi Buku Tamu</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -537,102 +548,124 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
           </div>
         </div>
 
-        {/* Right Column: Info Layanan, Jam Operasional & Pengumuman Terkini */}
-        <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 sm:p-6 flex flex-col justify-between">
+        {/* Right Column: Operational Info & Helpdesk (Compact when notices already shown above) */}
+        <div
+          className={`${
+            hideNoticePanel ? 'lg:col-span-5' : 'lg:col-span-6'
+          } bg-white rounded-3xl border border-slate-200/70 shadow-[0_8px_28px_-12px_rgba(14,52,126,0.09)] p-5 sm:p-6 flex flex-col justify-between`}
+        >
           <div className="space-y-5">
             {/* Header */}
             <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-100">
               <div>
                 <div className="flex items-center gap-2">
-                  <Megaphone className="w-4 h-4 text-[#0B428A] shrink-0" />
-                  <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
-                    Info Layanan &amp; Pengumuman
+                  <Clock className="w-4 h-4 text-[#2563EB] shrink-0" />
+                  <h2 className="text-lg font-extrabold text-slate-900 tracking-tight">
+                    {hideNoticePanel ? (
+                      <>
+                        Jadwal &amp; <span className="text-[#2563EB]">Kontak Layanan</span>
+                      </>
+                    ) : (
+                      'Info Layanan & Pengumuman'
+                    )}
                   </h2>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Jadwal buka, ketentuan peminjaman, dan kabar perpustakaan
+                  Jam operasional, ketentuan sirkulasi, dan layanan bantuan pemustaka
                 </p>
               </div>
             </div>
 
-            {/* Operational Utility Strip (3 hairline-divided cells, zero nested cards) */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 bg-[#F8FAFC] rounded-xl border border-slate-200/70">
-              <div className="p-3.5 space-y-0.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
-                  <Clock className="w-3.5 h-3.5 text-[#0B428A] shrink-0" />
-                  <span>Jam Layanan</span>
+            {/* Operational Utility Cards (Clean soft pastel rows) */}
+            <div className={hideNoticePanel ? 'space-y-3' : 'grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 bg-[#F8FAFC] rounded-2xl border border-slate-200/70'}>
+              <div className={hideNoticePanel ? 'p-4 rounded-2xl bg-[#EEF5FF] border border-blue-100 flex items-center gap-3.5' : 'p-3.5 space-y-0.5'}>
+                <div className={hideNoticePanel ? 'w-10 h-10 rounded-xl bg-white text-[#2563EB] flex items-center justify-center shrink-0 shadow-2xs' : 'flex items-center gap-1.5 text-[11px] font-semibold text-slate-500'}>
+                  <Clock className={hideNoticePanel ? 'w-5 h-5' : 'w-3.5 h-3.5 text-[#2563EB] shrink-0'} />
+                  {!hideNoticePanel && <span>Jam Layanan</span>}
                 </div>
-                <div className="text-xs font-extrabold text-slate-900">
-                  {settings.publikJamLayanan || 'Senin - Jumat'}
-                </div>
-                <div className="text-[11px] text-slate-500 tabular-nums">
-                  {settings.publikJamLayananDetail || '07.00 - 16.00 WIB'}
-                </div>
-              </div>
-
-              <div className="p-3.5 space-y-0.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
-                  <BookOpen className="w-3.5 h-3.5 text-[#0B428A] shrink-0" />
-                  <span>Batas Pinjam</span>
-                </div>
-                <div className="text-xs font-extrabold text-slate-900 tabular-nums">
-                  Maks. {settings.maksimalBukuPinjam || 3} Buku
-                </div>
-                <div className="text-[11px] text-slate-500 tabular-nums">
-                  Masa pinjam {settings.lamaPeminjamanHari || 7} hari
-                </div>
-              </div>
-
-              <div className="p-3.5 space-y-0.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
-                  <Phone className="w-3.5 h-3.5 text-[#0B428A] shrink-0" />
-                  <span>Kontak Layanan</span>
-                </div>
-                <div className="text-xs font-extrabold text-slate-900 truncate">
-                  {cleanWaDigits ? (
-                    <a
-                      href={`https://wa.me/${cleanWaDigits}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-[#0B428A] hover:underline"
-                    >
-                      {settings.publikWhatsappHelpdesk}
-                    </a>
-                  ) : (
-                    settings.telepon || '-'
-                  )}
-                </div>
-                <div className="text-[11px] text-slate-500 truncate">
-                  {settings.publikInstagram || settings.email || 'Helpdesk Perpustakaan'}
-                </div>
-              </div>
-            </div>
-
-            {/* Editorial Announcements List */}
-            <div className="divide-y divide-slate-100">
-              {notices.map((notice) => (
-                <div key={notice.id} className="py-3 first:pt-0 last:pb-0 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold text-[#0B428A]">
-                      {notice.kicker}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={notice.onAction}
-                      className="text-[11px] font-semibold text-slate-500 hover:text-[#0B428A] hover:underline transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {notice.actionLabel} →
-                    </button>
+                <div className="min-w-0">
+                  {hideNoticePanel && <div className="text-[11px] font-bold text-[#2563EB]">Jam Operasional</div>}
+                  <div className="text-sm font-extrabold text-slate-900">
+                    {settings.publikJamLayanan || 'Senin - Jumat'}
                   </div>
-                  <h3 className="text-xs sm:text-sm font-bold text-slate-900 leading-snug">
-                    {notice.title}
-                  </h3>
-                  <p className="text-xs text-slate-600 leading-relaxed line-clamp-2">
-                    {notice.detail}
-                  </p>
+                  <div className="text-xs text-slate-600 tabular-nums">
+                    {settings.publikJamLayananDetail || '07.00 - 16.00 WIB'}
+                  </div>
                 </div>
-              ))}
+              </div>
+
+              <div className={hideNoticePanel ? 'p-4 rounded-2xl bg-[#ECFDF5] border border-emerald-100 flex items-center gap-3.5' : 'p-3.5 space-y-0.5'}>
+                <div className={hideNoticePanel ? 'w-10 h-10 rounded-xl bg-white text-[#059669] flex items-center justify-center shrink-0 shadow-2xs' : 'flex items-center gap-1.5 text-[11px] font-semibold text-slate-500'}>
+                  <BookOpen className={hideNoticePanel ? 'w-5 h-5' : 'w-3.5 h-3.5 text-[#2563EB] shrink-0'} />
+                  {!hideNoticePanel && <span>Batas Pinjam</span>}
+                </div>
+                <div className="min-w-0">
+                  {hideNoticePanel && <div className="text-[11px] font-bold text-[#059669]">Ketentuan Sirkulasi</div>}
+                  <div className="text-sm font-extrabold text-slate-900 tabular-nums">
+                    Maks. {settings.maksimalBukuPinjam || 3} Buku / Anggota
+                  </div>
+                  <div className="text-xs text-slate-600 tabular-nums">
+                    Masa pinjam {settings.lamaPeminjamanHari || 7} hari kalender
+                  </div>
+                </div>
+              </div>
+
+              <div className={hideNoticePanel ? 'p-4 rounded-2xl bg-[#F5F3FF] border border-violet-100 flex items-center gap-3.5' : 'p-3.5 space-y-0.5'}>
+                <div className={hideNoticePanel ? 'w-10 h-10 rounded-xl bg-white text-[#7C3AED] flex items-center justify-center shrink-0 shadow-2xs' : 'flex items-center gap-1.5 text-[11px] font-semibold text-slate-500'}>
+                  <Phone className={hideNoticePanel ? 'w-5 h-5' : 'w-3.5 h-3.5 text-[#2563EB] shrink-0'} />
+                  {!hideNoticePanel && <span>Kontak Layanan</span>}
+                </div>
+                <div className="min-w-0">
+                  {hideNoticePanel && <div className="text-[11px] font-bold text-[#7C3AED]">Helpdesk &amp; Kontak</div>}
+                  <div className="text-sm font-extrabold text-slate-900 truncate">
+                    {cleanWaDigits ? (
+                      <a
+                        href={`https://wa.me/${cleanWaDigits}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[#2563EB] hover:underline"
+                      >
+                        {settings.publikWhatsappHelpdesk}
+                      </a>
+                    ) : (
+                      settings.telepon || '-'
+                    )}
+                  </div>
+                  <div className="text-xs text-slate-600 truncate">
+                    {settings.publikInstagram || settings.email || 'Helpdesk Perpustakaan'}
+                  </div>
+                </div>
+              </div>
             </div>
+
+            {/* Editorial Announcements List (Only when hideNoticePanel is false) */}
+            {!hideNoticePanel && (
+              <div className="divide-y divide-slate-100">
+                {notices.map((notice) => (
+                  <div key={notice.id} className="py-3 first:pt-0 last:pb-0 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[#2563EB] flex items-center gap-1">
+                        <Megaphone className="w-3 h-3" />
+                        {notice.kicker}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={notice.onAction}
+                        className="text-[11px] font-semibold text-slate-500 hover:text-[#2563EB] hover:underline transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {notice.actionLabel} →
+                      </button>
+                    </div>
+                    <h3 className="text-xs sm:text-sm font-bold text-slate-900 leading-snug">
+                      {notice.title}
+                    </h3>
+                    <p className="text-xs text-slate-600 leading-relaxed line-clamp-2">
+                      {notice.detail}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between gap-2">
@@ -642,7 +675,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
             <button
               type="button"
               onClick={onGoToInfo}
-              className="inline-flex items-center gap-1 text-xs font-bold text-[#0B428A] hover:text-[#1D5FD6] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs font-bold text-[#2563EB] hover:text-[#1D4ED8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <span>Tata Tertib &amp; Profil</span>
               <ArrowRight className="w-3.5 h-3.5" />

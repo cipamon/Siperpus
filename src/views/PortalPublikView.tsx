@@ -43,6 +43,7 @@ import {
   ArrowRight,
   Play,
   Pause,
+  Megaphone,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { Buku, JenisAnggota } from '../types';
@@ -61,6 +62,13 @@ import { PRESET_SEJARAH_INDONESIA } from '../data/sejarahIndonesiaPresets';
 import { FloatingChatButton } from '../components/FloatingChatButton';
 import { voiceNotifier } from '../utils/voiceNotifier';
 import heroPerpusSmasaImg from '../assets/images/hero_perpus_smasa_1795142537982.jpg';
+import heroStudentsSmasaImg from '../assets/images/hero_students_smasa_1796262562417.jpg';
+import pixarOpacIcon from '../assets/images/pixar_opac_books_1796269593902.jpg';
+import pixarRuangBacaIcon from '../assets/images/pixar_ruang_baca_1796269595512.jpg';
+import pixarBukuTamuIcon from '../assets/images/pixar_buku_tamu_1796269595357.jpg';
+import pixarCekPinjamIcon from '../assets/images/pixar_cek_pinjam_1796269598425.jpg';
+import pixarRequestBukuIcon from '../assets/images/pixar_request_buku_1796269598752.jpg';
+import pixarInfoAturanIcon from '../assets/images/pixar_info_aturan_1796269599131.jpg';
 import {
   resolveBookKategoriId,
   resolveBookKategoriName,
@@ -116,6 +124,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   const [ruangBacaInitialSource, setRuangBacaInitialSource] = useState<'ALL' | 'SMA_SMK' | 'NONTEKS'>('ALL');
   const [latestTab, setLatestTab] = useState<'semua' | 'fisik' | 'ebook'>('semua');
   const latestShelfRef = useRef<HTMLDivElement | null>(null);
+  const heroSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [isLatestAutoPlay, setIsLatestAutoPlay] = useState<boolean>(() => {
     if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       return false;
@@ -125,6 +134,13 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   const [isLatestShelfPaused, setIsLatestShelfPaused] = useState(false);
   const latestManualScrollUntilRef = useRef<number>(0);
   const [isDaftarModalOpen, setIsDaftarModalOpen] = useState(false);
+
+  const handleFocusPortalSearch = () => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    setTimeout(() => {
+      heroSearchInputRef.current?.focus();
+    }, 220);
+  };
 
   // Request Buku Form State (Public Display)
   const [reqJudul, setReqJudul] = useState('');
@@ -890,54 +906,57 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   };
 
   return (
-    <div className="min-h-[100dvh] w-full overflow-x-clip bg-[#F4F7FB] text-slate-900 flex flex-col font-sans">
-      {/* 0. SLIM ANNOUNCEMENT TICKER (Non-sticky to preserve viewport budget) */}
-      {settings.publikTampilkanRunningText !== false && settings.publikPengumumanRunning && (
-        <div className="bg-[#072B5E] text-blue-100 text-[11px] py-1.5 px-4 flex items-center gap-3 border-b border-white/10 overflow-hidden">
-          <span className="font-bold text-amber-300 shrink-0 tracking-wide">Info Layanan:</span>
-          <div className="flex-1 overflow-hidden whitespace-nowrap">
-            <div className="animate-marquee font-medium text-blue-100/90">
-              {settings.publikPengumumanRunning}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 1. INSTITUTIONAL ROYAL-BLUE TOP NAVIGATION BAR (Digilib Style — 3-Zone Contract) */}
-      <header className="sticky top-0 z-40 bg-[#0B428A] text-white shadow-md border-b border-white/10 w-full">
-        <div className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 h-15 flex items-center justify-between gap-4 sm:gap-6">
-          {/* Zone 1: Brand Identity (Single Clean Institutional Lockup) */}
+    <div className="min-h-[100dvh] w-full overflow-x-clip bg-[#F5F9FF] text-slate-900 flex flex-col font-sans">
+      {/* 1. ROYAL-BLUE FROSTED FLOATING TOP NAVIGATION BAR */}
+      <header className="sticky top-0 z-40 w-full bg-[#09327D]/92 backdrop-blur-xl text-white border-b border-white/15 shadow-[0_6px_24px_-10px_rgba(7,35,95,0.45)]">
+        <div className="w-full max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2.5 sm:gap-5">
+          {/* Zone 1: Circular School Crest + Brand Title */}
           <button
             type="button"
             onClick={() => {
               setActiveSection('beranda');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="flex items-center gap-3 shrink-0 cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 rounded-lg"
+            className="flex items-center gap-2.5 sm:gap-3 min-w-0 shrink cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 rounded-full pr-1"
           >
             {settings.webLogoUrl ? (
-              <img
-                src={settings.webLogoUrl}
-                alt="Logo Perpustakaan"
-                className="w-9 h-9 object-contain rounded-lg bg-white p-1 shadow-xs shrink-0"
-              />
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white p-1 shadow-md ring-2 ring-white/25 flex items-center justify-center shrink-0 overflow-hidden">
+                <img
+                  src={settings.webLogoUrl}
+                  alt="Logo Perpustakaan"
+                  className="w-full h-full object-contain"
+                />
+              </div>
             ) : (
-              <LogoPerpustakaanSmasa size="sm" variant="dark" className="shrink-0" />
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white p-1 shadow-md ring-2 ring-white/25 flex items-center justify-center shrink-0 overflow-hidden">
+                <LogoPerpustakaanSmasa size="sm" variant="light" className="shrink-0" />
+              </div>
             )}
-            <span className="font-extrabold text-sm sm:text-base tracking-tight text-white whitespace-nowrap shrink-0">
-              {settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}
-            </span>
+            <div className="min-w-0 leading-tight">
+              <span className="block font-extrabold text-[13px] sm:text-[15px] tracking-tight text-white truncate max-w-[175px] sm:max-w-none">
+                {settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}
+              </span>
+              <span className="hidden sm:block text-[11px] font-medium text-blue-200/90 whitespace-nowrap">
+                {settings.tagline || 'Bersinergi · Berinovasi · Berprestasi'}
+              </span>
+            </div>
           </button>
 
-          {/* Zone 2: Clean Single-Line Navigation Links */}
-          <nav className="hidden lg:flex items-center gap-1 text-xs font-semibold">
+          {/* Zone 2: Translucent Frosted Pill Navigation */}
+          <nav
+            aria-label="Navigasi Utama Portal"
+            className="hidden lg:flex items-center gap-0.5 p-1 rounded-full bg-white/12 backdrop-blur-md border border-white/20 shadow-inner"
+          >
             <button
               type="button"
-              onClick={() => setActiveSection('beranda')}
-              className={`px-3.5 py-2 rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              onClick={() => {
+                setActiveSection('beranda');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 activeSection === 'beranda'
-                  ? 'bg-white text-[#0B428A] font-bold shadow-xs'
-                  : 'text-blue-100 hover:text-white hover:bg-white/10'
+                  ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                  : 'text-blue-50/90 hover:text-white hover:bg-white/12'
               }`}
             >
               Beranda
@@ -948,10 +967,10 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 setSearchScope('buku');
                 setActiveSection('opac');
               }}
-              className={`px-3.5 py-2 rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 activeSection === 'opac'
-                  ? 'bg-white text-[#0B428A] font-bold shadow-xs'
-                  : 'text-blue-100 hover:text-white hover:bg-white/10'
+                  ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                  : 'text-blue-50/90 hover:text-white hover:bg-white/12'
               }`}
             >
               Katalog OPAC
@@ -964,10 +983,10 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   setRuangBacaInitialSource('ALL');
                   setActiveSection('ruangbaca');
                 }}
-                className={`px-3.5 py-2 rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   activeSection === 'ruangbaca'
-                    ? 'bg-white text-[#0B428A] font-bold shadow-xs'
-                    : 'text-blue-100 hover:text-white hover:bg-white/10'
+                    ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                    : 'text-blue-50/90 hover:text-white hover:bg-white/12'
                 }`}
               >
                 Ruang Baca
@@ -976,10 +995,10 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             <button
               type="button"
               onClick={() => setActiveSection('bukutamu')}
-              className={`px-3.5 py-2 rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 activeSection === 'bukutamu'
-                  ? 'bg-white text-[#0B428A] font-bold shadow-xs'
-                  : 'text-blue-100 hover:text-white hover:bg-white/10'
+                  ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                  : 'text-blue-50/90 hover:text-white hover:bg-white/12'
               }`}
             >
               Buku Tamu
@@ -990,10 +1009,10 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 setSearchScope('cekpinjam');
                 setActiveSection('cekpinjam');
               }}
-              className={`px-3.5 py-2 rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 activeSection === 'cekpinjam'
-                  ? 'bg-white text-[#0B428A] font-bold shadow-xs'
-                  : 'text-blue-100 hover:text-white hover:bg-white/10'
+                  ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                  : 'text-blue-50/90 hover:text-white hover:bg-white/12'
               }`}
             >
               Cek Pinjam
@@ -1001,38 +1020,50 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             <button
               type="button"
               onClick={() => setActiveSection('info')}
-              className={`px-3.5 py-2 rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 activeSection === 'info'
-                  ? 'bg-white text-[#0B428A] font-bold shadow-xs'
-                  : 'text-blue-100 hover:text-white hover:bg-white/10'
+                  ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                  : 'text-blue-50/90 hover:text-white hover:bg-white/12'
               }`}
             >
               Informasi
             </button>
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
+          {/* Zone 3: Search Icon Circle + Vibrant Royal Blue Pill CTA */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleFocusPortalSearch}
+              className="w-9 h-9 rounded-full bg-white/12 hover:bg-white/22 border border-white/20 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              title="Cari koleksi buku atau e-book"
+              aria-label="Cari koleksi buku atau e-book"
+            >
+              <Search className="w-4 h-4" />
+            </button>
+
             {dbState.currentUser ? (
               <>
                 <button
                   type="button"
                   onClick={onGoToAdmin}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white text-[#0B428A] hover:bg-blue-50 rounded-lg text-xs font-bold shadow-xs transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#3B82F6] hover:to-[#2563EB] text-white rounded-full text-xs font-bold shadow-md shadow-blue-950/30 transition-all whitespace-nowrap shrink-0 cursor-pointer"
                   title="Buka Dashboard / Layanan Mandiri"
                 >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span className="truncate max-w-[130px]">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span className="truncate max-w-[115px]">
                     {['SISWA', 'GURU', 'TENDIK', 'TAMU'].includes(dbState.currentUser.role)
                       ? dbState.currentUser.nama.split(' ')[0]
-                      : `Dashboard`}
+                      : 'Dashboard'}
                   </span>
+                  <ArrowRight className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => db.logout()}
-                  className="p-2 rounded-lg text-blue-100 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                  className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-blue-100 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
                   title="Keluar"
+                  aria-label="Keluar"
                 >
                   <LogOut className="w-4 h-4" />
                 </button>
@@ -1041,69 +1072,311 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               <button
                 type="button"
                 onClick={onGoToLogin}
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-white/12 hover:bg-white/22 text-white border border-white/25 rounded-lg text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-2 bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#3B82F6] hover:to-[#2563EB] text-white rounded-full text-xs font-bold shadow-md shadow-blue-950/30 transition-all whitespace-nowrap shrink-0 cursor-pointer"
                 title="Masuk ke Akun Perpustakaan"
               >
-                <LogIn className="w-3.5 h-3.5" />
                 <span>Masuk</span>
+                <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
         </div>
       </header>
 
-      {/* 2. COMPACT INSTITUTIONAL HERO BANNER + OVERLAPPING FLOATING SEARCH CARD */}
-      <section className="relative w-full">
-        {/* Full-Bleed Architectural Library Backdrop */}
-        <div className="relative h-[190px] sm:h-[215px] lg:h-[235px] w-full overflow-hidden bg-[#0B428A]">
-          <img
-            src={heroPerpusSmasaImg}
-            alt="Ruang Perpustakaan SMA Negeri 1 Kudus"
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover object-center"
-          />
-          {/* Measured Royal-Blue Editorial Scrim for crisp WCAG AA contrast */}
-          <div className="absolute inset-0 bg-gradient-to-b from-[#082E63]/82 via-[#0F478E]/68 to-[#093268]/86" />
+      {/* 2. SPLIT ROYAL-BLUE HERO (Full Editorial Split on Beranda, Compact Search Ribbon on Sub-Pages) */}
+      {activeSection === 'beranda' ? (
+        <section className="relative w-full">
+          {/* Full-Bleed Split Hero Backdrop */}
+          {(() => {
+            const rawHeroBg = (settings.publikHeroBgUrl ?? '').trim();
+            const isHeroBgHidden = rawHeroBg === 'none';
+            const normalizeBgUrl = (url: string) => {
+              if (!url) return '';
+              const driveMatch = url.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?.*id=)([a-zA-Z0-9_-]+)/i);
+              if (driveMatch?.[1]) {
+                return `https://lh3.googleusercontent.com/d/${driveMatch[1]}=w1600`;
+              }
+              return url;
+            };
+            const resolvedHeroBgSrc = isHeroBgHidden
+              ? ''
+              : rawHeroBg === 'preset:gedung'
+              ? heroPerpusSmasaImg
+              : rawHeroBg
+              ? normalizeBgUrl(rawHeroBg)
+              : heroStudentsSmasaImg;
+            const isExternalHeroBg = /^https?:\/\//i.test(resolvedHeroBgSrc);
+            const heroBgPositionClass =
+              settings.publikHeroBgPosition === 'tengah'
+                ? 'object-center'
+                : settings.publikHeroBgPosition === 'atas'
+                ? 'object-top'
+                : 'object-[76%_18%] sm:object-[78%_18%] lg:object-[86%_18%]';
+            const heroOverlayClass =
+              settings.publikHeroOverlay === 'terang'
+                ? 'bg-gradient-to-r from-[#072463]/95 via-[#0D3E99]/68 to-transparent'
+                : settings.publikHeroOverlay === 'gelap'
+                ? 'bg-gradient-to-r from-[#072463] via-[#0A307B]/94 to-[#0D3E99]/45'
+                : 'bg-gradient-to-r from-[#072463] via-[#0D3E99]/86 to-transparent';
 
-          {/* Centered Institutional Display Lockup (Generous breathing room above search card) */}
-          <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-4 pt-3 pb-13 sm:pb-14">
-            <p className="text-[11px] sm:text-xs font-semibold text-blue-200 tracking-wide mb-1">
-              {settings.tagline || 'Bersinergi · Berinovasi · Berprestasi'}
-            </p>
-            <h1 className="text-2xl sm:text-4xl lg:text-[42px] font-extrabold tracking-tight text-white drop-shadow-sm leading-tight text-balance">
-              {settings.ktaInisialLogo ? `ePerpus ${settings.ktaInisialLogo}` : 'ePerpus SMASA'}
-            </h1>
-            <p className="text-[11px] sm:text-xs text-blue-100/90 mt-1.5 max-w-xl font-medium line-clamp-1">
-              {settings.publikHeroDeskripsi && !/cbt\s*ugm/i.test(settings.publikHeroDeskripsi)
-                ? settings.publikHeroDeskripsi
-                : 'Katalog OPAC Buku Fisik, Ruang Baca Virtual E-Book & Layanan Mandiri Pemustaka'}
-            </p>
+            const heroBadgeText =
+              (settings.publikHeroBadge || '').trim() ||
+              `Selamat Datang di ${settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}`;
+            const rawHeroJudul = (settings.publikHeroJudul || '').trim();
+            const isLegacyDefaultTitle =
+              rawHeroJudul === 'Katalog & Layanan Perpustakaan Digital' &&
+              settings.publikHeroSubjudul === undefined;
+            const heroTitleLine1 = isLegacyDefaultTitle
+              ? 'Literasi Unggul'
+              : rawHeroJudul || 'Literasi Unggul';
+            const heroSubjudulText =
+              settings.publikHeroSubjudul !== undefined
+                ? settings.publikHeroSubjudul.trim()
+                : isLegacyDefaultTitle || !rawHeroJudul || rawHeroJudul === 'Literasi Unggul'
+                ? 'untuk Masa Depan Cerah'
+                : '';
+            const subjudulHasUntukPrefix = /^untuk\s+/i.test(heroSubjudulText);
+            const subjudulPrefix = subjudulHasUntukPrefix ? heroSubjudulText.slice(0, 6) : '';
+            const subjudulHighlight = subjudulHasUntukPrefix
+              ? heroSubjudulText.slice(6)
+              : heroSubjudulText;
+
+            const rawCaption =
+              settings.publikHeroCaption !== undefined
+                ? settings.publikHeroCaption.trim()
+                : 'Langkah Kecil, Wawasan Luas';
+            const captionParts = rawCaption
+              ? rawCaption.includes('\n')
+                ? rawCaption.split('\n').map((s) => s.trim()).filter(Boolean)
+                : rawCaption.includes(',')
+                ? [
+                    `${rawCaption.slice(0, rawCaption.indexOf(',') + 1).trim()}`,
+                    rawCaption.slice(rawCaption.indexOf(',') + 1).trim(),
+                  ].filter(Boolean)
+                : [rawCaption]
+              : [];
+
+            return (
+          <div className="relative w-full min-h-[clamp(350px,50dvh,455px)] overflow-hidden bg-[#092C74]">
+            {/* Right-anchored Customizable Hero Photography */}
+            {resolvedHeroBgSrc && (
+              <img
+                src={resolvedHeroBgSrc}
+                alt={settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}
+                referrerPolicy={isExternalHeroBg ? 'no-referrer' : undefined}
+                className={`absolute inset-0 w-full h-full object-cover ${heroBgPositionClass}`}
+              />
+            )}
+
+            {/* Measured Royal-Blue Left-to-Right Editorial Scrim for crisp WCAG AA contrast */}
+            <div
+              aria-hidden="true"
+              className={`absolute inset-0 ${heroOverlayClass}`}
+            />
+            {/* Mobile dark-blue safeguard overlay */}
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-[#082B70]/55 lg:bg-transparent"
+            />
+            {/* Soft Sky-Blue Ambient Glow Accents */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-16 -left-16 w-72 h-72 rounded-full bg-[#3B82F6]/30 blur-3xl"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/3 left-[36%] w-40 h-40 rounded-full bg-[#60A5FA]/20 blur-2xl"
+            />
+            {/* Seamless Bottom Cloud Fade into #F5F9FF Page Canvas */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-24 sm:h-28 bg-gradient-to-t from-[#F5F9FF] via-[#F5F9FF]/50 to-transparent"
+            />
+
+            {/* Hero Foreground Container */}
+            <div className="relative z-10 w-full max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-6 sm:pt-8 lg:pt-10 pb-20 sm:pb-24">
+              <div className="max-w-xl lg:max-w-[560px] space-y-3.5 sm:space-y-4">
+                {/* Frosted Welcome Pill */}
+                <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/12 backdrop-blur-md border border-white/20 text-[11px] sm:text-xs font-semibold text-blue-50 shadow-xs max-w-full">
+                  <GraduationCap className="w-3.5 h-3.5 text-[#93C5FD] shrink-0" />
+                  <span className="truncate">{heroBadgeText}</span>
+                </div>
+
+                {/* Bold Display Headline */}
+                <h1 className="text-[clamp(1.75rem,3.4vw,2.75rem)] font-extrabold tracking-tight text-white leading-[1.12] text-balance drop-shadow-xs">
+                  {heroTitleLine1}
+                  {heroSubjudulText && (
+                    <>
+                      <br />
+                      {subjudulPrefix && <span className="text-white">{subjudulPrefix}</span>}
+                      <span className="text-[#93C5FD]">{subjudulHighlight}</span>
+                    </>
+                  )}
+                </h1>
+
+                {/* Concise Institutional Description */}
+                <p className="text-[13px] sm:text-sm text-blue-100/95 leading-relaxed max-w-lg font-medium">
+                  {settings.publikHeroDeskripsi && !/cbt\s*ugm/i.test(settings.publikHeroDeskripsi)
+                    ? settings.publikHeroDeskripsi
+                    : 'Di Perpustakaan SMA Negeri 1 Kudus, kami menghadirkan koleksi buku cetak, ruang baca virtual e-book, dan layanan literasi modern untuk mendukung prestasi akademik setiap siswa.'}
+                </p>
+
+                {/* Primary & Secondary Pill CTAs */}
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchScope('buku');
+                      setActiveSection('opac');
+                    }}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-sm font-bold shadow-lg shadow-blue-950/35 transition-all hover:-translate-y-0.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <span>{(settings.publikHeroCtaUtamaLabel || '').trim() || 'Jelajahi Katalog OPAC'}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+
+                  {settings.ruangBacaAktif !== false && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchScope('ebook');
+                        setRuangBacaInitialSource('ALL');
+                        setActiveSection('ruangbaca');
+                      }}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white/12 hover:bg-white/22 backdrop-blur-md border border-white/35 text-white text-xs sm:text-sm font-bold transition-all whitespace-nowrap cursor-pointer"
+                    >
+                      <BookMarked className="w-4 h-4 text-[#93C5FD]" />
+                      <span>{(settings.publikHeroCtaKeduaLabel || '').trim() || 'Ruang Baca Virtual'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Integrated Compact Quick-Search Bar */}
+                {settings.publikHeroShowSearch !== false && (
+                <form
+                  onSubmit={handleHeroSearchSubmit}
+                  className="mt-2 bg-white/95 backdrop-blur-md rounded-2xl p-1.5 shadow-[0_12px_28px_-10px_rgba(7,35,95,0.4)] border border-white flex flex-col sm:flex-row sm:items-center gap-1.5"
+                >
+                  <div className="flex items-center gap-1 px-1 shrink-0">
+                    {[
+                      { id: 'buku' as const, label: 'OPAC' },
+                      { id: 'ebook' as const, label: 'E-Book' },
+                      { id: 'cekpinjam' as const, label: 'Cek Pinjam' },
+                    ].map((scope) => (
+                      <button
+                        key={scope.id}
+                        type="button"
+                        onClick={() => setSearchScope(scope.id)}
+                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-all whitespace-nowrap cursor-pointer ${
+                          searchScope === scope.id
+                            ? 'bg-[#2563EB] text-white shadow-xs'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {scope.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2 flex-1 px-2 min-w-0">
+                    <Search className="w-4 h-4 text-slate-400 shrink-0" />
+                    <input
+                      ref={heroSearchInputRef}
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => handleSearchChange(e.target.value)}
+                      placeholder={
+                        searchScope === 'cekpinjam'
+                          ? 'Masukkan NIS, NIP, atau Nama anggota...'
+                          : searchScope === 'ebook'
+                          ? 'Cari judul e-book atau mata pelajaran...'
+                          : 'Cari judul buku, pengarang, atau ISBN...'
+                      }
+                      className="w-full py-1 text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 bg-transparent focus:outline-none font-medium"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => handleSearchChange('')}
+                        className="p-1 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+                        title="Hapus kata kunci"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      className="px-4 py-1.5 rounded-xl bg-[#0B3584] hover:bg-[#1D4ED8] text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {searchScope === 'cekpinjam' ? 'Cek' : 'Cari'}
+                    </button>
+                  </div>
+                </form>
+                )}
+              </div>
+            </div>
+
+            {/* Right-Side Editorial Accent Caption (Desktop XL) */}
+            {captionParts.length > 0 && (
+              <div
+                aria-hidden="true"
+                className="hidden xl:flex flex-col items-end absolute right-8 bottom-24 z-10 pointer-events-none select-none text-white drop-shadow-[0_2px_10px_rgba(7,35,95,0.65)]"
+              >
+                {captionParts.map((line, i) => (
+                  <span
+                    key={i}
+                    className={
+                      i === 0
+                        ? 'text-lg font-bold italic tracking-wide leading-snug'
+                        : 'text-xl font-extrabold italic tracking-wide leading-snug'
+                    }
+                  >
+                    {line}
+                  </span>
+                ))}
+                <svg className="w-28 h-3 mt-0.5 text-white/90" viewBox="0 0 120 12" fill="none">
+                  <path
+                    d="M4 9C36 2 84 2 116 7"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </div>
+            )}
           </div>
-        </div>
+            );
+          })()}
 
-        {/* Floating Overlapping Search Card (Centered across hero bottom edge) */}
-        <div className="w-full max-w-3xl mx-auto px-4 -mt-11 sm:-mt-12 relative z-20">
-          <form
-            onSubmit={handleHeroSearchSubmit}
-            className="bg-white rounded-2xl shadow-[0_12px_32px_-8px_rgba(11,66,138,0.22)] border border-slate-200/90 overflow-hidden"
-          >
-            {/* Segmented Mode Tabs inside Search Card */}
-            <div className="flex items-center gap-1.5 px-3.5 pt-2.5 pb-2 border-b border-slate-100 overflow-x-auto">
+          {/* 4 OVERLAPPING FROSTED-GLASS FEATURE CARDS */}
+          <div className="w-full max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 -mt-11 sm:-mt-14 relative z-20">
+            <div
+              aria-label="Ringkasan Layanan dan Statistik Perpustakaan"
+              className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4"
+            >
+              {/* Card 1: Katalog OPAC */}
               <button
                 type="button"
                 onClick={() => {
                   setSearchScope('buku');
                   setActiveSection('opac');
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  searchScope === 'buku'
-                    ? 'bg-[#0B428A] text-white shadow-xs'
-                    : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'
-                }`}
+                className="bg-white/90 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(37,99,235,0.24)] hover:-translate-y-1 transition-all flex flex-col sm:flex-row items-start sm:items-center gap-2.5 sm:gap-3.5 text-left relative cursor-pointer group"
               >
-                <BookOpen className="w-3.5 h-3.5" />
-                <span>Katalog OPAC</span>
+                <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[#2563EB] text-white flex items-center justify-center shrink-0 shadow-md shadow-blue-600/25 group-hover:scale-105 transition-transform">
+                  <BookOpen className="w-4 h-4 sm:w-5 sm:h-5" />
+                </div>
+                <div className="min-w-0 pr-4 sm:pr-5">
+                  <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 leading-snug">
+                    Katalog OPAC
+                  </div>
+                  <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug tabular-nums">
+                    {(buku.length + virtualEbooksForShelf.length).toLocaleString('id-ID')} judul &amp; {eksemplar.length.toLocaleString('id-ID')} eksemplar koleksi.
+                  </p>
+                </div>
+                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#2563EB] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-4 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
+
+              {/* Card 2: Ruang Baca Virtual */}
               <button
                 type="button"
                 onClick={() => {
@@ -1111,72 +1384,161 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   setRuangBacaInitialSource('ALL');
                   setActiveSection('ruangbaca');
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  searchScope === 'ebook'
-                    ? 'bg-[#0B428A] text-white shadow-xs'
-                    : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'
-                }`}
+                className="bg-white/90 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(16,185,129,0.22)] hover:-translate-y-1 transition-all flex flex-col sm:flex-row items-start sm:items-center gap-2.5 sm:gap-3.5 text-left relative cursor-pointer group"
               >
-                <BookMarked className="w-3.5 h-3.5" />
-                <span>Ruang Baca Virtual</span>
+                <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[#10B981] text-white flex items-center justify-center shrink-0 shadow-md shadow-emerald-600/25 group-hover:scale-105 transition-transform">
+                  <BookMarked className="w-4 h-4 sm:w-5 sm:h-5" />
+                </div>
+                <div className="min-w-0 pr-4 sm:pr-5">
+                  <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 leading-snug">
+                    Ruang Baca Virtual
+                  </div>
+                  <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug tabular-nums">
+                    {virtualEbooksForShelf.length.toLocaleString('id-ID')} e-book digital resmi siap baca online.
+                  </p>
+                </div>
+                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#2563EB] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-4 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
+
+              {/* Card 3: Anggota & Sirkulasi */}
               <button
                 type="button"
-                onClick={() => {
-                  setSearchScope('cekpinjam');
-                  setActiveSection('cekpinjam');
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  searchScope === 'cekpinjam'
-                    ? 'bg-[#0B428A] text-white shadow-xs'
-                    : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'
-                }`}
+                onClick={() => setActiveSection('cekpinjam')}
+                className="bg-white/90 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(245,158,11,0.22)] hover:-translate-y-1 transition-all flex flex-col sm:flex-row items-start sm:items-center gap-2.5 sm:gap-3.5 text-left relative cursor-pointer group"
               >
-                <Clock className="w-3.5 h-3.5" />
-                <span>Cek Peminjaman</span>
+                <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[#F59E0B] text-white flex items-center justify-center shrink-0 shadow-md shadow-amber-500/25 group-hover:scale-105 transition-transform">
+                  <Award className="w-4 h-4 sm:w-5 sm:h-5" />
+                </div>
+                <div className="min-w-0 pr-4 sm:pr-5">
+                  <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 leading-snug">
+                    Anggota Aktif
+                  </div>
+                  <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug tabular-nums">
+                    {anggota.length.toLocaleString('id-ID')} siswa, guru &amp; tendik terlayani mandiri.
+                  </p>
+                </div>
+                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#2563EB] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-4 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
+              </button>
+
+              {/* Card 4: Kunjungan & Fasilitas */}
+              <button
+                type="button"
+                onClick={() => setActiveSection('bukutamu')}
+                className="bg-white/90 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(124,58,237,0.22)] hover:-translate-y-1 transition-all flex flex-col sm:flex-row items-start sm:items-center gap-2.5 sm:gap-3.5 text-left relative cursor-pointer group"
+              >
+                <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[#7C3AED] text-white flex items-center justify-center shrink-0 shadow-md shadow-violet-600/25 group-hover:scale-105 transition-transform">
+                  <Library className="w-4 h-4 sm:w-5 sm:h-5" />
+                </div>
+                <div className="min-w-0 pr-4 sm:pr-5">
+                  <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 leading-snug">
+                    Fasilitas &amp; Kunjungan
+                  </div>
+                  <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug tabular-nums">
+                    {kunjungan.length.toLocaleString('id-ID')} kunjungan tercatat di ekosistem literasi.
+                  </p>
+                </div>
+                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#2563EB] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-4 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
             </div>
-
-            {/* Clean Search Input Row */}
-            <div className="flex items-center px-3.5 py-2 gap-2">
-              <Search className="w-4 h-4 text-slate-400 shrink-0" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => handleSearchChange(e.target.value)}
-                placeholder={
-                  searchScope === 'cekpinjam'
-                    ? 'Masukkan Nomor Anggota, NIS / NIP, atau Nama untuk cek peminjaman...'
-                    : searchScope === 'ebook'
-                    ? 'Masukkan judul e-book, mata pelajaran, atau penulis di Ruang Baca Virtual...'
-                    : 'Masukkan kata kunci judul buku, penulis, atau ISBN di Katalog OPAC...'
-                }
-                className="w-full py-1 text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 bg-transparent focus:outline-none font-medium"
-              />
-              {searchQuery && (
+          </div>
+        </section>
+      ) : (
+        /* COMPACT ROYAL-BLUE SEARCH RIBBON ON SUB-PAGES (Keeps 7x6 Catalogs Above the Fold) */
+        <section className="w-full bg-gradient-to-r from-[#09327D] via-[#134BB2] to-[#1D5FD6] py-3.5 px-3.5 sm:px-6 lg:px-8 border-b border-blue-800/40">
+          <div className="w-full max-w-[1600px] mx-auto">
+            <form
+              onSubmit={handleHeroSearchSubmit}
+              className="bg-white rounded-2xl p-1.5 shadow-md flex flex-col sm:flex-row sm:items-center gap-1.5 max-w-3xl mx-auto"
+            >
+              <div className="flex items-center gap-1 px-1 shrink-0 overflow-x-auto">
                 <button
                   type="button"
-                  onClick={() => handleSearchChange('')}
-                  className="p-1 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
-                  title="Hapus kata kunci"
+                  onClick={() => {
+                    setSearchScope('buku');
+                    setActiveSection('opac');
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    searchScope === 'buku'
+                      ? 'bg-[#2563EB] text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
                 >
-                  <X className="w-4 h-4" />
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Katalog OPAC</span>
                 </button>
-              )}
-              <button
-                type="submit"
-                className="px-4 py-1.5 bg-[#0B428A] hover:bg-[#093570] text-white rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {searchScope === 'cekpinjam' ? 'Cek Status' : 'Cari'}
-              </button>
-            </div>
-          </form>
-        </div>
-      </section>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchScope('ebook');
+                    setRuangBacaInitialSource('ALL');
+                    setActiveSection('ruangbaca');
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    searchScope === 'ebook'
+                      ? 'bg-[#2563EB] text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <BookMarked className="w-3.5 h-3.5" />
+                  <span>Ruang Baca</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchScope('cekpinjam');
+                    setActiveSection('cekpinjam');
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    searchScope === 'cekpinjam'
+                      ? 'bg-[#2563EB] text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Cek Pinjam</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-2 flex-1 px-2 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 shrink-0" />
+                <input
+                  ref={heroSearchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => handleSearchChange(e.target.value)}
+                  placeholder={
+                    searchScope === 'cekpinjam'
+                      ? 'Masukkan Nomor Anggota, NIS / NIP, atau Nama...'
+                      : searchScope === 'ebook'
+                      ? 'Cari e-book, mata pelajaran, atau penulis...'
+                      : 'Cari judul buku, penulis, atau ISBN...'
+                  }
+                  className="w-full py-1 text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 bg-transparent focus:outline-none font-medium"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => handleSearchChange('')}
+                    className="p-1 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+                    title="Hapus kata kunci"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {searchScope === 'cekpinjam' ? 'Cek Status' : 'Cari'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </section>
+      )}
 
       {/* 3. MOBILE SECTION TABS (Only visible on < lg) */}
-      <div className="lg:hidden mt-4 px-4">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs font-semibold text-slate-600">
+      <div className="lg:hidden mt-3.5 px-3.5 sm:px-6">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 snap-x overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden text-xs font-semibold text-slate-600">
           {[
             { id: 'beranda' as const, label: 'Beranda' },
             { id: 'opac' as const, label: 'Katalog OPAC' },
@@ -1190,10 +1552,10 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setActiveSection(tab.id)}
-              className={`px-3.5 py-2 rounded-xl whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+              className={`min-h-[38px] px-3.5 py-2 rounded-full whitespace-nowrap shrink-0 snap-start transition-all cursor-pointer ${
                 activeSection === tab.id
-                  ? 'bg-[#0B428A] text-white font-bold shadow-xs'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                  ? 'bg-[#2563EB] text-white font-bold shadow-xs'
+                  : 'bg-white border border-slate-200/90 text-slate-600 hover:bg-blue-50'
               }`}
             >
               {tab.label}
@@ -1203,19 +1565,19 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       </div>
 
       {/* 4. MAIN CONTENT AREA */}
-      <main id="main-portal-content" className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 pt-6 pb-10 flex-1 min-w-0 overflow-x-clip">
+      <main id="main-portal-content" className="w-full max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-5 sm:pt-7 pb-10 sm:pb-12 flex-1 min-w-0 overflow-x-clip">
         {/* Smooth Sliding Quick Switcher between Katalog Fisik (OPAC) & Ruang Baca Virtual */}
         {(activeSection === 'opac' || activeSection === 'ruangbaca') && settings.ruangBacaAktif !== false && (
           <div className="mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div
               role="tablist"
               aria-label="Beralih antara Katalog Fisik dan Ruang Baca Virtual"
-              className="relative inline-grid grid-cols-2 p-1 bg-white border border-slate-200/90 rounded-2xl shadow-xs w-full sm:w-auto sm:min-w-[360px]"
+              className="relative inline-grid grid-cols-2 p-1 bg-white border border-slate-200/90 rounded-full shadow-xs w-full sm:w-auto sm:min-w-[360px]"
             >
               {/* Smooth sliding indicator */}
               <span
                 aria-hidden="true"
-                className={`pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-xl bg-[#0B428A] shadow-xs transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                className={`pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-full bg-[#2563EB] shadow-xs transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
                   activeSection === 'ruangbaca' ? 'translate-x-full' : 'translate-x-0'
                 }`}
               />
@@ -1227,7 +1589,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   setSearchScope('buku');
                   setActiveSection('opac');
                 }}
-                className={`relative z-10 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-colors duration-200 whitespace-nowrap cursor-pointer ${
+                className={`relative z-10 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full text-xs font-bold transition-colors duration-200 whitespace-nowrap cursor-pointer ${
                   activeSection === 'opac' ? 'text-white' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -1243,7 +1605,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   setRuangBacaInitialSource('ALL');
                   setActiveSection('ruangbaca');
                 }}
-                className={`relative z-10 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-colors duration-200 whitespace-nowrap cursor-pointer ${
+                className={`relative z-10 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full text-xs font-bold transition-colors duration-200 whitespace-nowrap cursor-pointer ${
                   activeSection === 'ruangbaca' ? 'text-white' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -1255,7 +1617,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             <button
               type="button"
               onClick={() => setActiveSection('beranda')}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-[#0B428A] transition-colors self-start sm:self-auto whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-[#2563EB] transition-colors self-start sm:self-auto whitespace-nowrap cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
               <span>Kembali ke Beranda</span>
@@ -1268,97 +1630,406 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
         {/* SECTION: BERANDA (HALAMAN UTAMA)                             */}
         {/* ============================================================ */}
         {activeSection === 'beranda' && (
-          <div className="space-y-8">
-            {/* A. COMPACT 4-COLUMN INSTITUTIONAL KPI STRIP */}
-            <section aria-label="Statistik Perpustakaan" className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchScope('buku');
-                  setActiveSection('opac');
-                  const el = document.getElementById('main-portal-content');
-                  if (el) el.scrollIntoView({ behavior: 'smooth' });
-                }}
-                className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-xs hover:shadow-md hover:border-blue-300 transition-all flex items-center gap-3.5 text-left cursor-pointer"
-              >
-                <div className="w-11 h-11 rounded-xl bg-[#2563EB] text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <BookOpen className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight">
-                    {(buku.length + virtualEbooksForShelf.length).toLocaleString('id-ID')}
+          <div className="space-y-6 sm:space-y-7">
+            {/* A. TENTANG PERPUSTAKAAN (3-Column Split: Photo + Editorial About + 4 Stat Rows) */}
+            <section
+              aria-labelledby="tentang-perpustakaan-heading"
+              className="bg-white/85 backdrop-blur-sm rounded-3xl border border-white shadow-[0_10px_32px_-14px_rgba(14,52,126,0.12)] p-5 sm:p-7 lg:p-8"
+            >
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
+                {/* Left: Rounded Architectural Library Photo with Location Overlay */}
+                <div className="lg:col-span-4">
+                  <div className="relative rounded-2xl overflow-hidden shadow-md aspect-[16/10] lg:aspect-[4/3] w-full bg-slate-200">
+                    <img
+                      src={(settings.publikAboutImgUrl || '').trim() || heroPerpusSmasaImg}
+                      alt="Gedung dan Ruang Baca Perpustakaan SMA Negeri 1 Kudus"
+                      referrerPolicy={/^https?:\/\//i.test((settings.publikAboutImgUrl || '').trim()) ? 'no-referrer' : undefined}
+                      className="w-full h-full object-cover object-center"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/55 via-transparent to-transparent" />
+                    <div className="absolute bottom-3 left-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-950/75 backdrop-blur-md text-white text-xs font-semibold shadow-sm">
+                      <MapPin className="w-3.5 h-3.5 text-[#93C5FD] shrink-0" />
+                      <span>Kudus, Jawa Tengah</span>
+                    </div>
                   </div>
-                  <div className="text-xs text-slate-500 font-medium mt-0.5 truncate">Judul Koleksi</div>
                 </div>
-              </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchScope('buku');
-                  setActiveSection('opac');
-                  const el = document.getElementById('main-portal-content');
-                  if (el) el.scrollIntoView({ behavior: 'smooth' });
-                }}
-                className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-xs hover:shadow-md hover:border-emerald-300 transition-all flex items-center gap-3.5 text-left cursor-pointer"
-              >
-                <div className="w-11 h-11 rounded-xl bg-[#16A34A] text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Layers className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight">
-                    {eksemplar.length.toLocaleString('id-ID')}
+                {/* Center: Eyebrow, Bold 2-Line Heading, Description & Blue Pill CTA */}
+                <div className="lg:col-span-5 space-y-3.5">
+                  <div className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#2563EB]">
+                    Tentang Perpustakaan
                   </div>
-                  <div className="text-xs text-slate-500 font-medium mt-0.5 truncate">Eksemplar</div>
+                  <h2
+                    id="tentang-perpustakaan-heading"
+                    className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight leading-[1.18] text-balance"
+                  >
+                    Membangun Karakter
+                    <br />
+                    Melalui <span className="text-[#2563EB]">Literasi</span>
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                    {settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'} berkomitmen menyediakan akses pengetahuan berkualitas dengan fokus pada prestasi akademik, pembentukan karakter, dan budaya literasi digital bagi seluruh siswa, guru, serta tenaga kependidikan.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('info')}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold shadow-md shadow-blue-600/25 transition-all hover:-translate-y-0.5 cursor-pointer"
+                    >
+                      <span>Selengkapnya</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                    {!dbState.currentUser && (
+                      <button
+                        type="button"
+                        onClick={() => setIsDaftarModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-[#EEF5FF] hover:bg-[#E0ECFF] text-[#1D4ED8] text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>Daftar Mandiri</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </button>
 
-              <button
-                type="button"
-                onClick={() => setActiveSection('cekpinjam')}
-                className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-xs hover:shadow-md hover:border-amber-300 transition-all flex items-center gap-3.5 text-left cursor-pointer"
-              >
-                <div className="w-11 h-11 rounded-xl bg-[#F59E0B] text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Users className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight">
-                    {anggota.length.toLocaleString('id-ID')}
+                {/* Right: 4 Vertical Metric Rows with Soft Pastel Icon Squares */}
+                <div className="lg:col-span-3 grid grid-cols-2 lg:grid-cols-1 gap-3.5 sm:gap-4">
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-11 h-11 rounded-2xl bg-[#EEF4FF] text-[#2563EB] flex items-center justify-center shrink-0">
+                      <BookOpen className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight">
+                        {buku.length.toLocaleString('id-ID')}+
+                      </div>
+                      <div className="text-xs text-slate-500 font-medium truncate">Judul Buku Cetak</div>
+                    </div>
                   </div>
-                  <div className="text-xs text-slate-500 font-medium mt-0.5 truncate">Anggota</div>
-                </div>
-              </button>
 
-              <button
-                type="button"
-                onClick={() => setActiveSection('bukutamu')}
-                className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-xs hover:shadow-md hover:border-violet-300 transition-all flex items-center gap-3.5 text-left cursor-pointer"
-              >
-                <div className="w-11 h-11 rounded-xl bg-[#7C3AED] text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <UserCheck className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight">
-                    {kunjungan.length.toLocaleString('id-ID')}
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-11 h-11 rounded-2xl bg-[#ECFDF5] text-[#059669] flex items-center justify-center shrink-0">
+                      <BookMarked className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight">
+                        {virtualEbooksForShelf.length.toLocaleString('id-ID')}+
+                      </div>
+                      <div className="text-xs text-slate-500 font-medium truncate">E-Book Digital</div>
+                    </div>
                   </div>
-                  <div className="text-xs text-slate-500 font-medium mt-0.5 truncate">Pengunjung</div>
+
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-11 h-11 rounded-2xl bg-[#F0F9FF] text-[#0284C7] flex items-center justify-center shrink-0">
+                      <Users className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight">
+                        {anggota.length.toLocaleString('id-ID')}+
+                      </div>
+                      <div className="text-xs text-slate-500 font-medium truncate">Anggota Terdaftar</div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-11 h-11 rounded-2xl bg-[#F5F3FF] text-[#7C3AED] flex items-center justify-center shrink-0">
+                      <TrendingUp className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight">
+                        100%
+                      </div>
+                      <div className="text-xs text-slate-500 font-medium truncate">Layanan Gratis &amp; Digital</div>
+                    </div>
+                  </div>
                 </div>
-              </button>
+              </div>
             </section>
 
-            {/* B. KOLEKSI TERBARU (Elevated Above the Fold Right Below KPI Strip) */}
-            <section aria-labelledby="koleksi-terbaru-heading" className="space-y-4">
+            {/* B. TWO-COLUMN SPLIT: JELAJAHI LAYANAN & KOLEKSI (LEFT) + PENGUMUMAN TERBARU (RIGHT) */}
+            <section aria-label="Program Literasi dan Pengumuman Terbaru" className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+              {/* Left 7 Cols: Explore Our Programs / Layanan & Koleksi (Balanced Pixar 3D Icon Tiles) */}
+              <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200/70 shadow-[0_8px_28px_-12px_rgba(14,52,126,0.09)] p-5 sm:p-6 flex flex-col gap-5">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <div className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#2563EB]">
+                      Layanan &amp; Program Literasi
+                    </div>
+                    <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight mt-0.5">
+                      Jelajahi <span className="text-[#2563EB]">Koleksi &amp; Layanan</span>
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedKategori('ALL');
+                      setSearchScope('buku');
+                      setActiveSection('opac');
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-[#2563EB] hover:text-[#1D4ED8] transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <span>Lihat Semua Katalog</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex-1 grid grid-cols-2 sm:grid-cols-3 gap-3.5 sm:gap-4 auto-rows-fr">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedKategori('ALL');
+                      setSearchScope('buku');
+                      setActiveSection('opac');
+                    }}
+                    className="bg-[#EEF5FF] hover:bg-[#E2EEFF] border border-blue-200/70 hover:border-blue-300 rounded-2xl p-4 sm:p-5 flex flex-col items-center justify-center text-center gap-2.5 sm:gap-3 min-h-[148px] sm:min-h-[164px] shadow-2xs hover:shadow-md hover:-translate-y-1 transition-all duration-200 cursor-pointer group"
+                  >
+                    <div className="w-16 h-16 sm:w-[74px] sm:h-[74px] rounded-2xl overflow-hidden bg-white shadow-sm ring-2 ring-white/95 shrink-0 group-hover:scale-105 group-hover:shadow-md transition-all duration-300">
+                      <img
+                        src={pixarOpacIcon}
+                        alt="Ikon 3D Katalog OPAC"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-sm font-extrabold text-slate-900 group-hover:text-[#1D4ED8] transition-colors leading-tight">
+                        Katalog OPAC
+                      </div>
+                      <div className="text-[11px] sm:text-xs text-slate-600 leading-snug">
+                        Koleksi buku fisik
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchScope('ebook');
+                      setRuangBacaInitialSource('ALL');
+                      setActiveSection('ruangbaca');
+                    }}
+                    className="bg-[#ECFDF5] hover:bg-[#DCFCE7] border border-emerald-200/70 hover:border-emerald-300 rounded-2xl p-4 sm:p-5 flex flex-col items-center justify-center text-center gap-2.5 sm:gap-3 min-h-[148px] sm:min-h-[164px] shadow-2xs hover:shadow-md hover:-translate-y-1 transition-all duration-200 cursor-pointer group"
+                  >
+                    <div className="w-16 h-16 sm:w-[74px] sm:h-[74px] rounded-2xl overflow-hidden bg-white shadow-sm ring-2 ring-white/95 shrink-0 group-hover:scale-105 group-hover:shadow-md transition-all duration-300">
+                      <img
+                        src={pixarRuangBacaIcon}
+                        alt="Ikon 3D Ruang Baca Virtual"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-sm font-extrabold text-slate-900 group-hover:text-[#047857] transition-colors leading-tight">
+                        Ruang Baca
+                      </div>
+                      <div className="text-[11px] sm:text-xs text-slate-600 leading-snug">
+                        E-book virtual resmi
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection('bukutamu')}
+                    className="bg-[#F5F3FF] hover:bg-[#EDE9FE] border border-violet-200/70 hover:border-violet-300 rounded-2xl p-4 sm:p-5 flex flex-col items-center justify-center text-center gap-2.5 sm:gap-3 min-h-[148px] sm:min-h-[164px] shadow-2xs hover:shadow-md hover:-translate-y-1 transition-all duration-200 cursor-pointer group"
+                  >
+                    <div className="w-16 h-16 sm:w-[74px] sm:h-[74px] rounded-2xl overflow-hidden bg-white shadow-sm ring-2 ring-white/95 shrink-0 group-hover:scale-105 group-hover:shadow-md transition-all duration-300">
+                      <img
+                        src={pixarBukuTamuIcon}
+                        alt="Ikon 3D Buku Tamu"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-sm font-extrabold text-slate-900 group-hover:text-[#6D28D9] transition-colors leading-tight">
+                        Buku Tamu
+                      </div>
+                      <div className="text-[11px] sm:text-xs text-slate-600 leading-snug">
+                        Presensi kunjungan
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection('cekpinjam')}
+                    className="bg-[#FFFBEB] hover:bg-[#FEF3C7] border border-amber-200/70 hover:border-amber-300 rounded-2xl p-4 sm:p-5 flex flex-col items-center justify-center text-center gap-2.5 sm:gap-3 min-h-[148px] sm:min-h-[164px] shadow-2xs hover:shadow-md hover:-translate-y-1 transition-all duration-200 cursor-pointer group"
+                  >
+                    <div className="w-16 h-16 sm:w-[74px] sm:h-[74px] rounded-2xl overflow-hidden bg-white shadow-sm ring-2 ring-white/95 shrink-0 group-hover:scale-105 group-hover:shadow-md transition-all duration-300">
+                      <img
+                        src={pixarCekPinjamIcon}
+                        alt="Ikon 3D Cek Pinjaman"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-sm font-extrabold text-slate-900 group-hover:text-[#B45309] transition-colors leading-tight">
+                        Cek Pinjaman
+                      </div>
+                      <div className="text-[11px] sm:text-xs text-slate-600 leading-snug">
+                        Status sirkulasi aktif
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection('requestbuku')}
+                    className="bg-[#FFF1F2] hover:bg-[#FFE4E6] border border-rose-200/70 hover:border-rose-300 rounded-2xl p-4 sm:p-5 flex flex-col items-center justify-center text-center gap-2.5 sm:gap-3 min-h-[148px] sm:min-h-[164px] shadow-2xs hover:shadow-md hover:-translate-y-1 transition-all duration-200 cursor-pointer group"
+                  >
+                    <div className="w-16 h-16 sm:w-[74px] sm:h-[74px] rounded-2xl overflow-hidden bg-white shadow-sm ring-2 ring-white/95 shrink-0 group-hover:scale-105 group-hover:shadow-md transition-all duration-300">
+                      <img
+                        src={pixarRequestBukuIcon}
+                        alt="Ikon 3D Request Buku"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-sm font-extrabold text-slate-900 group-hover:text-[#BE123C] transition-colors leading-tight">
+                        Request Buku
+                      </div>
+                      <div className="text-[11px] sm:text-xs text-slate-600 leading-snug">
+                        Usulan pengadaan
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection('info')}
+                    className="bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200/70 hover:border-sky-300 rounded-2xl p-4 sm:p-5 flex flex-col items-center justify-center text-center gap-2.5 sm:gap-3 min-h-[148px] sm:min-h-[164px] shadow-2xs hover:shadow-md hover:-translate-y-1 transition-all duration-200 cursor-pointer group"
+                  >
+                    <div className="w-16 h-16 sm:w-[74px] sm:h-[74px] rounded-2xl overflow-hidden bg-white shadow-sm ring-2 ring-white/95 shrink-0 group-hover:scale-105 group-hover:shadow-md transition-all duration-300">
+                      <img
+                        src={pixarInfoAturanIcon}
+                        alt="Ikon 3D Info & Aturan"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-sm font-extrabold text-slate-900 group-hover:text-[#0369A1] transition-colors leading-tight">
+                        Info &amp; Aturan
+                      </div>
+                      <div className="text-[11px] sm:text-xs text-slate-600 leading-snug">
+                        Jadwal &amp; tata tertib
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* Right 5 Cols: Latest Notice / Pengumuman Terbaru */}
+              <div className="lg:col-span-5 bg-white rounded-3xl border border-slate-200/70 shadow-[0_8px_28px_-12px_rgba(14,52,126,0.09)] p-5 sm:p-6 flex flex-col justify-between">
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <Megaphone className="w-5 h-5 text-[#2563EB] shrink-0" />
+                      <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
+                        Pengumuman Terbaru
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('info')}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-[#2563EB] hover:text-[#1D4ED8] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <span>Lihat Semua</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Notice Cards */}
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('info')}
+                      className="w-full text-left bg-[#F6FAFF] hover:bg-[#EDF5FF] border border-blue-100/90 rounded-2xl p-3.5 transition-colors relative cursor-pointer group"
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-[11px] font-bold text-[#2563EB]">Info Layanan</span>
+                        <span className="text-[11px] text-slate-400 font-medium tabular-nums">
+                          {settings.publikJamLayanan || 'Senin - Jumat'}
+                        </span>
+                      </div>
+                      <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 pr-6 leading-snug group-hover:text-[#1D4ED8] transition-colors">
+                        Layanan Sirkulasi &amp; Perpustakaan Digital Aktif
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-0.5 line-clamp-2 pr-6">
+                        {settings.publikPengumumanRunning ||
+                          `Buka ${settings.publikJamLayananDetail || '07.00 - 16.00 WIB'}. Maksimal peminjaman ${settings.maksimalBukuPinjam || 3} buku selama ${settings.lamaPeminjamanHari || 7} hari.`}
+                      </p>
+                      <ArrowRight className="w-4 h-4 text-[#2563EB] absolute bottom-3.5 right-3.5 opacity-75 group-hover:translate-x-0.5 transition-transform" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchScope('ebook');
+                        setRuangBacaInitialSource('ALL');
+                        setActiveSection('ruangbaca');
+                      }}
+                      className="w-full text-left bg-[#F8FAFC] hover:bg-[#EEF5FF] border border-slate-200/75 rounded-2xl p-3.5 transition-colors relative cursor-pointer group"
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-[11px] font-bold text-[#059669]">Koleksi Digital</span>
+                        <span className="text-[11px] text-slate-400 font-medium tabular-nums">
+                          {virtualEbooksForShelf.length.toLocaleString('id-ID')} E-Book
+                        </span>
+                      </div>
+                      <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 pr-6 leading-snug group-hover:text-[#1D4ED8] transition-colors">
+                        Ruang Baca Virtual E-Book Resmi Kemendikbud
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-0.5 line-clamp-1 pr-6">
+                        Akses buku pelajaran SMA &amp; bacaan literasi secara gratis langsung dari perangkat Anda.
+                      </p>
+                      <ArrowRight className="w-4 h-4 text-[#2563EB] absolute bottom-3.5 right-3.5 opacity-75 group-hover:translate-x-0.5 transition-transform" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('requestbuku')}
+                      className="w-full text-left bg-[#F8FAFC] hover:bg-[#EEF5FF] border border-slate-200/75 rounded-2xl p-3.5 transition-colors relative cursor-pointer group"
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-[11px] font-bold text-[#D97706]">Pengadaan</span>
+                        <span className="text-[11px] text-slate-400 font-medium tabular-nums">
+                          {requestBuku.length > 0 ? `${requestBuku.length} Usulan` : 'Terbuka'}
+                        </span>
+                      </div>
+                      <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 pr-6 leading-snug group-hover:text-[#1D4ED8] transition-colors">
+                        Usulkan Judul Buku Referensi Baru
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-0.5 line-clamp-1 pr-6">
+                        Kirim rekomendasi buku pelajaran, OSN/UTBK, atau fiksi untuk koleksi perpustakaan.
+                      </p>
+                      <ArrowRight className="w-4 h-4 text-[#2563EB] absolute bottom-3.5 right-3.5 opacity-75 group-hover:translate-x-0.5 transition-transform" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* C. KOLEKSI TERBARU (Auto-Scrolling Real Covers Carousel) */}
+            <section
+              aria-labelledby="koleksi-terbaru-heading"
+              className="bg-white rounded-3xl border border-slate-200/70 shadow-[0_8px_28px_-12px_rgba(14,52,126,0.09)] p-5 sm:p-6 space-y-5"
+            >
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
                 <div>
-                  <h2 id="koleksi-terbaru-heading" className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
-                    Koleksi Terbaru
+                  <div className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#2563EB]">
+                    Sorotan Pustaka
+                  </div>
+                  <h2 id="koleksi-terbaru-heading" className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight mt-0.5">
+                    Koleksi <span className="text-[#2563EB]">Terbaru</span>
                   </h2>
-                  <div className="w-11 h-1 bg-[#1D5FD6] rounded-full mt-1.5" />
                 </div>
 
                 <div className="flex items-center gap-2.5 flex-wrap">
                   {/* Interactive Segmented Filter */}
-                  <div className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl shadow-2xs">
+                  <div className="inline-flex items-center gap-1 p-1 bg-[#F1F6FF] border border-blue-100 rounded-full">
                     {[
                       { id: 'semua' as const, label: 'Semua' },
                       { id: 'fisik' as const, label: 'Buku Fisik' },
@@ -1368,9 +2039,9 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                         key={t.id}
                         type="button"
                         onClick={() => setLatestTab(t.id)}
-                        className={`px-3 py-1 rounded-lg text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                           latestTab === t.id
-                            ? 'bg-[#0B428A] text-white shadow-xs'
+                            ? 'bg-[#2563EB] text-white shadow-xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
@@ -1384,10 +2055,10 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setIsLatestAutoPlay((prev) => !prev)}
-                      className={`h-8 px-2.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      className={`h-8 px-3 rounded-full border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
                         isLatestAutoPlay
-                          ? 'bg-white border-slate-200 hover:border-blue-300 hover:text-[#0B428A] text-slate-700'
-                          : 'bg-[#0B428A] border-[#0B428A] text-white hover:bg-[#09346E]'
+                          ? 'bg-white border-slate-200 hover:border-blue-300 hover:text-[#2563EB] text-slate-700'
+                          : 'bg-[#2563EB] border-[#2563EB] text-white hover:bg-[#1D4ED8]'
                       }`}
                       aria-label={isLatestAutoPlay ? 'Jeda geser otomatis' : 'Putar geser otomatis'}
                       title={isLatestAutoPlay ? 'Jeda geser otomatis' : 'Jalankan geser otomatis'}
@@ -1407,7 +2078,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleScrollLatestShelf('left')}
-                      className="hidden sm:flex w-8 h-8 rounded-lg bg-white border border-slate-200 hover:border-blue-300 hover:text-[#0B428A] text-slate-600 items-center justify-center transition-colors cursor-pointer"
+                      className="hidden sm:flex w-8 h-8 rounded-full bg-white border border-slate-200 hover:border-blue-300 hover:text-[#2563EB] text-slate-600 items-center justify-center transition-colors cursor-pointer"
                       aria-label="Geser ke kiri"
                     >
                       <ChevronLeft className="w-4 h-4" />
@@ -1415,7 +2086,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleScrollLatestShelf('right')}
-                      className="hidden sm:flex w-8 h-8 rounded-lg bg-white border border-slate-200 hover:border-blue-300 hover:text-[#0B428A] text-slate-600 items-center justify-center transition-colors cursor-pointer"
+                      className="hidden sm:flex w-8 h-8 rounded-full bg-white border border-slate-200 hover:border-blue-300 hover:text-[#2563EB] text-slate-600 items-center justify-center transition-colors cursor-pointer"
                       aria-label="Geser ke kanan"
                     >
                       <ChevronRight className="w-4 h-4" />
@@ -1433,7 +2104,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 onTouchEnd={() => setIsLatestShelfPaused(false)}
                 onFocus={() => setIsLatestShelfPaused(true)}
                 onBlur={() => setIsLatestShelfPaused(false)}
-                className="flex gap-3.5 overflow-x-auto pb-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden catalog-enter-fade"
+                className="flex gap-3.5 overflow-x-auto overscroll-x-contain pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden catalog-enter-fade"
               >
                 {renderedLatestShowcaseItems.map((item, idx) => (
                   <button
@@ -1446,7 +2117,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                         setSelectedVirtualEbook(item.ebook);
                       }
                     }}
-                    className="w-[152px] sm:w-[166px] shrink-0 bg-white rounded-2xl border border-slate-200/80 p-2.5 shadow-xs hover:shadow-lg hover:-translate-y-1 hover:border-blue-300 transition-all text-left flex flex-col cursor-pointer group"
+                    className="w-[146px] sm:w-[162px] lg:w-[172px] shrink-0 bg-[#F9FBFF] hover:bg-white rounded-2xl border border-slate-200/75 p-2.5 shadow-2xs hover:shadow-lg hover:-translate-y-1 hover:border-blue-300 transition-all text-left flex flex-col cursor-pointer group"
                   >
                     <div className="w-full aspect-[2/3] rounded-xl overflow-hidden bg-slate-100 mb-2.5 shadow-2xs ring-1 ring-black/5">
                       <BookCover
@@ -1461,7 +2132,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                         onAllImagesFailed={() => markLatestCoverFailed(`${item.kind}-${item.id}`)}
                       />
                     </div>
-                    <h3 className="text-xs font-bold text-slate-900 line-clamp-2 leading-snug group-hover:text-[#0B428A] transition-colors">
+                    <h3 className="text-xs font-bold text-slate-900 line-clamp-2 leading-snug group-hover:text-[#2563EB] transition-colors">
                       {item.title}
                     </h3>
                     <div className="mt-auto pt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500 truncate">
@@ -1474,133 +2145,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               </div>
             </section>
 
-            {/* C. JELAJAH KOLEKSI (Signature Asymmetric Navy Feature Card + 2x3 White Category Grid) */}
-            <section aria-labelledby="jelajah-koleksi-heading" className="space-y-4">
-              <div>
-                <h2 id="jelajah-koleksi-heading" className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
-                  Jelajah Koleksi
-                </h2>
-                <div className="w-11 h-1 bg-[#1D5FD6] rounded-full mt-1.5" />
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-stretch">
-                {/* Left Feature Card */}
-                <div className="lg:col-span-5 bg-gradient-to-br from-[#0F3F8C] via-[#134BA3] to-[#0B2D66] rounded-2xl p-6 sm:p-7 text-white relative overflow-hidden flex flex-col justify-between shadow-md">
-                  <div className="absolute -top-12 -right-12 w-48 h-48 rounded-full bg-white/6 pointer-events-none" />
-                  <div className="absolute -bottom-16 -left-10 w-44 h-44 rounded-full bg-blue-400/10 pointer-events-none" />
-
-                  <div className="relative z-10 space-y-3.5">
-                    <div className="w-11 h-11 rounded-full bg-white/15 border border-white/15 flex items-center justify-center">
-                      <Layers className="w-5 h-5 text-white" />
-                    </div>
-                    <h3 className="text-lg sm:text-xl font-extrabold tracking-tight text-white">
-                      Jelajahi Koleksi
-                    </h3>
-                    <p className="text-xs sm:text-sm text-blue-100/90 leading-relaxed">
-                      {settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'} menyediakan beragam koleksi dan layanan terpadu — mulai dari Katalog OPAC buku fisik di rak, Ruang Baca Virtual e-book digital, hingga layanan mandiri pemustaka untuk mendukung prestasi akademik Anda.
-                    </p>
-                  </div>
-
-                  <div className="relative z-10 pt-5 mt-5 border-t border-white/15 flex flex-wrap items-center gap-3">
-                    {!dbState.currentUser && (
-                      <button
-                        type="button"
-                        onClick={() => setIsDaftarModalOpen(true)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white text-[#0B428A] hover:bg-blue-50 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>Daftar Mandiri</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRuangBacaInitialSource('ALL');
-                        setActiveSection('ruangbaca');
-                      }}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-100 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <span>Buka Ruang Baca Virtual</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Right Balanced 2 + 3 Interactive Collection Grid */}
-                <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-6 gap-3.5 sm:gap-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedKategori('ALL');
-                      setSearchScope('buku');
-                      setActiveSection('opac');
-                      const el = document.getElementById('main-portal-content');
-                      if (el) el.scrollIntoView({ behavior: 'smooth' });
-                    }}
-                    className="sm:col-span-3 bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 flex flex-col items-center justify-center text-center shadow-xs hover:shadow-md hover:border-blue-300 hover:-translate-y-0.5 transition-all cursor-pointer group"
-                  >
-                    <div className="w-11 h-11 rounded-full bg-[#2563EB] text-white flex items-center justify-center mb-2.5 shadow-xs group-hover:scale-105 transition-transform">
-                      <BookOpen className="w-5 h-5" />
-                    </div>
-                    <div className="text-sm font-bold text-slate-900">Katalog OPAC</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">Koleksi buku fisik</div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRuangBacaInitialSource('ALL');
-                      setActiveSection('ruangbaca');
-                    }}
-                    className="sm:col-span-3 bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 flex flex-col items-center justify-center text-center shadow-xs hover:shadow-md hover:border-emerald-300 hover:-translate-y-0.5 transition-all cursor-pointer group"
-                  >
-                    <div className="w-11 h-11 rounded-full bg-[#16A34A] text-white flex items-center justify-center mb-2.5 shadow-xs group-hover:scale-105 transition-transform">
-                      <BookMarked className="w-5 h-5" />
-                    </div>
-                    <div className="text-sm font-bold text-slate-900">Ruang Baca Virtual</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">Koleksi e-book digital</div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveSection('bukutamu')}
-                    className="sm:col-span-2 bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 flex flex-col items-center justify-center text-center shadow-xs hover:shadow-md hover:border-amber-300 hover:-translate-y-0.5 transition-all cursor-pointer group"
-                  >
-                    <div className="w-11 h-11 rounded-full bg-[#F59E0B] text-white flex items-center justify-center mb-2.5 shadow-xs group-hover:scale-105 transition-transform">
-                      <UserCheck className="w-5 h-5" />
-                    </div>
-                    <div className="text-sm font-bold text-slate-900">Buku Tamu</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">Presensi kunjungan</div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveSection('cekpinjam')}
-                    className="sm:col-span-2 bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 flex flex-col items-center justify-center text-center shadow-xs hover:shadow-md hover:border-rose-300 hover:-translate-y-0.5 transition-all cursor-pointer group"
-                  >
-                    <div className="w-11 h-11 rounded-full bg-[#E11D48] text-white flex items-center justify-center mb-2.5 shadow-xs group-hover:scale-105 transition-transform">
-                      <Clock className="w-5 h-5" />
-                    </div>
-                    <div className="text-sm font-bold text-slate-900">Cek Pinjaman</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">Status sirkulasi</div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveSection('requestbuku')}
-                    className="col-span-2 sm:col-span-2 bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 flex flex-col items-center justify-center text-center shadow-xs hover:shadow-md hover:border-sky-300 hover:-translate-y-0.5 transition-all cursor-pointer group"
-                  >
-                    <div className="w-11 h-11 rounded-full bg-[#0284C7] text-white flex items-center justify-center mb-2.5 shadow-xs group-hover:scale-105 transition-transform">
-                      <MessageSquarePlus className="w-5 h-5" />
-                    </div>
-                    <div className="text-sm font-bold text-slate-900">Request Buku</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">Usulan pengadaan</div>
-                  </button>
-                </div>
-              </div>
-            </section>
-
-            {/* D & E. BUKU TERPOPULER, PEMUSTAKA TERAKTIF & INFO LAYANAN */}
+            {/* D & E. BUKU TERPOPULER & PEMUSTAKA TERAKTIF (DUTA LITERASI) */}
             <PortalBerandaExtras
               buku={buku}
               eksemplar={eksemplar}
@@ -1612,6 +2157,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               settings={settings}
               ebookCount={virtualEbooksForShelf.length}
               requestBukuCount={requestBuku.length}
+              hideNoticePanel={true}
               onSelectBook={(book) => setDetailBuku(book)}
               onGoToOpac={() => {
                 setSearchScope('buku');
@@ -2855,7 +3401,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
 
       {/* 6. STRUCTURED 3-COLUMN INSTITUTIONAL PUBLIC FOOTER */}
       <footer className="bg-white border-t border-slate-200 mt-auto text-slate-600 w-full">
-        <div className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 py-8">
+        <div className="w-full max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 py-8">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-8">
             {/* Column 1: Brand & Address */}
             <div className="md:col-span-5 space-y-2.5">

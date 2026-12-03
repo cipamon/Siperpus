@@ -498,8 +498,18 @@ export interface Settings {
   webLogoUrl?: string;
   publikPengumumanRunning?: string;
   publikTampilkanRunningText?: boolean;
+  publikHeroBadge?: string;
   publikHeroJudul?: string;
+  publikHeroSubjudul?: string;
   publikHeroDeskripsi?: string;
+  publikHeroCaption?: string;
+  publikHeroBgUrl?: string;
+  publikHeroBgPosition?: 'kanan' | 'tengah' | 'atas';
+  publikHeroOverlay?: 'terang' | 'sedang' | 'gelap';
+  publikHeroShowSearch?: boolean;
+  publikHeroCtaUtamaLabel?: string;
+  publikHeroCtaKeduaLabel?: string;
+  publikAboutImgUrl?: string;
   publikJamLayanan?: string;
   publikJamLayananDetail?: string;
   publikSambutan?: string;

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Search,
   BookOpen,
@@ -541,6 +542,27 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   // Active Book in Embedded Reader Modal
   const [readingBook, setReadingBook] = useState<SibiBook | null>(null);
   const [isFullscreenReader, setIsFullscreenReader] = useState(false);
+
+  // Lock background scroll & support Escape key when detail/reader modal is open
+  useEffect(() => {
+    if (!selectedBook && !readingBook) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (readingBook) {
+          setReadingBook(null);
+        } else if (selectedBook) {
+          setSelectedBook(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [selectedBook, readingBook]);
   const [readerEngine, setReaderEngine] = useState<'stream' | 'native' | 'gview' | 'pdfjs' | 'proxy' | 'text'>(
     settings?.ruangBacaDefaultViewer === 'text' ? 'stream' : (settings?.ruangBacaDefaultViewer || 'stream')
   );
@@ -3447,6 +3469,8 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
         </>
       )}
 
+      {typeof document !== 'undefined' && createPortal(
+        <>
       {/* ===================================================================== */}
       {/* MODAL INFORMASI BUKU DIGITAL (RUANG BACA VIRTUAL)                     */}
       {/* ===================================================================== */}
@@ -3458,7 +3482,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
 
         return (
           <div
-            className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+            className="fixed inset-0 z-[70] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
             onClick={() => setSelectedBook(null)}
           >
             <div
@@ -3883,7 +3907,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
       {/* MODAL PEMBACA E-BOOK INTERAKTIF (E-READER RUANG BACA VIRTUAL)         */}
       {/* ===================================================================== */}
       {readingBook && (
-        <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-xs flex flex-col">
+        <div className="fixed inset-0 z-[70] bg-slate-950/90 backdrop-blur-xs flex flex-col">
           {/* Reader Top Toolbar */}
           <div className="bg-slate-900 border-b border-slate-800 px-4 sm:px-6 py-3 text-white flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -4798,6 +4822,9 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
           existingCustomBooks={localCustomBooks}
           onImportBatch={handleImportPresetBatch}
         />
+      )}
+        </>,
+        document.body
       )}
     </div>
   );

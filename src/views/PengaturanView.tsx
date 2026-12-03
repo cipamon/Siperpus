@@ -42,6 +42,8 @@ import { KopSurat, LogoJawaTengah, LogoSmasaKudus, LogoKabupatenKudus, LogoPerpu
 import { KartuAnggota, KTA_TEMPLATES, KTA_COLOR_THEMES } from '../components/KartuAnggota';
 import { exportToExcel, SheetExportData } from '../utils/exportImport';
 import { ConfirmModal } from '../components/ConfirmModal';
+import heroStudentsSmasaImg from '../assets/images/hero_students_smasa_1796262562417.jpg';
+import heroPerpusSmasaImg from '../assets/images/hero_perpus_smasa_1795142537982.jpg';
 
 interface PengaturanViewProps {
   dbState: DatabaseState;
@@ -93,8 +95,18 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
     siteIconUrl: dbState.settings.siteIconUrl || dbState.settings.logoUrl || '/icon.svg',
     publikPengumumanRunning: dbState.settings.publikPengumumanRunning ?? 'Selamat Datang di Perpustakaan SMA Negeri 1 Kudus • Layanan Sirkulasi & Presensi Mandiri Tersedia • Harap Membawa Kartu Tanda Anggota (KTA)',
     publikTampilkanRunningText: dbState.settings.publikTampilkanRunningText ?? true,
-    publikHeroJudul: dbState.settings.publikHeroJudul ?? 'Katalog & Layanan Perpustakaan Digital',
+    publikHeroBadge: dbState.settings.publikHeroBadge ?? '',
+    publikHeroJudul: dbState.settings.publikHeroJudul ?? 'Literasi Unggul',
+    publikHeroSubjudul: dbState.settings.publikHeroSubjudul ?? 'untuk Masa Depan Cerah',
     publikHeroDeskripsi: dbState.settings.publikHeroDeskripsi ?? 'Temukan ribuan koleksi buku pelajaran, ensiklopedia referensi, karya sastra, serta layanan mandiri peminjaman dan perpanjangan bagi seluruh warga sekolah.',
+    publikHeroCaption: dbState.settings.publikHeroCaption ?? 'Langkah Kecil, Wawasan Luas',
+    publikHeroBgUrl: dbState.settings.publikHeroBgUrl ?? '',
+    publikHeroBgPosition: dbState.settings.publikHeroBgPosition ?? 'kanan',
+    publikHeroOverlay: dbState.settings.publikHeroOverlay ?? 'sedang',
+    publikHeroShowSearch: dbState.settings.publikHeroShowSearch ?? true,
+    publikHeroCtaUtamaLabel: dbState.settings.publikHeroCtaUtamaLabel ?? 'Jelajahi Katalog OPAC',
+    publikHeroCtaKeduaLabel: dbState.settings.publikHeroCtaKeduaLabel ?? 'Ruang Baca Virtual',
+    publikAboutImgUrl: dbState.settings.publikAboutImgUrl ?? '',
     publikJamLayanan: dbState.settings.publikJamLayanan ?? 'Senin - Jumat (07.00 - 16.00 WIB)',
     publikJamLayananDetail: dbState.settings.publikJamLayananDetail ?? 'Sabtu, Minggu & Hari Libur Nasional: Tutup',
     publikSambutan: dbState.settings.publikSambutan ?? 'Perpustakaan SMA Negeri 1 Kudus hadir sebagai pusat literasi dan inovasi pembelajaran digital bagi civitas akademika SMASA Kudus yang unggul dan berprestasi.',
@@ -276,6 +288,55 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
       }));
     };
     reader.readAsDataURL(file);
+  };
+
+  // File Upload Handler for Hero Banner Background Photo (auto-compressed for crisp cloud sync)
+  const [heroUploadNotice, setHeroUploadNotice] = useState<string | null>(null);
+  const handleUploadHeroBgImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 10 * 1024 * 1024) {
+      setHeroUploadNotice('Ukuran file foto maksimal 10 MB.');
+      return;
+    }
+
+    setHeroUploadNotice('Memproses dan mengoptimalkan foto banner...');
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new window.Image();
+      img.onload = () => {
+        const maxWidth = 1440;
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const targetW = Math.max(1, Math.round(img.width * scale));
+        const targetH = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const compressed = canvas.toDataURL('image/jpeg', 0.82);
+          setFormSettings((prev) => ({
+            ...prev,
+            publikHeroBgUrl: compressed,
+          }));
+          setHeroUploadNotice('Foto banner hero berhasil dimuat. Klik "Simpan Perubahan" agar tampil di Portal Publik.');
+        } else {
+          setFormSettings((prev) => ({
+            ...prev,
+            publikHeroBgUrl: reader.result as string,
+          }));
+          setHeroUploadNotice('Foto banner hero berhasil dimuat.');
+        }
+      };
+      img.onerror = () => {
+        setHeroUploadNotice('Format gambar tidak dapat dibaca. Gunakan JPG, PNG, atau WebP.');
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
   };
 
   // File Upload Handler for Site Icon / Favicon
@@ -2096,23 +2157,77 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
           {/* INFORMASI HERO & DISPLAY UTAMA */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
-              <h4 className="font-bold text-xs text-blue-900 uppercase tracking-wider border-b border-slate-200 pb-2 flex items-center gap-1.5">
-                <FileText className="w-4 h-4 text-blue-600" />
-                <span>Judul & Deskripsi Utama Display</span>
-              </h4>
+              <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                <h4 className="font-bold text-xs text-blue-900 uppercase tracking-wider flex items-center gap-1.5">
+                  <FileText className="w-4 h-4 text-blue-600" />
+                  <span>Pengaturan Teks Banner Hero Beranda</span>
+                </h4>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFormSettings((prev) => ({
+                      ...prev,
+                      publikHeroBadge: '',
+                      publikHeroJudul: 'Literasi Unggul',
+                      publikHeroSubjudul: 'untuk Masa Depan Cerah',
+                      publikHeroDeskripsi:
+                        'Temukan ribuan koleksi buku pelajaran, ensiklopedia referensi, karya sastra, serta layanan mandiri peminjaman dan perpanjangan bagi seluruh warga sekolah.',
+                      publikHeroCaption: 'Langkah Kecil, Wawasan Luas',
+                      publikHeroCtaUtamaLabel: 'Jelajahi Katalog OPAC',
+                      publikHeroCtaKeduaLabel: 'Ruang Baca Virtual',
+                      publikHeroBgUrl: '',
+                      publikHeroBgPosition: 'kanan',
+                      publikHeroOverlay: 'sedang',
+                      publikHeroShowSearch: true,
+                    }))
+                  }
+                  className="text-[11px] font-bold text-slate-500 hover:text-blue-700 inline-flex items-center gap-1 cursor-pointer"
+                  title="Kembalikan seluruh teks & gaya Hero ke standar"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset Default</span>
+                </button>
+              </div>
 
               <div className="space-y-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Judul Banner Hero Display
+                    Teks Lencana Sambutan Atas (Opsional)
                   </label>
                   <input
                     type="text"
-                    value={formSettings.publikHeroJudul || ''}
-                    onChange={(e) => setFormSettings({ ...formSettings, publikHeroJudul: e.target.value })}
-                    placeholder="Contoh: Katalog & Layanan Perpustakaan Digital"
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold"
+                    value={formSettings.publikHeroBadge || ''}
+                    onChange={(e) => setFormSettings({ ...formSettings, publikHeroBadge: e.target.value })}
+                    placeholder={`Otomatis: Selamat Datang di ${formSettings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}`}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium"
                   />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Judul Utama Hero (Baris 1)
+                    </label>
+                    <input
+                      type="text"
+                      value={formSettings.publikHeroJudul || ''}
+                      onChange={(e) => setFormSettings({ ...formSettings, publikHeroJudul: e.target.value })}
+                      placeholder="Contoh: Literasi Unggul"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Judul Sorotan Biru Muda (Baris 2)
+                    </label>
+                    <input
+                      type="text"
+                      value={formSettings.publikHeroSubjudul ?? ''}
+                      onChange={(e) => setFormSettings({ ...formSettings, publikHeroSubjudul: e.target.value })}
+                      placeholder="Contoh: untuk Masa Depan Cerah"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-blue-700"
+                    />
+                  </div>
                 </div>
 
                 <div>
@@ -2129,6 +2244,59 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Label Tombol Utama (Biru)
+                    </label>
+                    <input
+                      type="text"
+                      value={formSettings.publikHeroCtaUtamaLabel ?? ''}
+                      onChange={(e) => setFormSettings({ ...formSettings, publikHeroCtaUtamaLabel: e.target.value })}
+                      placeholder="Jelajahi Katalog OPAC"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Label Tombol Kedua (Transparan)
+                    </label>
+                    <input
+                      type="text"
+                      value={formSettings.publikHeroCtaKeduaLabel ?? ''}
+                      onChange={(e) => setFormSettings({ ...formSettings, publikHeroCtaKeduaLabel: e.target.value })}
+                      placeholder="Ruang Baca Virtual"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Kutipan Kanan Bawah Hero (Pisahkan koma)
+                    </label>
+                    <input
+                      type="text"
+                      value={formSettings.publikHeroCaption ?? ''}
+                      onChange={(e) => setFormSettings({ ...formSettings, publikHeroCaption: e.target.value })}
+                      placeholder="Langkah Kecil, Wawasan Luas (kosongkan untuk sembunyi)"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs italic"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={formSettings.publikHeroShowSearch !== false}
+                      onChange={(e) =>
+                        setFormSettings({ ...formSettings, publikHeroShowSearch: e.target.checked })
+                      }
+                      className="rounded text-blue-600 cursor-pointer"
+                    />
+                    <span>Tampilkan Bar Pencarian Cepat</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
                       Jam Layanan (Buka)
@@ -2157,86 +2325,202 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
               </div>
             </div>
 
-            <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
-              <h4 className="font-bold text-xs text-blue-900 uppercase tracking-wider border-b border-slate-200 pb-2 flex items-center gap-1.5">
-                <MessageSquare className="w-4 h-4 text-blue-600" />
-                <span>Pesan Sambutan & Kontak Layanan</span>
-              </h4>
+            <div className="space-y-5">
+              {/* PENGATURAN FOTO LATAR BELAKANG & OVERLAY HERO */}
+              <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
+                <h4 className="font-bold text-xs text-blue-900 uppercase tracking-wider border-b border-slate-200 pb-2 flex items-center gap-1.5">
+                  <ImageIcon className="w-4 h-4 text-blue-600" />
+                  <span>Foto Latar &amp; Gaya Visual Banner Hero</span>
+                </h4>
 
-              <div className="space-y-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Pesan Sambutan Kepala Perpustakaan
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={formSettings.publikSambutan || ''}
-                    onChange={(e) => setFormSettings({ ...formSettings, publikSambutan: e.target.value })}
-                    placeholder="Pesan sambutan bagi pemustaka di tab Informasi Layanan..."
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs resize-none"
-                  />
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { value: '', label: 'Foto Siswa SMASA (Default)' },
+                    { value: 'preset:gedung', label: 'Foto Gedung Perpus' },
+                    { value: 'none', label: 'Polos Biru Royal' },
+                  ].map((preset) => {
+                    const isActive = (formSettings.publikHeroBgUrl || '') === preset.value;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setFormSettings({ ...formSettings, publikHeroBgUrl: preset.value });
+                          setHeroUploadNotice(null);
+                        }}
+                        className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                          isActive
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-blue-50'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1">
-                      <Phone className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>WhatsApp Layanan</span>
-                    </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Upload Foto Banner</span>
                     <input
-                      type="text"
-                      value={formSettings.publikWhatsappHelpdesk || ''}
-                      onChange={(e) => setFormSettings({ ...formSettings, publikWhatsappHelpdesk: e.target.value })}
-                      placeholder="081234567890"
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono"
+                      type="file"
+                      accept="image/*"
+                      onChange={handleUploadHeroBgImage}
+                      className="hidden"
                     />
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1">
-                      <Instagram className="w-3.5 h-3.5 text-rose-500" />
-                      <span>Instagram Perpus</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={formSettings.publikInstagram || ''}
-                      onChange={(e) => setFormSettings({ ...formSettings, publikInstagram: e.target.value })}
-                      placeholder="@perpus_smasakudus"
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Tata Tertib Display Publik (1 Baris = 1 Poin)
                   </label>
-                  <textarea
-                    rows={3}
-                    value={Array.isArray(formSettings.publikTataTertib) ? formSettings.publikTataTertib.join('\n') : ''}
-                    onChange={(e) =>
-                      setFormSettings({
-                        ...formSettings,
-                        publikTataTertib: e.target.value.split('\n').filter((l) => l.trim().length > 0),
-                      })
+
+                  <input
+                    type="text"
+                    value={
+                      formSettings.publikHeroBgUrl &&
+                      !formSettings.publikHeroBgUrl.startsWith('data:') &&
+                      formSettings.publikHeroBgUrl !== 'none' &&
+                      formSettings.publikHeroBgUrl !== 'preset:gedung'
+                        ? formSettings.publikHeroBgUrl
+                        : ''
                     }
-                    placeholder="Ketik poin aturan perpustakaan per baris..."
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-[11px] resize-none"
+                    onChange={(e) =>
+                      setFormSettings({ ...formSettings, publikHeroBgUrl: e.target.value })
+                    }
+                    placeholder="Atau tempel URL foto / link Google Drive..."
+                    className="flex-1 min-w-[180px] px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs"
                   />
+                </div>
+
+                {heroUploadNotice && (
+                  <p className="text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-xl px-3 py-1.5">
+                    {heroUploadNotice}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Fokus Posisi Foto
+                    </label>
+                    <select
+                      value={formSettings.publikHeroBgPosition || 'kanan'}
+                      onChange={(e) =>
+                        setFormSettings({
+                          ...formSettings,
+                          publikHeroBgPosition: e.target.value as 'kanan' | 'tengah' | 'atas',
+                        })
+                      }
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold"
+                    >
+                      <option value="kanan">Fokus Kanan (Standar Split)</option>
+                      <option value="tengah">Tengah Penuh</option>
+                      <option value="atas">Fokus Bagian Atas</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Tingkat Overlay Biru
+                    </label>
+                    <select
+                      value={formSettings.publikHeroOverlay || 'sedang'}
+                      onChange={(e) =>
+                        setFormSettings({
+                          ...formSettings,
+                          publikHeroOverlay: e.target.value as 'terang' | 'sedang' | 'gelap',
+                        })
+                      }
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold"
+                    >
+                      <option value="terang">Terang (Foto Lebih Menonjol)</option>
+                      <option value="sedang">Sedang (Seimbang - Default)</option>
+                      <option value="gelap">Gelap (Teks Kontras Tinggi)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* PESAN SAMBUTAN & KONTAK LAYANAN */}
+              <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
+                <h4 className="font-bold text-xs text-blue-900 uppercase tracking-wider border-b border-slate-200 pb-2 flex items-center gap-1.5">
+                  <MessageSquare className="w-4 h-4 text-blue-600" />
+                  <span>Pesan Sambutan &amp; Kontak Layanan</span>
+                </h4>
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Pesan Sambutan Kepala Perpustakaan
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={formSettings.publikSambutan || ''}
+                      onChange={(e) => setFormSettings({ ...formSettings, publikSambutan: e.target.value })}
+                      placeholder="Pesan sambutan bagi pemustaka di tab Informasi Layanan..."
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs resize-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                        <Phone className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>WhatsApp Layanan</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={formSettings.publikWhatsappHelpdesk || ''}
+                        onChange={(e) => setFormSettings({ ...formSettings, publikWhatsappHelpdesk: e.target.value })}
+                        placeholder="081234567890"
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                        <Instagram className="w-3.5 h-3.5 text-rose-500" />
+                        <span>Instagram Perpus</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={formSettings.publikInstagram || ''}
+                        onChange={(e) => setFormSettings({ ...formSettings, publikInstagram: e.target.value })}
+                        placeholder="@perpus_smasakudus"
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Tata Tertib Display Publik (1 Baris = 1 Poin)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={Array.isArray(formSettings.publikTataTertib) ? formSettings.publikTataTertib.join('\n') : ''}
+                      onChange={(e) =>
+                        setFormSettings({
+                          ...formSettings,
+                          publikTataTertib: e.target.value.split('\n').filter((l) => l.trim().length > 0),
+                        })
+                      }
+                      placeholder="Ketik poin aturan perpustakaan per baris..."
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-[11px] resize-none"
+                    />
+                  </div>
                 </div>
               </div>
             </div>
           </div>
 
-          {/* LIVE PREVIEW DISPLAY PUBLIK & RUNNING TEXT */}
+          {/* LIVE PREVIEW DISPLAY PUBLIK & BANNER HERO */}
           <div className="p-4 bg-slate-900 rounded-2xl border border-slate-800 space-y-3 text-white">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between flex-wrap gap-2">
               <span className="text-xs font-bold text-blue-300 flex items-center gap-1.5 uppercase tracking-wider">
                 <Eye className="w-4 h-4 text-amber-400" />
-                <span>Pratinjau Layar Display Publik & Pengumuman:</span>
+                <span>Pratinjau Langsung Banner Hero Portal Publik:</span>
               </span>
               <span className="text-[10px] text-slate-400">
-                *Simulasi tampilan yang langsung dilihat siswa & pengunjung di portal
+                *Klik tombol &quot;Simpan Perubahan&quot; untuk menerapkan ke Portal Publik &amp; sinkronisasi Cloud
               </span>
             </div>
 
@@ -2252,20 +2536,81 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
               </div>
             )}
 
-              {/* Hero Banner Preview (100% Sinkron dengan Portal Publik) */}
-              <div className="bg-gradient-to-br from-slate-950 via-blue-950 to-indigo-950 p-6 rounded-xl border border-slate-800 text-center space-y-2.5">
-                <h4 className="text-lg sm:text-xl font-black text-white tracking-tight">
-                  {formSettings.publikHeroJudul || 'Katalog & Layanan Perpustakaan Digital'}
-                </h4>
-                <p className="text-xs text-slate-300 max-w-xl mx-auto leading-relaxed">
-                  {formSettings.publikHeroDeskripsi || 'Temukan ribuan koleksi buku pelajaran dan layanan mandiri peminjaman.'}
-                </p>
-                <div className="pt-1 flex flex-wrap items-center justify-center gap-4 text-[11px] text-slate-400">
-                  <span>🕒 {formSettings.publikJamLayanan || 'Senin - Jumat (07.00 - 16.00 WIB)'}</span>
-                  {formSettings.publikWhatsappHelpdesk && <span>💬 WA: {formSettings.publikWhatsappHelpdesk}</span>}
+            {/* Split Royal-Blue Hero Live Preview (100% Sinkron dengan Portal Publik) */}
+            {(() => {
+              const previewBgRaw = (formSettings.publikHeroBgUrl || '').trim();
+              const previewBgSrc =
+                previewBgRaw === 'none'
+                  ? ''
+                  : previewBgRaw === 'preset:gedung'
+                  ? heroPerpusSmasaImg
+                  : previewBgRaw || heroStudentsSmasaImg;
+              const previewPosClass =
+                formSettings.publikHeroBgPosition === 'tengah'
+                  ? 'object-center'
+                  : formSettings.publikHeroBgPosition === 'atas'
+                  ? 'object-top'
+                  : 'object-[82%_18%]';
+              const previewOverlayClass =
+                formSettings.publikHeroOverlay === 'terang'
+                  ? 'bg-gradient-to-r from-[#072463]/95 via-[#0D3E99]/68 to-transparent'
+                  : formSettings.publikHeroOverlay === 'gelap'
+                  ? 'bg-gradient-to-r from-[#072463] via-[#0A307B]/94 to-[#0D3E99]/45'
+                  : 'bg-gradient-to-r from-[#072463] via-[#0D3E99]/86 to-transparent';
+              return (
+                <div className="relative rounded-2xl overflow-hidden bg-[#092C74] border border-blue-800/60 p-5 sm:p-6 min-h-[210px]">
+                  {previewBgSrc && (
+                    <img
+                      src={previewBgSrc}
+                      alt="Pratinjau Background Hero"
+                      className={`absolute inset-0 w-full h-full object-cover ${previewPosClass}`}
+                    />
+                  )}
+                  <div className={`absolute inset-0 ${previewOverlayClass}`} />
+                  <div className="relative z-10 max-w-md space-y-2.5 text-left">
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/12 border border-white/20 text-[10px] font-semibold text-blue-50">
+                      <span>
+                        {(formSettings.publikHeroBadge || '').trim() ||
+                          `Selamat Datang di ${formSettings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}`}
+                      </span>
+                    </div>
+                    <h4 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight leading-tight">
+                      {(formSettings.publikHeroJudul || '').trim() || 'Literasi Unggul'}
+                      {(formSettings.publikHeroSubjudul ?? '').trim() && (
+                        <>
+                          <br />
+                          <span className="text-[#93C5FD]">{formSettings.publikHeroSubjudul}</span>
+                        </>
+                      )}
+                    </h4>
+                    <p className="text-[11px] text-blue-100/90 leading-relaxed line-clamp-2">
+                      {formSettings.publikHeroDeskripsi ||
+                        'Temukan ribuan koleksi buku pelajaran dan layanan mandiri peminjaman.'}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <span className="px-3.5 py-1.5 rounded-full bg-[#2563EB] text-white text-[11px] font-bold">
+                        {(formSettings.publikHeroCtaUtamaLabel || '').trim() || 'Jelajahi Katalog OPAC'} →
+                      </span>
+                      <span className="px-3.5 py-1.5 rounded-full bg-white/15 border border-white/30 text-white text-[11px] font-bold">
+                        {(formSettings.publikHeroCtaKeduaLabel || '').trim() || 'Ruang Baca Virtual'}
+                      </span>
+                    </div>
+                    {formSettings.publikHeroShowSearch !== false && (
+                      <div className="bg-white/95 rounded-xl px-3 py-1.5 text-[10px] text-slate-400 flex items-center justify-between max-w-xs">
+                        <span>OPAC · E-Book · Cek Pinjam — Cari buku...</span>
+                        <span className="px-2 py-0.5 rounded-lg bg-[#0B3584] text-white font-bold">Cari</span>
+                      </div>
+                    )}
+                  </div>
+                  {(formSettings.publikHeroCaption || '').trim() && (
+                    <div className="hidden sm:block absolute right-5 bottom-4 z-10 text-right text-white/95 italic font-bold text-xs drop-shadow">
+                      {formSettings.publikHeroCaption}
+                    </div>
+                  )}
                 </div>
-              </div>
-            </div>
+              );
+            })()}
+          </div>
 
             {/* PENGATURAN MENU RUANG BACA VIRTUAL (SIBI KEMENDIKDASMEN) DI DISPLAY PUBLIK */}
             <div className="p-5 bg-teal-50/60 border border-teal-200 rounded-2xl space-y-4">
