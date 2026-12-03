@@ -1,0 +1,6 @@
+{
+  "name": "SIPERPUS SMASA KUDUS",
+  "description": "Sistem Informasi Perpustakaan SMA Negeri 1 Kudus - Bersinergi, Berinovasi, Berprestasi",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,11 @@
+<svg viewBox="0 0 512 512" width="512" height="512" xmlns="http://www.w3.org/2000/svg">
+  <rect width="512" height="512" rx="112" fill="#1e3a8a"/>
+  <path d="M256 64L340 96L420 136L456 220L444 316L392 400L312 464L256 488L200 464L120 400L68 316L56 220L92 136L172 96L256 64Z" fill="#800020" stroke="#facc15" stroke-width="14"/>
+  <path d="M256 108C332 108 388 160 388 256C388 344 324 412 256 444C188 412 124 344 124 256C124 160 180 108 256 108Z" fill="#facc15"/>
+  <path d="M256 124C272 156 294 180 314 200C288 206 276 212 256 232C236 212 224 206 198 200C218 180 240 156 256 124Z" fill="#dc2626"/>
+  <path d="M156 286C194 258 234 264 256 276C278 264 318 258 356 286C336 336 288 344 256 348C224 344 176 336 156 286Z" fill="#ffffff" stroke="#0f172a" stroke-width="6"/>
+  <path d="M256 276V348" stroke="#0f172a" stroke-width="6"/>
+  <path d="M140 352C196 336 316 336 372 352C368 400 324 440 256 464C188 440 144 400 140 352Z" fill="#0f172a" stroke="#facc15" stroke-width="6"/>
+  <text x="256" y="392" text-anchor="middle" fill="#ffffff" font-size="26" font-family="sans-serif" font-weight="bold" letter-spacing="3">SIPERPUS</text>
+  <text x="256" y="432" text-anchor="middle" fill="#facc15" font-size="34" font-family="sans-serif" font-weight="900" letter-spacing="5">SMASA</text>
+</svg>

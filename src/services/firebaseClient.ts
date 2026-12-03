@@ -1,0 +1,501 @@
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut as firebaseSignOut,
+  onAuthStateChanged,
+  User as FirebaseUser,
+} from 'firebase/auth';
+import {
+  getFirestore,
+  doc,
+  getDoc,
+  getDocFromServer,
+  setDoc,
+  updateDoc,
+  onSnapshot,
+  serverTimestamp,
+  setLogLevel,
+  Unsubscribe,
+} from 'firebase/firestore';
+import firebaseConfig from '../firebase-applet-config.json';
+import { UserRole } from '../types';
+
+// Silence internal @firebase/firestore SDK console error spam on free-tier quota limits
+try {
+  setLogLevel('silent');
+} catch {}
+
+const app = initializeApp(firebaseConfig);
+export const firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Circuit breaker when Firestore free daily write quota is exhausted
+export let isFirestoreQuotaExhausted = false;
+
+function isQuotaExceededError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  const code = (error as any)?.code || '';
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('Quota limit exceeded') ||
+    msg.includes('Quota exceeded') ||
+    msg.includes('FIRESTORE_QUOTA_EXHAUSTED')
+  );
+}
+
+export const FIREBASE_PROJECT_INFO = {
+  projectId: firebaseConfig.projectId,
+  databaseId: firebaseConfig.firestoreDatabaseId,
+  authDomain: firebaseConfig.authDomain,
+};
+
+export const GOOGLE_FIRESTORE_CONSOLE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data`;
+export const GOOGLE_FIREBASE_AUTH_CONSOLE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/users`;
+export const GOOGLE_SHEETS_NEW_URL = 'https://sheets.new';
+export const GOOGLE_APPS_SCRIPT_URL = 'https://script.google.com';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): void {
+  if (isQuotaExceededError(error)) {
+    isFirestoreQuotaExhausted = true;
+    return;
+  }
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.warn('Firestore Notice: ', JSON.stringify(errInfo));
+}
+
+// Validate connection to Firestore on boot (non-blocking)
+async function testConnection() {
+  if (isFirestoreQuotaExhausted) return;
+  try {
+    await getDoc(doc(firestoreDb, 'test', 'connection'));
+  } catch (error) {
+    if (isQuotaExceededError(error)) {
+      isFirestoreQuotaExhausted = true;
+    }
+  }
+}
+testConnection();
+
+function sanitizeId(raw: string, maxLen = 128): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, maxLen);
+  return cleaned || 'default_id';
+}
+
+function truncateStr(val: string | undefined | null, maxLen: number, fallback = '-'): string {
+  const trimmed = (val || '').trim();
+  if (!trimmed) return fallback;
+  return trimmed.slice(0, maxLen);
+}
+
+export async function signInWithGoogle(): Promise<FirebaseUser> {
+  const result = await signInWithPopup(auth, googleProvider);
+  return result.user;
+}
+
+export async function signOutGoogle(): Promise<void> {
+  await firebaseSignOut(auth);
+}
+
+export function subscribeFirebaseAuth(callback: (user: FirebaseUser | null) => void): Unsubscribe {
+  return onAuthStateChanged(auth, callback);
+}
+
+/**
+ * Syncs authenticated Google user's public profile & isolated PII to Firestore
+ */
+export async function syncUserProfileToFirestore(params: {
+  firebaseUser: FirebaseUser;
+  role: UserRole;
+  nomorAnggota: string;
+  kelas: string;
+  nisNip?: string;
+  telepon?: string;
+  alamat?: string;
+}): Promise<void> {
+  const { firebaseUser } = params;
+  if (!firebaseUser.emailVerified || isFirestoreQuotaExhausted) return;
+
+  const uid = sanitizeId(firebaseUser.uid, 128);
+  const userPath = `users/${uid}`;
+  const privatePath = `users/${uid}/private/info`;
+
+  const isBootstrappedAdmin = firebaseUser.email === 'cipamon@gmail.com';
+  const safeRole: UserRole = isBootstrappedAdmin
+    ? params.role
+    : params.role === 'ADMIN' || params.role === 'PETUGAS'
+    ? 'SISWA'
+    : params.role;
+
+  const displayName = truncateStr(firebaseUser.displayName || firebaseUser.email?.split('@')[0], 120, 'Pemustaka SMASA');
+  const nomorAnggota = truncateStr(params.nomorAnggota, 40, 'AGT-GOOGLE');
+  const kelas = truncateStr(params.kelas, 60, 'Umum / Digital');
+
+  try {
+    const userRef = doc(firestoreDb, 'users', uid);
+    const existingSnap = await getDoc(userRef);
+
+    if (!existingSnap.exists()) {
+      await setDoc(userRef, {
+        uid,
+        displayName,
+        role: safeRole,
+        nomorAnggota,
+        kelas,
+        status: 'AKTIF',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(userRef, {
+        displayName,
+        nomorAnggota,
+        kelas,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, userPath);
+  }
+
+  try {
+    const privateRef = doc(firestoreDb, 'users', uid, 'private', 'info');
+    const existingPriv = await getDoc(privateRef);
+    const email = truncateStr(firebaseUser.email, 120, 'user@smasa.sch.id');
+    const nisNip = truncateStr(params.nisNip, 40, '-');
+    const telepon = truncateStr(params.telepon || firebaseUser.phoneNumber, 30, '-');
+    const alamat = truncateStr(params.alamat, 250, 'Kudus, Jawa Tengah');
+
+    if (!existingPriv.exists()) {
+      await setDoc(privateRef, {
+        uid,
+        email,
+        nisNip,
+        telepon,
+        alamat,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(privateRef, {
+        email,
+        nisNip,
+        telepon,
+        alamat,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, privatePath);
+  }
+}
+
+/**
+ * Recursively strips undefined values from objects and arrays so Firestore setDoc/updateDoc never receives unsupported undefined field values.
+ */
+function sanitizeFirestorePayload<T>(value: T): T {
+  if (value === undefined) {
+    return null as unknown as T;
+  }
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => sanitizeFirestorePayload(item)) as unknown as T;
+  }
+  const result: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    if (val !== undefined) {
+      result[key] = sanitizeFirestorePayload(val);
+    }
+  }
+  return result as T;
+}
+
+/**
+ * Syncs a library operational shard to Firestore (/library_shards/{shardId})
+ */
+export async function saveLibraryShardToFirestore(
+  shardId: 'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings',
+  recordCount: number,
+  payload: Record<string, unknown>
+): Promise<{ success: boolean; error?: string }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) {
+    return { success: false, error: 'User belum terhubung dengan akun Google terverifikasi.' };
+  }
+  if (isFirestoreQuotaExhausted) {
+    return { success: false, error: 'Kuota harian Google Cloud Firestore tercapai.' };
+  }
+
+  const cleanShardId = sanitizeId(shardId, 64);
+  const path = `library_shards/${cleanShardId}`;
+  const uid = sanitizeId(currentUser.uid, 128);
+  const safeCount = Math.max(0, Math.min(100000, Math.floor(recordCount)));
+  const cleanPayload = sanitizeFirestorePayload(payload);
+
+  try {
+    const shardRef = doc(firestoreDb, 'library_shards', cleanShardId);
+    const snap = await getDoc(shardRef);
+
+    if (!snap.exists()) {
+      await setDoc(shardRef, {
+        shardId: cleanShardId,
+        updatedByUid: uid,
+        version: 1,
+        recordCount: safeCount,
+        payload: cleanPayload,
+        status: 'ACTIVE',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const currentVersion = typeof snap.data()?.version === 'number' ? snap.data().version : 1;
+      await updateDoc(shardRef, {
+        updatedByUid: uid,
+        version: Math.min(999999999, currentVersion + 1),
+        recordCount: safeCount,
+        payload: cleanPayload,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return { success: true };
+  } catch (error: any) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    return { success: false, error: error?.message || 'Gagal menyimpan data ke Firestore' };
+  }
+}
+
+/**
+ * Reads a library operational shard from Firestore
+ */
+export async function loadLibraryShardFromFirestore(
+  shardId: 'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings'
+): Promise<{ version: number; recordCount: number; payload: Record<string, unknown> } | null> {
+  const cleanShardId = sanitizeId(shardId, 64);
+  const path = `library_shards/${cleanShardId}`;
+
+  try {
+    const shardRef = doc(firestoreDb, 'library_shards', cleanShardId);
+    const snap = await getDoc(shardRef);
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      version: Number(data.version || 1),
+      recordCount: Number(data.recordCount || 0),
+      payload: (data.payload as Record<string, unknown>) || {},
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+    return null;
+  }
+}
+
+/**
+ * Subscribes to a library shard in Firestore for real-time updates
+ */
+export function subscribeLibraryShard(
+  shardId: 'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings',
+  onUpdate: (data: { version: number; recordCount: number; payload: Record<string, unknown> }) => void
+): Unsubscribe | null {
+  const cleanShardId = sanitizeId(shardId, 64);
+  const path = `library_shards/${cleanShardId}`;
+  const shardRef = doc(firestoreDb, 'library_shards', cleanShardId);
+
+  return onSnapshot(
+    shardRef,
+    (snap) => {
+      if (snap.exists()) {
+        const d = snap.data();
+        onUpdate({
+          version: Number(d.version || 1),
+          recordCount: Number(d.recordCount || 0),
+          payload: (d.payload as Record<string, unknown>) || {},
+        });
+      }
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
+}
+
+/**
+ * Saves an AI Librarian chat session to Firestore (/users/{uid}/chats/{chatId})
+ */
+export async function saveChatSessionToFirestore(params: {
+  chatId: string;
+  title: string;
+  model: 'gemini-3.8-flash' | 'gemini-3.1-flash-lite';
+  messages: { role: 'user' | 'model'; text: string; timestamp: string }[];
+}): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified || isFirestoreQuotaExhausted) return;
+
+  const uid = sanitizeId(currentUser.uid, 128);
+  const chatId = sanitizeId(params.chatId, 128);
+  const path = `users/${uid}/chats/${chatId}`;
+
+  const serializedMessages = params.messages
+    .slice(-50)
+    .map((m) => `[${m.role.toUpperCase()}] ${m.text}`.slice(0, 3900));
+  if (serializedMessages.length === 0) {
+    serializedMessages.push('[MODEL] Halo, selamat datang di Asisten Pustakawan Digital SMASA.');
+  }
+
+  const lastPreview = truncateStr(
+    params.messages[params.messages.length - 1]?.text || 'Percakapan Pustakawan AI',
+    500,
+    'Percakapan Pustakawan AI'
+  );
+  const safeTitle = truncateStr(params.title, 120, 'Diskusi Pustakawan SMASA');
+  const safeModel =
+    params.model === 'gemini-3.1-flash-lite' ? 'gemini-3.1-flash-lite' : 'gemini-3.8-flash';
+
+  try {
+    const chatRef = doc(firestoreDb, 'users', uid, 'chats', chatId);
+    const snap = await getDoc(chatRef);
+    if (!snap.exists()) {
+      await setDoc(chatRef, {
+        chatId,
+        uid,
+        title: safeTitle,
+        model: safeModel,
+        lastMessagePreview: lastPreview,
+        messages: serializedMessages,
+        status: 'ACTIVE',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(chatRef, {
+        title: safeTitle,
+        model: safeModel,
+        lastMessagePreview: lastPreview,
+        messages: serializedMessages,
+        status: 'ACTIVE',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export interface FirestoreShardInspection {
+  shardId: string;
+  label: string;
+  exists: boolean;
+  version: number;
+  recordCount: number;
+  status: string;
+  updatedByUid: string;
+}
+
+/**
+ * Inspects all library shards in Google Cloud Firestore for the Database Checker UI
+ */
+export async function inspectFirestoreShards(): Promise<FirestoreShardInspection[]> {
+  const shardMeta: { id: 'catalog' | 'exemplars' | 'members' | 'circulation' | 'visits' | 'settings'; label: string }[] = [
+    { id: 'catalog', label: 'Katalog Buku, Pengarang, Penerbit, Kategori & Rak' },
+    { id: 'exemplars', label: 'Inventaris Eksemplar & Barcode Fisik' },
+    { id: 'members', label: 'Data Anggota, Kelas & Pengguna' },
+    { id: 'circulation', label: 'Transaksi Peminjaman, Pengembalian & Denda' },
+    { id: 'visits', label: 'Presensi Kunjungan & Log Aktivitas' },
+    { id: 'settings', label: 'Pengaturan Sistem Perpustakaan' },
+  ];
+
+  const results: FirestoreShardInspection[] = [];
+  for (const s of shardMeta) {
+    const path = `library_shards/${s.id}`;
+    try {
+      const snap = await getDoc(doc(firestoreDb, 'library_shards', s.id));
+      if (snap.exists()) {
+        const d = snap.data();
+        results.push({
+          shardId: s.id,
+          label: s.label,
+          exists: true,
+          version: Number(d.version || 1),
+          recordCount: Number(d.recordCount || 0),
+          status: String(d.status || 'ACTIVE'),
+          updatedByUid: String(d.updatedByUid || '-'),
+        });
+      } else {
+        results.push({
+          shardId: s.id,
+          label: s.label,
+          exists: false,
+          version: 0,
+          recordCount: 0,
+          status: 'BELUM_DISINKRONKAN',
+          updatedByUid: '-',
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, path);
+      results.push({
+        shardId: s.id,
+        label: s.label,
+        exists: false,
+        version: 0,
+        recordCount: 0,
+        status: isFirestoreQuotaExhausted ? 'TERSIMPAN_DI_SERVER_LOKAL' : 'BELUM_DISINKRONKAN',
+        updatedByUid: '-',
+      });
+    }
+  }
+  return results;
+}

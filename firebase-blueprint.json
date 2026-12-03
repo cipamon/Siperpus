@@ -1,0 +1,273 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator registry record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email address of the administrator.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin record was created."
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Public profile of a library member or staff user without sensitive PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Full display name of the member or staff.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "description": "Library role assigned to the user.",
+          "enum": ["SISWA", "GURU", "TENDIK", "TAMU", "PETUGAS", "ADMIN"],
+          "minLength": 4,
+          "maxLength": 16
+        },
+        "nomorAnggota": {
+          "type": "string",
+          "description": "Official library member card number.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "kelas": {
+          "type": "string",
+          "description": "Class or unit name.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "status": {
+          "type": "string",
+          "description": "Account status.",
+          "enum": ["AKTIF", "NONAKTIF", "DIBLOKIR"],
+          "minLength": 5,
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "role", "nomorAnggota", "kelas", "status", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII record for a library user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "User email address.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "nisNip": {
+          "type": "string",
+          "description": "Student NIS or Staff NIP.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "telepon": {
+          "type": "string",
+          "description": "Phone or WhatsApp number.",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "alamat": {
+          "type": "string",
+          "description": "Home address.",
+          "minLength": 1,
+          "maxLength": 250
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp."
+        }
+      },
+      "required": ["uid", "email", "nisNip", "telepon", "alamat", "createdAt", "updatedAt"]
+    },
+    "LibrarySyncShard": {
+      "title": "LibrarySyncShard",
+      "description": "Synchronized library database shard storing structured operational records.",
+      "type": "object",
+      "properties": {
+        "shardId": {
+          "type": "string",
+          "description": "Shard identifier (catalog, exemplars, members, circulation, visits, settings).",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "UID of the user who performed the sync write.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "version": {
+          "type": "integer",
+          "description": "Monotonically increasing sync revision."
+        },
+        "recordCount": {
+          "type": "integer",
+          "description": "Total number of records in this shard."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Structured map of library domain records."
+        },
+        "status": {
+          "type": "string",
+          "description": "Shard lifecycle state.",
+          "enum": ["ACTIVE", "LOCKED", "ARCHIVED"],
+          "minLength": 6,
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Initial creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last sync timestamp."
+        }
+      },
+      "required": ["shardId", "updatedByUid", "version", "recordCount", "payload", "status", "createdAt", "updatedAt"]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "User multi-turn AI Librarian conversation session.",
+      "type": "object",
+      "properties": {
+        "chatId": {
+          "type": "string",
+          "description": "Unique conversation ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Conversation title.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "model": {
+          "type": "string",
+          "description": "Selected Gemini model identifier.",
+          "enum": ["gemini-3.8-flash", "gemini-3.1-flash-lite"],
+          "minLength": 5,
+          "maxLength": 64
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "description": "Preview of the latest message in the thread.",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "messages": {
+          "type": "array",
+          "description": "Bounded list of recent chat turn objects (max 50)."
+        },
+        "status": {
+          "type": "string",
+          "description": "Session state.",
+          "enum": ["ACTIVE", "CLOSED"],
+          "minLength": 6,
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Session creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last message server timestamp."
+        }
+      },
+      "required": ["chatId", "uid", "title", "model", "lastMessagePreview", "messages", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Administrator registry collection."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Public member/staff profile documents."
+    },
+    "/users/{userId}/private/{infoId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII subcollection for a user."
+    },
+    "/users/{userId}/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "User-owned multi-turn AI Librarian chat sessions."
+    },
+    "/library_shards/{shardId}": {
+      "schema": { "$ref": "#/entities/LibrarySyncShard" },
+      "description": "Synchronized library operational data shards."
+    }
+  }
+}

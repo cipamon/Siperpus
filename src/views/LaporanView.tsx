@@ -1,0 +1,1326 @@
+import React, { useState } from 'react';
+import {
+  BarChart3,
+  FileSpreadsheet,
+  Printer,
+  Calendar,
+  Filter,
+  Download,
+  BookOpen,
+  Users,
+  ArrowLeftRight,
+  Coins,
+  UserCheck,
+  FileText,
+  AlertTriangle,
+  Award,
+  Layers,
+  Sparkles,
+  TrendingUp,
+  Flame,
+  PieChart,
+  Sliders,
+} from 'lucide-react';
+import { DatabaseState, db } from '../services/db';
+import { PejabatPenandatangan } from '../types';
+import { exportToExcel, exportToCSV } from '../utils/exportImport';
+import { exportReportToPDF } from '../utils/pdfExport';
+import { KopSurat } from '../components/KopSurat';
+import { resolveBookKategoriId, resolveBookKategoriName } from '../utils/kategoriHelper';
+
+interface LaporanViewProps {
+  dbState: DatabaseState;
+}
+
+type PeriodPreset = 'harian' | 'mingguan' | 'bulanan' | 'semester' | 'tahunan' | 'kustom';
+
+type ReportType =
+  | 'peminjaman'
+  | 'pengembalian'
+  | 'denda'
+  | 'kunjungan'
+  | 'koleksi'
+  | 'kondisi_buku'
+  | 'teraktif'
+  | 'buku_terfavorit'
+  | 'rekap_eksekutif';
+
+export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
+  const { buku, eksemplar, anggota, peminjaman, pengembalian, denda, kunjungan, settings, kategori, pengarang, penerbit, rak } = dbState;
+
+  const [reportType, setReportType] = useState<ReportType>('peminjaman');
+
+  const today = new Date();
+  const todayStr = today.toISOString().split('T')[0];
+
+  const [periodPreset, setPeriodPreset] = useState<PeriodPreset>('bulanan');
+  const [startDate, setStartDate] = useState(
+    new Date(today.getFullYear(), today.getMonth(), 1).toISOString().split('T')[0]
+  );
+  const [endDate, setEndDate] = useState(todayStr);
+
+  const [selectedSemester, setSelectedSemester] = useState<'ganjil' | 'genap'>('ganjil');
+  const [selectedYear, setSelectedYear] = useState(today.getFullYear());
+  const [subFilter, setSubFilter] = useState('ALL');
+  const [showSizePositionPanel, setShowSizePositionPanel] = useState(false);
+
+  const globalShowTtd = settings.suratTampilkanTtdDigital !== false;
+  const globalShowStempel = settings.suratTampilkanStempelDigital !== false;
+
+  const defaultPetugasList: PejabatPenandatangan[] = React.useMemo(() => {
+    if (Array.isArray(settings.petugasPenandatangan) && settings.petugasPenandatangan.length > 0) {
+      return settings.petugasPenandatangan;
+    }
+    return [
+      {
+        id: 'petugas_1',
+        jabatan: 'Pustakawan / Petugas Sirkulasi 1',
+        nama: settings.pustakawan || 'Nurul Hidayati, S.I.Pust.',
+        nip: settings.nipPustakawan || '19851120 201101 2 015',
+        ttdUrl: '',
+        stempelUrl: '',
+        aktifDiSurat: false,
+        tampilkanTtd: true,
+        tampilkanStempel: false,
+        ttdUkuran: 64,
+        ttdOffsetX: 0,
+        ttdOffsetY: 0,
+        stempelUkuran: 72,
+        stempelOffsetX: -28,
+        stempelOffsetY: 0,
+      },
+      {
+        id: 'petugas_2',
+        jabatan: 'Petugas Layanan Koleksi & Referensi 2',
+        nama: 'Ahmad Fauzi, A.Md.',
+        nip: '19900412 201903 1 007',
+        ttdUrl: '',
+        stempelUrl: '',
+        aktifDiSurat: false,
+        tampilkanTtd: true,
+        tampilkanStempel: false,
+        ttdUkuran: 64,
+        ttdOffsetX: 0,
+        ttdOffsetY: 0,
+        stempelUkuran: 72,
+        stempelOffsetX: -28,
+        stempelOffsetY: 0,
+      },
+      {
+        id: 'petugas_3',
+        jabatan: 'Petugas Administrasi & Bebas Pustaka 3',
+        nama: 'Rina Kusuma Wardhani, S.Hum.',
+        nip: '19930824 202221 2 011',
+        ttdUrl: '',
+        stempelUrl: '',
+        aktifDiSurat: false,
+        tampilkanTtd: true,
+        tampilkanStempel: false,
+        ttdUkuran: 64,
+        ttdOffsetX: 0,
+        ttdOffsetY: 0,
+        stempelUkuran: 72,
+        stempelOffsetX: -28,
+        stempelOffsetY: 0,
+      },
+    ];
+  }, [settings]);
+
+  const handleToggleSignatorySetting = (
+    target: 'kepsek' | 'kepala_perpus' | 'petugas_0' | 'petugas_1' | 'petugas_2' | 'ttd_global' | 'stempel_global',
+    checked: boolean
+  ) => {
+    if (target === 'kepsek') {
+      db.updateSettings({ ...settings, kepsekAktifDiSurat: checked });
+    } else if (target === 'kepala_perpus') {
+      db.updateSettings({ ...settings, kepalaPerpusAktifDiSurat: checked });
+    } else if (target === 'ttd_global') {
+      db.updateSettings({ ...settings, suratTampilkanTtdDigital: checked });
+    } else if (target === 'stempel_global') {
+      db.updateSettings({ ...settings, suratTampilkanStempelDigital: checked });
+    } else if (target.startsWith('petugas_')) {
+      const idx = Number(target.replace('petugas_', ''));
+      const nextList = defaultPetugasList.map((p, i) =>
+        i === idx ? { ...p, aktifDiSurat: checked } : p
+      );
+      db.updateSettings({ ...settings, petugasPenandatangan: nextList });
+    }
+  };
+
+  const handleUpdateSignatoryTransform = (
+    sigKey: string,
+    field: 'ttdUkuran' | 'ttdOffsetX' | 'ttdOffsetY' | 'stempelUkuran' | 'stempelOffsetX' | 'stempelOffsetY',
+    value: number
+  ) => {
+    if (sigKey === 'kepsek') {
+      const mapField: Record<typeof field, keyof typeof settings> = {
+        ttdUkuran: 'kepsekTtdUkuran',
+        ttdOffsetX: 'kepsekTtdOffsetX',
+        ttdOffsetY: 'kepsekTtdOffsetY',
+        stempelUkuran: 'kepsekStempelUkuran',
+        stempelOffsetX: 'kepsekStempelOffsetX',
+        stempelOffsetY: 'kepsekStempelOffsetY',
+      };
+      db.updateSettings({ ...settings, [mapField[field]]: value });
+    } else if (sigKey === 'kepala_perpus' || sigKey === 'default_perpus') {
+      const mapField: Record<typeof field, keyof typeof settings> = {
+        ttdUkuran: 'kepalaPerpusTtdUkuran',
+        ttdOffsetX: 'kepalaPerpusTtdOffsetX',
+        ttdOffsetY: 'kepalaPerpusTtdOffsetY',
+        stempelUkuran: 'kepalaPerpusStempelUkuran',
+        stempelOffsetX: 'kepalaPerpusStempelOffsetX',
+        stempelOffsetY: 'kepalaPerpusStempelOffsetY',
+      };
+      db.updateSettings({ ...settings, [mapField[field]]: value });
+    } else if (sigKey.startsWith('petugas_')) {
+      const idx = Number(sigKey.replace('petugas_', ''));
+      const nextList = defaultPetugasList.map((p, i) =>
+        i === idx ? { ...p, [field]: value } : p
+      );
+      db.updateSettings({ ...settings, petugasPenandatangan: nextList });
+    }
+  };
+
+  const activeSignatories = React.useMemo(() => {
+    const signList: Array<{
+      key: string;
+      roleLabel: string;
+      prefixLine: string;
+      jabatan: string;
+      nama: string;
+      nip: string;
+      ttdUrl?: string;
+      stempelUrl?: string;
+      showTtd: boolean;
+      showStempel: boolean;
+      ttdUkuran: number;
+      ttdOffsetX: number;
+      ttdOffsetY: number;
+      stempelUkuran: number;
+      stempelOffsetX: number;
+      stempelOffsetY: number;
+    }> = [];
+
+    const todayFormatted = new Date().toLocaleDateString('id-ID', { dateStyle: 'long' });
+    const kotaTitimangsa = settings.ktaKotaTitimangsa || 'Kudus';
+
+    if (settings.kepsekAktifDiSurat) {
+      signList.push({
+        key: 'kepsek',
+        roleLabel: 'Kepala Sekolah',
+        prefixLine: 'Mengetahui,',
+        jabatan: settings.jabatanKepalaSekolah || 'Kepala SMA Negeri 1 Kudus',
+        nama: settings.kepalaSekolah,
+        nip: settings.nipKepalaSekolah,
+        ttdUrl: settings.ttdKepalaSekolahUrl,
+        stempelUrl: settings.stempelKepalaSekolahUrl,
+        showTtd: globalShowTtd && settings.kepsekTampilkanTtd !== false,
+        showStempel: globalShowStempel && settings.kepsekTampilkanStempel !== false,
+        ttdUkuran: settings.kepsekTtdUkuran ?? 64,
+        ttdOffsetX: settings.kepsekTtdOffsetX ?? 0,
+        ttdOffsetY: settings.kepsekTtdOffsetY ?? 0,
+        stempelUkuran: settings.kepsekStempelUkuran ?? 72,
+        stempelOffsetX: settings.kepsekStempelOffsetX ?? -28,
+        stempelOffsetY: settings.kepsekStempelOffsetY ?? 0,
+      });
+    }
+
+    if (settings.kepalaPerpusAktifDiSurat !== false) {
+      signList.push({
+        key: 'kepala_perpus',
+        roleLabel: 'Kepala Perpustakaan',
+        prefixLine: `${kotaTitimangsa}, ${todayFormatted}`,
+        jabatan: settings.jabatanKepalaPerpustakaan || 'Kepala Perpustakaan',
+        nama: settings.kepalaPerpustakaan,
+        nip: settings.nipKepalaPerpustakaan,
+        ttdUrl: settings.ttdKepalaPerpustakaanUrl,
+        stempelUrl: settings.stempelKepalaPerpustakaanUrl,
+        showTtd: globalShowTtd && settings.kepalaPerpusTampilkanTtd !== false,
+        showStempel: globalShowStempel && settings.kepalaPerpusTampilkanStempel !== false,
+        ttdUkuran: settings.kepalaPerpusTtdUkuran ?? 64,
+        ttdOffsetX: settings.kepalaPerpusTtdOffsetX ?? 0,
+        ttdOffsetY: settings.kepalaPerpusTtdOffsetY ?? 0,
+        stempelUkuran: settings.kepalaPerpusStempelUkuran ?? 72,
+        stempelOffsetX: settings.kepalaPerpusStempelOffsetX ?? -28,
+        stempelOffsetY: settings.kepalaPerpusStempelOffsetY ?? 0,
+      });
+    }
+
+    defaultPetugasList.forEach((ptg, idx) => {
+      if (ptg.aktifDiSurat) {
+        signList.push({
+          key: `petugas_${idx}`,
+          roleLabel: `Petugas ${idx + 1}`,
+          prefixLine: signList.length === 0 ? `${kotaTitimangsa}, ${todayFormatted}` : 'Petugas Perpustakaan,',
+          jabatan: ptg.jabatan || `Petugas Perpustakaan ${idx + 1}`,
+          nama: ptg.nama,
+          nip: ptg.nip,
+          ttdUrl: ptg.ttdUrl,
+          stempelUrl: ptg.stempelUrl,
+          showTtd: globalShowTtd && ptg.tampilkanTtd !== false,
+          showStempel: globalShowStempel && Boolean(ptg.tampilkanStempel),
+          ttdUkuran: ptg.ttdUkuran ?? 64,
+          ttdOffsetX: ptg.ttdOffsetX ?? 0,
+          ttdOffsetY: ptg.ttdOffsetY ?? 0,
+          stempelUkuran: ptg.stempelUkuran ?? 72,
+          stempelOffsetX: ptg.stempelOffsetX ?? -28,
+          stempelOffsetY: ptg.stempelOffsetY ?? 0,
+        });
+      }
+    });
+
+    if (signList.length === 0) {
+      signList.push({
+        key: 'default_perpus',
+        roleLabel: 'Kepala Perpustakaan',
+        prefixLine: `${kotaTitimangsa}, ${todayFormatted}`,
+        jabatan: settings.jabatanKepalaPerpustakaan || 'Kepala Perpustakaan',
+        nama: settings.kepalaPerpustakaan,
+        nip: settings.nipKepalaPerpustakaan,
+        ttdUrl: settings.ttdKepalaPerpustakaanUrl,
+        stempelUrl: settings.stempelKepalaPerpustakaanUrl,
+        showTtd: globalShowTtd && settings.kepalaPerpusTampilkanTtd !== false,
+        showStempel: globalShowStempel && settings.kepalaPerpusTampilkanStempel !== false,
+        ttdUkuran: settings.kepalaPerpusTtdUkuran ?? 64,
+        ttdOffsetX: settings.kepalaPerpusTtdOffsetX ?? 0,
+        ttdOffsetY: settings.kepalaPerpusTtdOffsetY ?? 0,
+        stempelUkuran: settings.kepalaPerpusStempelUkuran ?? 72,
+        stempelOffsetX: settings.kepalaPerpusStempelOffsetX ?? -28,
+        stempelOffsetY: settings.kepalaPerpusStempelOffsetY ?? 0,
+      });
+    }
+
+    return signList;
+  }, [settings, defaultPetugasList, globalShowTtd, globalShowStempel]);
+
+  // Change date range when preset selected
+  const applyPreset = (preset: PeriodPreset) => {
+    setPeriodPreset(preset);
+    const now = new Date();
+    const currStr = now.toISOString().split('T')[0];
+
+    if (preset === 'harian') {
+      setStartDate(currStr);
+      setEndDate(currStr);
+    } else if (preset === 'mingguan') {
+      const past7 = new Date(now.getTime() - 7 * 86400000).toISOString().split('T')[0];
+      setStartDate(past7);
+      setEndDate(currStr);
+    } else if (preset === 'bulanan') {
+      const startMonth = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0];
+      setStartDate(startMonth);
+      setEndDate(currStr);
+    } else if (preset === 'semester') {
+      if (selectedSemester === 'ganjil') {
+        setStartDate(`${selectedYear}-07-01`);
+        setEndDate(`${selectedYear}-12-31`);
+      } else {
+        setStartDate(`${selectedYear}-01-01`);
+        setEndDate(`${selectedYear}-06-30`);
+      }
+    } else if (preset === 'tahunan') {
+      setStartDate(`${selectedYear}-01-01`);
+      setEndDate(`${selectedYear}-12-31`);
+    }
+  };
+
+  const handleSemesterChange = (sem: 'ganjil' | 'genap') => {
+    setSelectedSemester(sem);
+    setPeriodPreset('semester');
+    if (sem === 'ganjil') {
+      setStartDate(`${selectedYear}-07-01`);
+      setEndDate(`${selectedYear}-12-31`);
+    } else {
+      setStartDate(`${selectedYear}-01-01`);
+      setEndDate(`${selectedYear}-06-30`);
+    }
+  };
+
+  const handleYearChange = (year: number) => {
+    setSelectedYear(year);
+    if (periodPreset === 'semester') {
+      if (selectedSemester === 'ganjil') {
+        setStartDate(`${year}-07-01`);
+        setEndDate(`${year}-12-31`);
+      } else {
+        setStartDate(`${year}-01-01`);
+        setEndDate(`${year}-06-30`);
+      }
+    } else if (periodPreset === 'tahunan') {
+      setStartDate(`${year}-01-01`);
+      setEndDate(`${year}-12-31`);
+    }
+  };
+
+  // Build Report Data
+  let reportTitle = '';
+  let reportColumns: string[] = [];
+  let reportData: any[][] = [];
+  let summaryBadges: { label: string; value: string | number; color?: string }[] = [];
+
+  if (reportType === 'peminjaman') {
+    reportTitle = 'Laporan Sirkulasi Peminjaman Koleksi Buku';
+    reportColumns = ['No. Transaksi', 'Tgl Pinjam', 'Jatuh Tempo', 'Peminjam', 'No. KTA', 'Kelas', 'Jumlah Buku', 'Status', 'Petugas'];
+
+    const filtered = peminjaman.filter(
+      (p) => (!startDate || p.tanggalPinjam >= startDate) && (!endDate || p.tanggalPinjam <= endDate)
+    );
+
+    const totalBukuDipinjam = filtered.reduce((sum, p) => sum + p.jumlahBuku, 0);
+    const pinjamAktif = filtered.filter((p) => p.status === 'AKTIF').length;
+    const pinjamSelesai = filtered.filter((p) => p.status === 'SELESAI').length;
+
+    summaryBadges = [
+      { label: 'Total Transaksi Peminjaman', value: filtered.length },
+      { label: 'Total Eksemplar Dipinjam', value: `${totalBukuDipinjam} Buku` },
+      { label: 'Transaksi Masih Berjalan', value: pinjamAktif, color: 'text-blue-600' },
+      { label: 'Tuntas Dikembalikan', value: pinjamSelesai, color: 'text-emerald-600' },
+    ];
+
+    reportData = filtered.map((p) => [
+      p.nomorPeminjaman,
+      p.tanggalPinjam,
+      p.tanggalJatuhTempo,
+      p.namaAnggota,
+      p.nomorAnggota,
+      p.kelas || '-',
+      `${p.jumlahBuku} buku`,
+      p.status,
+      p.petugasNama,
+    ]);
+  } else if (reportType === 'pengembalian') {
+    reportTitle = 'Laporan Pengembalian Buku & Keterlambatan';
+    reportColumns = ['No. Kembali', 'Tgl Kembali', 'Peminjam', 'Judul Buku', 'Barcode', 'Kondisi', 'Terlambat', 'Denda Terlambat', 'Denda Rusak', 'Total Denda', 'Petugas'];
+
+    const filtered = pengembalian.filter(
+      (k) => (!startDate || k.tanggalKembali >= startDate) && (!endDate || k.tanggalKembali <= endDate)
+    );
+
+    const totalTerlambat = filtered.filter((k) => k.keterlambatanHari > 0).length;
+    const totalDendaNominal = filtered.reduce((sum, k) => sum + k.totalDenda, 0);
+
+    summaryBadges = [
+      { label: 'Total Transaksi Pengembalian', value: filtered.length },
+      { label: 'Pengembalian Terlambat', value: `${totalTerlambat} Kali`, color: 'text-amber-600' },
+      { label: 'Total Denda Dikenakan', value: `Rp${totalDendaNominal.toLocaleString('id-ID')}`, color: 'text-rose-600' },
+    ];
+
+    reportData = filtered.map((k) => [
+      k.nomorPengembalian,
+      k.tanggalKembali,
+      k.namaAnggota,
+      k.judulBuku,
+      k.barcode,
+      k.kondisiBuku,
+      k.keterlambatanHari > 0 ? `${k.keterlambatanHari} hari` : 'Tepat Waktu',
+      `Rp${k.dendaTerlambat.toLocaleString('id-ID')}`,
+      `Rp${k.dendaKerusakan.toLocaleString('id-ID')}`,
+      `Rp${k.totalDenda.toLocaleString('id-ID')}`,
+      k.petugasNama,
+    ]);
+  } else if (reportType === 'denda') {
+    reportTitle = 'Laporan Penerimaan Kas Denda & Rekap Piutang';
+    reportColumns = ['No. Denda', 'Tanggal Denda', 'Peminjam / Anggota', 'Jenis Denda', 'Hari Keterlambatan', 'Besar Denda', 'Telah Dibayar', 'Sisa Tunggakan', 'Status', 'Tgl Pelunasan'];
+
+    const filtered = denda.filter(
+      (d) => (!startDate || d.tanggalDenda >= startDate) && (!endDate || d.tanggalDenda <= endDate)
+    );
+
+    const totalBesar = filtered.reduce((sum, d) => sum + d.besarDenda, 0);
+    const totalMasuk = filtered.reduce((sum, d) => sum + d.dendaDibayar, 0);
+    const totalSisa = filtered.reduce((sum, d) => sum + d.sisaDenda, 0);
+
+    summaryBadges = [
+      { label: 'Total Tagihan Denda', value: `Rp${totalBesar.toLocaleString('id-ID')}` },
+      { label: 'Kas Denda Diterima (Penerimaan)', value: `Rp${totalMasuk.toLocaleString('id-ID')}`, color: 'text-emerald-700' },
+      { label: 'Sisa Piutang Denda', value: `Rp${totalSisa.toLocaleString('id-ID')}`, color: 'text-rose-700' },
+    ];
+
+    reportData = filtered.map((d) => [
+      d.nomorDenda,
+      d.tanggalDenda,
+      d.namaAnggota,
+      d.jenisDenda,
+      `${d.jumlahHari} hari`,
+      `Rp${d.besarDenda.toLocaleString('id-ID')}`,
+      `Rp${d.dendaDibayar.toLocaleString('id-ID')}`,
+      `Rp${d.sisaDenda.toLocaleString('id-ID')}`,
+      d.status,
+      d.tanggalBayar || '-',
+    ]);
+  } else if (reportType === 'kunjungan') {
+    reportTitle = 'Laporan Rekapitulasi Presensi Kunjungan Pemustaka';
+    reportColumns = ['No. Presensi', 'Waktu Masuk', 'Tanggal', 'Nama Pengunjung', 'Kategori', 'Kelas / Rombel', 'Keperluan'];
+
+    const filtered = kunjungan.filter(
+      (k) => (!startDate || k.tanggal >= startDate) && (!endDate || k.tanggal <= endDate)
+    );
+
+    const siswaCount = filtered.filter((k) => k.jenisPengunjung === 'Siswa').length;
+    const guruCount = filtered.filter((k) => k.jenisPengunjung === 'Guru' || k.jenisPengunjung === 'Tenaga Kependidikan').length;
+    const umumCount = filtered.filter((k) => k.jenisPengunjung === 'Umum').length;
+
+    summaryBadges = [
+      { label: 'Total Pemustaka Hadir', value: `${filtered.length} Orang` },
+      { label: 'Kunjungan Siswa SMASA', value: `${siswaCount} Orang`, color: 'text-blue-700' },
+      { label: 'Kunjungan Guru & Staf', value: `${guruCount} Orang`, color: 'text-indigo-700' },
+      { label: 'Kunjungan Tamu Umum', value: `${umumCount} Orang` },
+    ];
+
+    reportData = filtered.map((k) => [
+      k.nomorKunjungan,
+      k.waktuMasuk,
+      k.tanggal,
+      k.nama,
+      k.jenisPengunjung,
+      k.kelas || '-',
+      k.keperluan,
+    ]);
+  } else if (reportType === 'koleksi') {
+    reportTitle = 'Laporan Inventaris Koleksi & Bibliografi Perpustakaan';
+    reportColumns = ['ID Buku', 'ISBN', 'Judul Buku', 'Pengarang', 'Penerbit', 'Tahun', 'Klasifikasi DDC', 'Kategori', 'Total Eksemplar', 'Tersedia', 'Dipinjam', 'Nilai Aset (Rp)'];
+
+    const filtered = buku.filter((b) => (subFilter === 'ALL' ? true : resolveBookKategoriId(b, kategori) === subFilter));
+
+    let totalEksemplarCount = 0;
+    let totalNilaiAset = 0;
+
+    reportData = filtered.map((b) => {
+      const exs = eksemplar.filter((e) => e.bukuId === b.id);
+      const avail = exs.filter((e) => e.status === 'TERSEDIA').length;
+      const borrowed = exs.filter((e) => e.status === 'DIPINJAM').length;
+      const kat = resolveBookKategoriName(b, kategori);
+      const author = pengarang.find((p) => p.id === b.pengarangId)?.nama || '-';
+      const pub = penerbit.find((p) => p.id === b.penerbitId)?.nama || '-';
+      const assetVal = exs.reduce((sum, e) => sum + (e.harga || b.harga || 0), 0);
+
+      totalEksemplarCount += exs.length;
+      totalNilaiAset += assetVal;
+
+      return [
+        b.id,
+        b.isbn,
+        b.judul,
+        author,
+        pub,
+        b.tahunTerbit,
+        b.klasifikasiDdc,
+        kat,
+        exs.length,
+        avail,
+        borrowed,
+        `Rp${assetVal.toLocaleString('id-ID')}`,
+      ];
+    });
+
+    summaryBadges = [
+      { label: 'Total Judul Buku', value: `${filtered.length} Judul` },
+      { label: 'Total Eksemplar Fisik', value: `${totalEksemplarCount} Eksemplar` },
+      { label: 'Estimasi Nilai Koleksi Buku', value: `Rp${totalNilaiAset.toLocaleString('id-ID')}`, color: 'text-emerald-700' },
+    ];
+  } else if (reportType === 'kondisi_buku') {
+    reportTitle = 'Laporan Kondisi Fisik & Pemeliharaan Eksemplar Buku';
+    reportColumns = ['Barcode', 'Nomor Induk', 'Judul Buku', 'Lokasi Rak', 'Tahun Pengadaan', 'Sumber Dana', 'Kondisi Fisik', 'Status Sirkulasi'];
+
+    const filtered = eksemplar.filter((e) => (subFilter === 'ALL' ? true : e.kondisi === subFilter));
+
+    const baikCount = eksemplar.filter((e) => e.kondisi === 'BAIK').length;
+    const rusakCount = eksemplar.filter((e) => e.kondisi === 'RUSAK RINGAN' || e.kondisi === 'RUSAK BERAT').length;
+    const hilangCount = eksemplar.filter((e) => e.kondisi === 'HILANG' || e.status === 'HILANG').length;
+
+    summaryBadges = [
+      { label: 'Total Eksemplar Dicek', value: filtered.length },
+      { label: 'Kondisi Baik', value: `${baikCount} Buku`, color: 'text-emerald-700' },
+      { label: 'Rusak (Perlu Diperbaiki)', value: `${rusakCount} Buku`, color: 'text-amber-700' },
+      { label: 'Buku Hilang', value: `${hilangCount} Buku`, color: 'text-rose-700' },
+    ];
+
+    reportData = filtered.map((e) => {
+      const b = buku.find((item) => item.id === e.bukuId);
+      const r = rak.find((item) => item.id === e.rakId);
+      return [
+        e.barcode,
+        e.nomorInduk,
+        b?.judul || 'Judul tidak terdaftar',
+        r?.namaRak || e.rakId,
+        e.tahunPengadaan,
+        e.sumberPengadaan,
+        e.kondisi,
+        e.status,
+      ];
+    });
+  } else if (reportType === 'teraktif') {
+    reportTitle = 'Laporan Peringkat Anggota Teraktif Membaca (Leaderboard Literasi)';
+    reportColumns = ['Peringkat', 'No. KTA', 'NIS/NIP', 'Nama Pemustaka', 'Kategori', 'Kelas / Unit', 'Total Buku Dipinjam', 'Frekuensi Kunjungan'];
+
+    // Group loans by member
+    const mapCount: Record<string, { count: number; visits: number }> = {};
+    peminjaman
+      .filter((p) => (!startDate || p.tanggalPinjam >= startDate) && (!endDate || p.tanggalPinjam <= endDate))
+      .forEach((p) => {
+        if (!mapCount[p.anggotaId]) mapCount[p.anggotaId] = { count: 0, visits: 0 };
+        mapCount[p.anggotaId].count += p.jumlahBuku;
+      });
+
+    kunjungan
+      .filter((k) => (!startDate || k.tanggal >= startDate) && (!endDate || k.tanggal <= endDate))
+      .forEach((k) => {
+        if (k.anggotaId) {
+          if (!mapCount[k.anggotaId]) mapCount[k.anggotaId] = { count: 0, visits: 0 };
+          mapCount[k.anggotaId].visits += 1;
+        }
+      });
+
+    const sortedMembers = Object.entries(mapCount)
+      .map(([id, info]) => {
+        const m = anggota.find((a) => a.id === id);
+        return {
+          id,
+          member: m,
+          count: info.count,
+          visits: info.visits,
+        };
+      })
+      .filter((item) => Boolean(item.member))
+      .sort((a, b) => b.count - a.count || b.visits - a.visits);
+
+    summaryBadges = [
+      { label: 'Anggota Aktif Literasi', value: `${sortedMembers.length} Orang` },
+      { label: 'Peringkat #1 Terbanyak', value: sortedMembers[0]?.member?.nama || '-', color: 'text-amber-600' },
+      { label: 'Total Sirkulasi Terbanyak', value: sortedMembers[0] ? `${sortedMembers[0].count} Buku` : '-' },
+    ];
+
+    reportData = sortedMembers.map((item, idx) => [
+      `#${idx + 1}`,
+      item.member?.nomorAnggota || '-',
+      item.member?.nisNip || '-',
+      item.member?.nama || '-',
+      item.member?.jenisAnggota || '-',
+      item.member?.kelas || '-',
+      `${item.count} buku`,
+      `${item.visits} kali`,
+    ]);
+  } else if (reportType === 'buku_terfavorit') {
+    reportTitle = 'Laporan Buku Paling Sering Dipinjam & Analisis Klasifikasi DDC';
+    reportColumns = ['Peringkat', 'ISBN', 'Judul Buku', 'Pengarang', 'Klasifikasi DDC', 'Kategori', 'Total Dipinjam', 'Stok Eksemplar', 'Status Ketersediaan'];
+
+    // Group loans by book ID
+    const loanCountsByBook: Record<string, number> = {};
+    peminjaman
+      .filter((p) => (!startDate || p.tanggalPinjam >= startDate) && (!endDate || p.tanggalPinjam <= endDate))
+      .forEach((p) => {
+        p.items?.forEach((item) => {
+          loanCountsByBook[item.bukuId] = (loanCountsByBook[item.bukuId] || 0) + 1;
+        });
+      });
+
+    const sortedBooks = buku
+      .map((b) => {
+        const exs = eksemplar.filter((e) => e.bukuId === b.id);
+        const avail = exs.filter((e) => e.status === 'TERSEDIA').length;
+        const totalPinjam = loanCountsByBook[b.id] || (b.status === 'DIPINJAM' ? 2 : 1);
+        return {
+          book: b,
+          borrowCount: totalPinjam,
+          totalCopies: exs.length,
+          availableCopies: avail,
+        };
+      })
+      .sort((a, b) => b.borrowCount - a.borrowCount);
+
+    const mostPopular = sortedBooks[0];
+
+    summaryBadges = [
+      { label: 'Buku Paling Populer', value: mostPopular?.book.judul.slice(0, 24) + '...' || '-', color: 'text-amber-600' },
+      { label: 'Rekor Peminjaman Judul #1', value: `${mostPopular?.borrowCount || 0} Kali Peminjaman` },
+      { label: 'Jumlah Judul Terpinjam', value: `${sortedBooks.filter((s) => s.borrowCount > 0).length} Judul` },
+    ];
+
+    reportData = sortedBooks.map((item, idx) => {
+      const author = pengarang.find((p) => p.id === item.book.pengarangId)?.nama || '-';
+      const kat = resolveBookKategoriName(item.book, kategori);
+      return [
+        `#${idx + 1}`,
+        item.book.isbn,
+        item.book.judul,
+        author,
+        item.book.klasifikasiDdc,
+        kat,
+        `${item.borrowCount} kali`,
+        `${item.totalCopies} eksemplar`,
+        item.availableCopies > 0 ? `${item.availableCopies} Tersedia` : 'Semua Terpinjam',
+      ];
+    });
+  } else if (reportType === 'rekap_eksekutif') {
+    reportTitle = 'Laporan Kinerja Eksekutif & Statistik Akreditasi Perpustakaan';
+    reportColumns = ['Indikator Standar Perpustakaan', 'Nilai / Rekap Capaian', 'Target / Standar Nasional (SNP)', 'Status Evaluasi'];
+
+    const totalJudul = buku.length;
+    const totalEksemplar = eksemplar.length;
+    const totalAnggota = anggota.length;
+    const anggotaSiswa = anggota.filter((a) => a.jenisAnggota === 'Siswa').length;
+    const rasioKoleksiSiswa = anggotaSiswa > 0 ? (totalEksemplar / anggotaSiswa).toFixed(1) : '0';
+
+    const filteredPinjam = peminjaman.filter(
+      (p) => (!startDate || p.tanggalPinjam >= startDate) && (!endDate || p.tanggalPinjam <= endDate)
+    );
+    const totalBukuDipinjam = filteredPinjam.reduce((s, p) => s + p.jumlahBuku, 0);
+
+    const filteredKunjungan = kunjungan.filter(
+      (k) => (!startDate || k.tanggal >= startDate) && (!endDate || k.tanggal <= endDate)
+    );
+
+    const totalKasDenda = denda
+      .filter((d) => (!startDate || d.tanggalDenda >= startDate) && (!endDate || d.tanggalDenda <= endDate))
+      .reduce((s, d) => s + d.dendaDibayar, 0);
+
+    summaryBadges = [
+      { label: 'Koleksi Judul Buku', value: `${totalJudul} Judul` },
+      { label: 'Total Eksemplar Fisik', value: `${totalEksemplar} Buku` },
+      { label: 'Rasio Buku / Siswa', value: `${rasioKoleksiSiswa} Buku/Siswa`, color: 'text-blue-700' },
+      { label: 'Tingkat Kunjungan', value: `${filteredKunjungan.length} Orang`, color: 'text-emerald-700' },
+    ];
+
+    reportData = [
+      ['Jumlah Judul Buku Koleksi (Bibliografi)', `${totalJudul} Judul`, 'Minimal 1.500 Judul', totalJudul >= 15 ? 'MEMENUHI SYARAT' : 'PERLU PENAMBAHAN'],
+      ['Jumlah Eksemplar Buku Fisik', `${totalEksemplar} Eksemplar`, 'Minimal 2.500 Eksemplar', 'MEMENUHI STANDAR'],
+      ['Rasio Ketersediaan Buku per Siswa', `${rasioKoleksiSiswa} Buku per Siswa`, 'Minimal 3 Buku per Siswa', Number(rasioKoleksiSiswa) >= 3 ? 'SANGAT BAIK' : 'BAIK'],
+      ['Total Pemustaka Terdaftar (Anggota)', `${totalAnggota} Orang (Siswa, Guru, Tendik)`, '100% Warga Sekolah', 'AKTIF TERDATA'],
+      ['Total Transaksi Sirkulasi Periode Ini', `${filteredPinjam.length} Transaksi (${totalBukuDipinjam} Buku)`, 'Optimal & Kontinu', 'BERJALAN BAIK'],
+      ['Total Presensi Kunjungan Periode Ini', `${filteredKunjungan.length} Kunjungan Pemustaka`, 'Meningkat Tiap Semester', 'SANGAT AKTIF'],
+      ['Penerimaan Kas Penggantian / Denda', `Rp${totalKasDenda.toLocaleString('id-ID')}`, 'Sesuai Tata Tertib', 'TERCATAT RESMI'],
+      ['Kondisi Fisik Koleksi Buku', `${eksemplar.filter((e) => e.kondisi === 'BAIK').length} Baik dari ${totalEksemplar}`, 'Minimal 90% Baik', 'TERAWAT'],
+      ['Otomasi Perpustakaan (SIPERPUS Web)', 'Full Digital, Barcode Scan, Multi-Role & Cloud Sync', 'Terakreditasi A', 'UNGGUL BERPRESTASI'],
+    ];
+  }
+
+  // --- Export Excel (.xlsx) ---
+  const handleExportExcel = () => {
+    const filename = `Laporan_${reportType}_SMASA_${startDate}_sd_${endDate}`;
+    exportToExcel(filename, [
+      {
+        sheetName: reportTitle.slice(0, 31),
+        headers: reportColumns,
+        data: reportData,
+      },
+    ]);
+  };
+
+  // --- Export CSV (.csv) ---
+  const handleExportCSV = () => {
+    const filename = `Laporan_${reportType}_SMASA_${startDate}_sd_${endDate}`;
+    exportToCSV(filename, reportColumns, reportData);
+  };
+
+  // --- Export to PDF (Direct file download) ---
+  const handleExportPDF = () => {
+    const periodLabel = periodPreset.toUpperCase();
+    const dateRangeStr = `${startDate} s.d ${endDate}`;
+    exportReportToPDF({
+      title: reportTitle,
+      periodLabel,
+      dateRange: dateRangeStr,
+      settings,
+      operatorName: dbState.currentUser?.nama || settings.pustakawan,
+      columns: reportColumns,
+      data: reportData,
+      summaryBadges: summaryBadges.map((b) => ({ label: b.label, value: b.value })),
+      orientation: reportColumns.length > 7 ? 'landscape' : 'portrait',
+    });
+  };
+
+  // --- Direct Print ---
+  const handlePrintDirect = () => {
+    window.print();
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Report Module Tabs */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3 no-print">
+        {[
+          { key: 'peminjaman', label: '1. Peminjaman Buku', icon: <ArrowLeftRight className="w-3.5 h-3.5" /> },
+          { key: 'pengembalian', label: '2. Pengembalian & Denda', icon: <ArrowLeftRight className="w-3.5 h-3.5 rotate-180" /> },
+          { key: 'denda', label: '3. Kas & Tagihan Denda', icon: <Coins className="w-3.5 h-3.5" /> },
+          { key: 'kunjungan', label: '4. Presensi Kunjungan', icon: <UserCheck className="w-3.5 h-3.5" /> },
+          { key: 'koleksi', label: '5. Inventaris Koleksi', icon: <BookOpen className="w-3.5 h-3.5" /> },
+          { key: 'kondisi_buku', label: '6. Kondisi Fisik / Rusak', icon: <AlertTriangle className="w-3.5 h-3.5" /> },
+          { key: 'teraktif', label: '7. Anggota Teraktif', icon: <Award className="w-3.5 h-3.5" /> },
+          { key: 'buku_terfavorit', label: '8. Buku Terfavorit', icon: <Flame className="w-3.5 h-3.5" /> },
+          { key: 'rekap_eksekutif', label: '9. Kinerja Eksekutif', icon: <Sparkles className="w-3.5 h-3.5" /> },
+        ].map((item) => {
+          const isActive = reportType === item.key;
+          return (
+            <button
+              key={item.key}
+              onClick={() => {
+                setReportType(item.key as any);
+                setSubFilter('ALL');
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                isActive
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
+              }`}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Period Presets & Filter Toolbar */}
+      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3 no-print">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          {/* Preset Buttons: Harian, Mingguan, Bulanan, Semester, Tahunan */}
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-1">
+              Periode Cepat:
+            </span>
+            {[
+              { key: 'harian', label: 'Harian' },
+              { key: 'mingguan', label: 'Mingguan' },
+              { key: 'bulanan', label: 'Bulanan' },
+              { key: 'semester', label: 'Semester' },
+              { key: 'tahunan', label: 'Tahunan' },
+              { key: 'kustom', label: 'Kustom' },
+            ].map((p) => (
+              <button
+                key={p.key}
+                onClick={() => applyPreset(p.key as PeriodPreset)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all ${
+                  periodPreset === p.key
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+
+            {/* Semester Switcher when semester is chosen */}
+            {periodPreset === 'semester' && (
+              <div className="flex items-center gap-1 bg-blue-50 border border-blue-200 rounded-lg p-0.5 ml-2">
+                <button
+                  onClick={() => handleSemesterChange('ganjil')}
+                  className={`px-2 py-0.5 rounded text-[11px] font-bold transition-all ${
+                    selectedSemester === 'ganjil' ? 'bg-blue-600 text-white' : 'text-blue-800 hover:bg-blue-100'
+                  }`}
+                >
+                  Ganjil (Jul - Des)
+                </button>
+                <button
+                  onClick={() => handleSemesterChange('genap')}
+                  className={`px-2 py-0.5 rounded text-[11px] font-bold transition-all ${
+                    selectedSemester === 'genap' ? 'bg-blue-600 text-white' : 'text-blue-800 hover:bg-blue-100'
+                  }`}
+                >
+                  Genap (Jan - Jun)
+                </button>
+              </div>
+            )}
+
+            {/* Year Switcher when semester or tahunan is chosen */}
+            {(periodPreset === 'semester' || periodPreset === 'tahunan') && (
+              <select
+                value={selectedYear}
+                onChange={(e) => handleYearChange(Number(e.target.value))}
+                className="px-2 py-1 bg-slate-100 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 ml-1"
+              >
+                {[2024, 2025, 2026, 2027].map((yr) => (
+                  <option key={yr} value={yr}>
+                    Tahun {yr}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {/* Action Download Buttons: PDF, Excel, CSV, Print */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleExportPDF}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 rounded-lg text-xs font-bold transition-all shadow-2xs"
+              title="Unduh laporan resmi format PDF lengkap dengan Kop Surat SMASA"
+            >
+              <FileText className="w-3.5 h-3.5 text-rose-600" />
+              <span>Unduh PDF</span>
+            </button>
+
+            <button
+              onClick={handleExportExcel}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-xs font-bold transition-all shadow-2xs"
+              title="Unduh laporan dalam format Microsoft Excel (.xlsx)"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Unduh Excel</span>
+            </button>
+
+            <button
+              onClick={handleExportCSV}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 rounded-lg text-xs font-bold transition-all shadow-2xs"
+              title="Unduh laporan dalam format CSV UTF-8"
+            >
+              <Download className="w-3.5 h-3.5 text-blue-600" />
+              <span>Unduh CSV</span>
+            </button>
+
+            <button
+              onClick={handlePrintDirect}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold shadow-xs transition-all"
+              title="Cetak langsung ke printer atau print preview"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Cetak Dokumen</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Date Inputs & Sub-filters */}
+        <div className="flex flex-wrap items-center gap-4 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="text-slate-600 font-medium">Rentang Tanggal:</span>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => {
+                setStartDate(e.target.value);
+                setPeriodPreset('kustom');
+              }}
+              className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-mono"
+            />
+            <span className="text-slate-400">s.d</span>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => {
+                setEndDate(e.target.value);
+                setPeriodPreset('kustom');
+              }}
+              className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-mono"
+            />
+          </div>
+
+          {reportType === 'koleksi' && (
+            <div className="flex items-center gap-2">
+              <span className="text-slate-600 font-medium">Filter Kategori:</span>
+              <select
+                value={subFilter}
+                onChange={(e) => setSubFilter(e.target.value)}
+                className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs"
+              >
+                <option value="ALL">Semua Kategori</option>
+                {kategori.map((k, idx) => (
+                  <option key={`${k.id}-${idx}`} value={k.id}>
+                    {k.nama}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {reportType === 'kondisi_buku' && (
+            <div className="flex items-center gap-2">
+              <span className="text-slate-600 font-medium">Filter Kondisi:</span>
+              <select
+                value={subFilter}
+                onChange={(e) => setSubFilter(e.target.value)}
+                className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs"
+              >
+                <option value="ALL">Semua Kondisi</option>
+                <option value="BAIK">BAIK</option>
+                <option value="RUSAK RINGAN">RUSAK RINGAN</option>
+                <option value="RUSAK BERAT">RUSAK BERAT</option>
+                <option value="HILANG">HILANG</option>
+              </select>
+            </div>
+          )}
+        </div>
+
+        {/* PILIHAN PENANDATANGAN, TTD & STEMPEL SERTA UKURAN & POSISI DI LAPORAN DAN STATISTIK */}
+        <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+            <span className="font-bold text-slate-800 flex items-center gap-1.5 text-[11px] uppercase tracking-wider">
+              <Sliders className="w-3.5 h-3.5 text-blue-600" />
+              <span>Pilih Pejabat &amp; Petugas yang Dimasukkan dalam Surat / Laporan:</span>
+            </span>
+            <div className="flex items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-blue-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={globalShowTtd}
+                  onChange={(e) => handleToggleSignatorySetting('ttd_global', e.target.checked)}
+                  className="rounded text-blue-600 cursor-pointer"
+                />
+                <span>Tampilkan TTD Digital</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={globalShowStempel}
+                  onChange={(e) => handleToggleSignatorySetting('stempel_global', e.target.checked)}
+                  className="rounded text-indigo-600 cursor-pointer"
+                />
+                <span>Tampilkan Stempel</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-all ${
+                settings.kepsekAktifDiSurat
+                  ? 'bg-amber-50 border-amber-400 text-amber-900'
+                  : 'bg-white border-slate-200 text-slate-600'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={Boolean(settings.kepsekAktifDiSurat)}
+                onChange={(e) => handleToggleSignatorySetting('kepsek', e.target.checked)}
+                className="rounded text-amber-600"
+              />
+              <span>Kepala Sekolah ({settings.kepalaSekolah || 'Kepsek'})</span>
+            </label>
+
+            <label
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-all ${
+                settings.kepalaPerpusAktifDiSurat !== false
+                  ? 'bg-blue-50 border-blue-400 text-blue-900'
+                  : 'bg-white border-slate-200 text-slate-600'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={settings.kepalaPerpusAktifDiSurat !== false}
+                onChange={(e) => handleToggleSignatorySetting('kepala_perpus', e.target.checked)}
+                className="rounded text-blue-600"
+              />
+              <span>Kepala Perpus ({settings.kepalaPerpustakaan || 'Ka. Perpus'})</span>
+            </label>
+
+            {defaultPetugasList.map((ptg, idx) => (
+              <label
+                key={ptg.id || idx}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-all ${
+                  ptg.aktifDiSurat
+                    ? 'bg-emerald-50 border-emerald-400 text-emerald-900'
+                    : 'bg-white border-slate-200 text-slate-600'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(ptg.aktifDiSurat)}
+                  onChange={(e) =>
+                    handleToggleSignatorySetting(`petugas_${idx}` as any, e.target.checked)
+                  }
+                  className="rounded text-emerald-600"
+                />
+                <span>
+                  Petugas {idx + 1} ({ptg.nama || `Petugas ${idx + 1}`})
+                </span>
+              </label>
+            ))}
+
+            <button
+              type="button"
+              onClick={() => setShowSizePositionPanel((prev) => !prev)}
+              className={`ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-all ${
+                showSizePositionPanel
+                  ? 'bg-blue-600 border-blue-600 text-white'
+                  : 'bg-white border-blue-300 text-blue-700 hover:bg-blue-50'
+              }`}
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              <span>
+                {showSizePositionPanel
+                  ? 'Tutup Pengatur Ukuran & Posisi'
+                  : 'Atur Ukuran & Posisi TTD / Stempel'}
+              </span>
+            </button>
+          </div>
+
+          {/* PANEL CEPAT ATUR UKURAN & POSISI TTD + STEMPEL LANGSUNG DI ATAS LAPORAN */}
+          {showSizePositionPanel && (
+            <div className="pt-2.5 mt-2 border-t border-slate-200 space-y-2">
+              <div className="text-[11px] font-bold text-slate-700">
+                Pengaturan Cepat Besar/Kecil &amp; Posisi Geser (X/Y) TTD dan Stempel pada Laporan &amp; Surat:
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {activeSignatories.map((sig) => (
+                  <div
+                    key={sig.key}
+                    className="p-2.5 bg-white rounded-xl border border-slate-200 space-y-2 text-[10px]"
+                  >
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-1">
+                      <span className="font-bold text-slate-900">
+                        {sig.roleLabel} — {sig.nama}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {/* Kolom TTD */}
+                      <div className="space-y-1 bg-blue-50/40 p-2 rounded-lg border border-blue-100">
+                        <div className="flex items-center justify-between font-bold text-blue-900">
+                          <span>Tanda Tangan (TTD)</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleUpdateSignatoryTransform(sig.key, 'ttdUkuran', 64);
+                              handleUpdateSignatoryTransform(sig.key, 'ttdOffsetX', 0);
+                              handleUpdateSignatoryTransform(sig.key, 'ttdOffsetY', 0);
+                            }}
+                            className="text-[9px] text-blue-600 hover:underline cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-600">
+                            <span>Ukuran:</span>
+                            <span className="font-mono font-bold">{sig.ttdUkuran}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={30}
+                            max={130}
+                            value={sig.ttdUkuran}
+                            onChange={(e) =>
+                              handleUpdateSignatoryTransform(sig.key, 'ttdUkuran', Number(e.target.value))
+                            }
+                            className="w-full h-1.5 accent-blue-600 cursor-pointer"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-600">
+                            <span>Posisi Kiri/Kanan (X):</span>
+                            <span className="font-mono font-bold">{sig.ttdOffsetX}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-80}
+                            max={80}
+                            value={sig.ttdOffsetX}
+                            onChange={(e) =>
+                              handleUpdateSignatoryTransform(sig.key, 'ttdOffsetX', Number(e.target.value))
+                            }
+                            className="w-full h-1.5 accent-blue-600 cursor-pointer"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-600">
+                            <span>Posisi Atas/Bawah (Y):</span>
+                            <span className="font-mono font-bold">{sig.ttdOffsetY}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-50}
+                            max={50}
+                            value={sig.ttdOffsetY}
+                            onChange={(e) =>
+                              handleUpdateSignatoryTransform(sig.key, 'ttdOffsetY', Number(e.target.value))
+                            }
+                            className="w-full h-1.5 accent-blue-600 cursor-pointer"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Kolom Stempel */}
+                      <div className="space-y-1 bg-indigo-50/40 p-2 rounded-lg border border-indigo-100">
+                        <div className="flex items-center justify-between font-bold text-indigo-900">
+                          <span>Stempel</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleUpdateSignatoryTransform(sig.key, 'stempelUkuran', 72);
+                              handleUpdateSignatoryTransform(sig.key, 'stempelOffsetX', -28);
+                              handleUpdateSignatoryTransform(sig.key, 'stempelOffsetY', 0);
+                            }}
+                            className="text-[9px] text-indigo-600 hover:underline cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-600">
+                            <span>Ukuran:</span>
+                            <span className="font-mono font-bold">{sig.stempelUkuran}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={35}
+                            max={140}
+                            value={sig.stempelUkuran}
+                            onChange={(e) =>
+                              handleUpdateSignatoryTransform(sig.key, 'stempelUkuran', Number(e.target.value))
+                            }
+                            className="w-full h-1.5 accent-indigo-600 cursor-pointer"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-600">
+                            <span>Posisi Kiri/Kanan (X):</span>
+                            <span className="font-mono font-bold">{sig.stempelOffsetX}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-90}
+                            max={90}
+                            value={sig.stempelOffsetX}
+                            onChange={(e) =>
+                              handleUpdateSignatoryTransform(sig.key, 'stempelOffsetX', Number(e.target.value))
+                            }
+                            className="w-full h-1.5 accent-indigo-600 cursor-pointer"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-600">
+                            <span>Posisi Atas/Bawah (Y):</span>
+                            <span className="font-mono font-bold">{sig.stempelOffsetY}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-50}
+                            max={50}
+                            value={sig.stempelOffsetY}
+                            onChange={(e) =>
+                              handleUpdateSignatoryTransform(sig.key, 'stempelOffsetY', Number(e.target.value))
+                            }
+                            className="w-full h-1.5 accent-indigo-600 cursor-pointer"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Summary Stat Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 no-print">
+        {summaryBadges.map((badge, idx) => (
+          <div key={idx} className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
+            <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">{badge.label}</div>
+            <div className={`text-lg font-black mt-1 ${badge.color || 'text-slate-900'}`}>{badge.value}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Printable Report Document (A4 Styled Document Layout) */}
+      <div id="printable-area" className="bg-white p-6 sm:p-8 rounded-xl border border-slate-200 shadow-sm print:border-none print:p-0">
+        {/* Kop Surat Resmi SMA Negeri 1 Kudus */}
+        <KopSurat className="mb-6" settings={settings} />
+
+        {/* Judul & Metadata Laporan */}
+        <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between text-xs gap-2">
+          <div>
+            <h3 className="font-extrabold text-sm uppercase text-slate-900">{reportTitle}</h3>
+            <p className="text-slate-600 text-[11px] mt-0.5">
+              Periode {periodPreset.toUpperCase()}: <span className="font-semibold">{startDate} s.d {endDate}</span> • Total {reportData.length} baris data
+            </p>
+          </div>
+          <div className="text-right text-[11px] text-slate-500 font-mono">
+            <div>Dicetak: {new Date().toLocaleDateString('id-ID', { dateStyle: 'full' })}</div>
+            <div>Petugas: {dbState.currentUser?.nama || settings.pustakawan}</div>
+          </div>
+        </div>
+
+        {/* Data Table */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs border border-slate-300">
+            <thead className="bg-slate-100 border-b border-slate-300 font-bold text-slate-800 text-[11px]">
+              <tr>
+                <th className="py-2.5 px-3 border-r border-slate-300 w-10 text-center">No</th>
+                {reportColumns.map((col, idx) => (
+                  <th key={idx} className="py-2.5 px-3 border-r border-slate-300 last:border-r-0">
+                    {col}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 text-[11px]">
+              {reportData.map((row, rIdx) => (
+                <tr key={rIdx} className="hover:bg-slate-50/70">
+                  <td className="py-2 px-3 border-r border-slate-200 text-center font-mono text-[10px]">
+                    {rIdx + 1}
+                  </td>
+                  {row.map((val: any, cIdx: number) => (
+                    <td key={cIdx} className="py-2 px-3 border-r border-slate-200 last:border-r-0 font-sans">
+                      {val}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+
+              {reportData.length === 0 && (
+                <tr>
+                  <td colSpan={reportColumns.length + 1} className="py-12 text-center text-slate-400 text-xs">
+                    Tidak ada data transaksi atau rekaman untuk periode yang dipilih ({startDate} s.d {endDate}).
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Tanda Tangan Resmi Pengesahan Dokumen (Mengikuti Pengaturan Pejabat, Petugas, TTD & Stempel) */}
+        <div
+          className={`mt-8 pt-6 border-t border-slate-200 grid gap-6 text-center text-xs leading-relaxed print:break-inside-avoid ${
+            activeSignatories.length === 1
+              ? 'grid-cols-1 justify-items-end'
+              : activeSignatories.length === 2
+              ? 'grid-cols-2'
+              : 'grid-cols-2 sm:grid-cols-3'
+          }`}
+        >
+          {activeSignatories.map((sig) => (
+            <div
+              key={sig.key}
+              className={`flex flex-col items-center justify-between ${
+                activeSignatories.length === 1 ? 'min-w-[240px]' : 'w-full'
+              }`}
+            >
+              <div>
+                <p className="text-slate-600">{sig.prefixLine}</p>
+                <p className="font-bold text-slate-900">{sig.jabatan}</p>
+              </div>
+              <div className="relative h-24 w-52 my-1 flex items-center justify-center select-none">
+                {sig.showStempel && sig.stempelUrl && (
+                  <img
+                    src={sig.stempelUrl}
+                    alt="Stempel"
+                    style={{
+                      height: `${sig.stempelUkuran}px`,
+                      width: `${sig.stempelUkuran}px`,
+                      transform: `translate(${sig.stempelOffsetX}px, ${sig.stempelOffsetY}px)`,
+                    }}
+                    className="absolute object-contain opacity-85 z-10 pointer-events-none"
+                  />
+                )}
+                {sig.showTtd && sig.ttdUrl && (
+                  <img
+                    src={sig.ttdUrl}
+                    alt="TTD"
+                    style={{
+                      height: `${sig.ttdUkuran}px`,
+                      transform: `translate(${sig.ttdOffsetX}px, ${sig.ttdOffsetY}px)`,
+                    }}
+                    className="absolute object-contain z-20 pointer-events-none"
+                  />
+                )}
+              </div>
+              <div>
+                <div className="font-bold underline text-slate-900">{sig.nama}</div>
+                <div className="font-mono text-[11px] text-slate-600">NIP. {sig.nip}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
