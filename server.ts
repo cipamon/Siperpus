@@ -5,6 +5,7 @@ import path from 'path';
 import { Readable } from 'stream';
 import { GoogleGenAI } from '@google/genai';
 import * as XLSX from 'xlsx';
+import { CURATED_NON_DRIVE_COVERS } from './src/data/curatedBookCovers.ts';
 
 const app = express();
 const portArgIndex = process.argv.indexOf('--port');
@@ -39,9 +40,9 @@ const DEFAULT_GOOGLE_APPS_SCRIPT_URL =
 let gasSyncTimer: NodeJS.Timeout | null = null;
 let isGasSyncInFlight = false;
 let firestoreServerSyncTimer: NodeJS.Timeout | null = null;
-let firestoreRealtimeUnsubs: Array<() => void> = [];
-let firestoreRealtimeDebounceTimer: NodeJS.Timeout | null = null;
 let lastFirestoreShardSignature = '';
+let lastFirestoreShardVersions: Record<string, string> = {};
+let firestoreServerQuotaCooldownUntil = 0;
 let lastGasSyncStatus: {
   ok: boolean;
   timestamp: string | null;
@@ -89,35 +90,123 @@ const SERVER_SETTINGS_MEDIA_KEYS = [
   'publikAboutImgUrl',
 ] as const;
 
-let cachedServerFirestoreDb: any = null;
+let cachedServerFirebaseConfig: {
+  projectId: string;
+  firestoreDatabaseId: string;
+  apiKey: string;
+} | null = null;
 
-async function getServerFirestoreDb(): Promise<any | null> {
-  if (cachedServerFirestoreDb) return cachedServerFirestoreDb;
+function getServerFirebaseConfig(): {
+  projectId: string;
+  firestoreDatabaseId: string;
+  apiKey: string;
+} | null {
+  if (cachedServerFirebaseConfig) return cachedServerFirebaseConfig;
   const rootConfigPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
   const srcConfigPath = path.resolve(process.cwd(), 'src/firebase-applet-config.json');
   const configPath = fs.existsSync(rootConfigPath) ? rootConfigPath : srcConfigPath;
   if (!fs.existsSync(configPath)) return null;
-  const firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-  const { initializeApp, getApps } = await import('firebase/app');
-  const { initializeFirestore, getFirestore } = await import('firebase/firestore');
-  const fbApp =
-    getApps().find((a) => a.name === 'published-sync') ||
-    initializeApp(firebaseConfig, 'published-sync');
   try {
-    cachedServerFirestoreDb = initializeFirestore(
-      fbApp,
-      { experimentalForceLongPolling: true },
-      firebaseConfig.firestoreDatabaseId
-    );
+    const raw = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+    if (!raw?.projectId || !raw?.firestoreDatabaseId || !raw?.apiKey) return null;
+    cachedServerFirebaseConfig = {
+      projectId: String(raw.projectId),
+      firestoreDatabaseId: String(raw.firestoreDatabaseId),
+      apiKey: String(raw.apiKey),
+    };
+    return cachedServerFirebaseConfig;
   } catch {
-    cachedServerFirestoreDb = getFirestore(fbApp, firebaseConfig.firestoreDatabaseId);
+    return null;
   }
-  return cachedServerFirestoreDb;
+}
+
+function decodeFirestoreRestValue(val: any): any {
+  if (!val || typeof val !== 'object') return null;
+  if ('stringValue' in val) return val.stringValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('nullValue' in val) return null;
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('arrayValue' in val) {
+    const vals = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+    return vals.map(decodeFirestoreRestValue);
+  }
+  if ('mapValue' in val) {
+    const fields = val.mapValue?.fields || {};
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+function decodeFirestoreRestDoc(docJson: any): {
+  exists: boolean;
+  data: Record<string, any>;
+  updatedAtMs: number;
+} {
+  const fields = docJson?.fields;
+  if (!fields || typeof fields !== 'object') {
+    return { exists: false, data: {}, updatedAtMs: 0 };
+  }
+  const data: Record<string, any> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    data[k] = decodeFirestoreRestValue(v);
+  }
+  const updatedIso = typeof data.updatedAt === 'string' ? data.updatedAt : docJson?.updateTime || '';
+  const parsedMs = updatedIso ? Date.parse(updatedIso) : 0;
+  return {
+    exists: true,
+    data,
+    updatedAtMs: Number.isFinite(parsedMs) ? parsedMs : 0,
+  };
+}
+
+/**
+ * Fetches a Firestore shard via plain HTTPS REST API (zero gRPC Listen streams,
+ * preventing Node.js @firebase/firestore GrpcConnection idle disconnect errors).
+ */
+async function fetchFirestoreShardViaRest(
+  cfg: { projectId: string; firestoreDatabaseId: string; apiKey: string },
+  shardId: string,
+  metadataOnly: boolean = false
+): Promise<{
+  exists: boolean;
+  quotaExceeded: boolean;
+  data: Record<string, any>;
+  updatedAtMs: number;
+}> {
+  const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    cfg.projectId
+  )}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents/library_shards/${encodeURIComponent(
+    shardId
+  )}`;
+  const query = metadataOnly
+    ? `?mask.fieldPaths=version&mask.fieldPaths=updatedAt&key=${encodeURIComponent(cfg.apiKey)}`
+    : `?key=${encodeURIComponent(cfg.apiKey)}`;
+  const response = await fetch(`${base}${query}`, {
+    signal: AbortSignal.timeout(12000),
+  });
+  if (response.status === 404) {
+    return { exists: false, quotaExceeded: false, data: {}, updatedAtMs: 0 };
+  }
+  if (response.status === 429) {
+    return { exists: false, quotaExceeded: true, data: {}, updatedAtMs: 0 };
+  }
+  if (!response.ok) {
+    throw new Error(`Firestore REST HTTP ${response.status} pada shard ${shardId}`);
+  }
+  const json = await response.json();
+  const decoded = decodeFirestoreRestDoc(json);
+  return { ...decoded, quotaExceeded: false };
 }
 
 /**
  * Pulls and merges all 8 Cloud Firestore shards into the central server database
- * so Draft and Published environments always share identical settings & data online.
+ * via lightweight REST metadata pre-checks (no Node.js gRPC Listen streams).
  */
 async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): Promise<{
   success: boolean;
@@ -135,43 +224,55 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
   data?: any;
 }> {
   try {
-    const fsDb = await getServerFirestoreDb();
-    if (!fsDb) {
+    const cfg = getServerFirebaseConfig();
+    if (!cfg) {
       return { success: false, message: 'Konfigurasi Firebase tidak ditemukan' };
     }
-    const { doc, getDoc } = await import('firebase/firestore');
-
-    const [catSnap, exSnap, memSnap, usersSnap, circSnap, visSnap, settSnap, settAssetsSnap] =
-      await Promise.all([
-        getDoc(doc(fsDb, 'library_shards', 'catalog')),
-        getDoc(doc(fsDb, 'library_shards', 'exemplars')),
-        getDoc(doc(fsDb, 'library_shards', 'members')),
-        getDoc(doc(fsDb, 'library_shards', 'users_data')),
-        getDoc(doc(fsDb, 'library_shards', 'circulation')),
-        getDoc(doc(fsDb, 'library_shards', 'visits')),
-        getDoc(doc(fsDb, 'library_shards', 'settings')),
-        getDoc(doc(fsDb, 'library_shards', 'settings_assets')),
-      ]);
-
-    const snapSig = [
-      catSnap,
-      exSnap,
-      memSnap,
-      usersSnap,
-      circSnap,
-      visSnap,
-      settSnap,
-      settAssetsSnap,
-    ]
-      .map((s) => {
-        if (!s.exists()) return '0:0';
-        const d = s.data();
-        const ts = typeof d?.updatedAt?.toMillis === 'function' ? d.updatedAt.toMillis() : 0;
-        return `${d?.version || 0}:${ts}`;
-      })
-      .join('|');
 
     const currentDb = readDatabase() || {};
+    if (!forceWrite && Date.now() < firestoreServerQuotaCooldownUntil) {
+      return {
+        success: true,
+        message: 'Sinkronisasi server sedang jeda sementara karena batas kuota harian Firestore.',
+        counts: {
+          buku: (currentDb.buku || []).length,
+          eksemplar: (currentDb.eksemplar || []).length,
+          anggota: (currentDb.anggota || []).length,
+          users: (currentDb.users || []).length,
+          peminjaman: (currentDb.peminjaman || []).length,
+          pengembalian: (currentDb.pengembalian || []).length,
+          denda: (currentDb.denda || []).length,
+          kunjungan: (currentDb.kunjungan || []).length,
+        },
+        data: currentDb,
+      };
+    }
+
+    // Step 1: Lightweight metadata-only check (version + updatedAt) to minimize Firestore read units
+    const metaResults = await Promise.all(
+      SERVER_FIRESTORE_SHARDS.map((shardId) => fetchFirestoreShardViaRest(cfg, shardId, true))
+    );
+
+    if (metaResults.some((m) => m.quotaExceeded)) {
+      firestoreServerQuotaCooldownUntil = Date.now() + 30 * 60 * 1000;
+      return {
+        success: false,
+        message: 'Kuota harian baca Cloud Firestore tercapai. Data lokal server tetap digunakan.',
+      };
+    }
+
+    const nextVersions: Record<string, string> = {};
+    const changedShards = new Set<string>();
+    const snapSig = SERVER_FIRESTORE_SHARDS.map((shardId, idx) => {
+      const m = metaResults[idx];
+      const ver = m.exists ? `${m.data?.version || 0}:${m.updatedAtMs || 0}` : '0:0';
+      nextVersions[shardId] = ver;
+      if (forceWrite || lastFirestoreShardVersions[shardId] !== ver) {
+        if (m.exists) changedShards.add(shardId);
+      }
+      return ver;
+    }).join('|');
+
     if (!forceWrite && lastFirestoreShardSignature && snapSig === lastFirestoreShardSignature) {
       return {
         success: true,
@@ -190,51 +291,61 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
       };
     }
 
-    const cat = (catSnap.exists() ? catSnap.data()?.payload : {}) || {};
-    const ex = (exSnap.exists() ? exSnap.data()?.payload : {}) || {};
-    const mem = (memSnap.exists() ? memSnap.data()?.payload : {}) || {};
-    const usersPayload = (usersSnap.exists() ? usersSnap.data()?.payload : {}) || {};
-    const circ = (circSnap.exists() ? circSnap.data()?.payload : {}) || {};
-    const vis = (visSnap.exists() ? visSnap.data()?.payload : {}) || {};
-    const sett = (settSnap.exists() ? settSnap.data()?.payload?.settings : {}) || {};
-    const settDocUpdatedAtMs =
-      settSnap.exists() && typeof settSnap.data()?.updatedAt?.toMillis === 'function'
-        ? settSnap.data().updatedAt.toMillis()
-        : 0;
-    const settAssetsPayload = (settAssetsSnap.exists() ? settAssetsSnap.data()?.payload : {}) || {};
-    const settAssetsDocUpdatedAtMs =
-      settAssetsSnap.exists() && typeof settAssetsSnap.data()?.updatedAt?.toMillis === 'function'
-        ? settAssetsSnap.data().updatedAt.toMillis()
-        : 0;
+    // Step 2: Only download full documents for shards that actually exist & changed
+    const fullShardMap: Record<string, { exists: boolean; data: Record<string, any>; updatedAtMs: number }> = {};
+    const shardsToFetch = Array.from(changedShards);
+    if (shardsToFetch.length > 0) {
+      const fullResults = await Promise.all(
+        shardsToFetch.map((shardId) => fetchFirestoreShardViaRest(cfg, shardId, false))
+      );
+      if (fullResults.some((r) => r.quotaExceeded)) {
+        firestoreServerQuotaCooldownUntil = Date.now() + 30 * 60 * 1000;
+        return {
+          success: false,
+          message: 'Kuota harian baca Cloud Firestore tercapai. Data lokal server tetap digunakan.',
+        };
+      }
+      shardsToFetch.forEach((shardId, idx) => {
+        fullShardMap[shardId] = fullResults[idx];
+      });
+    }
 
-    // 1. Merge Books & Master Data
+    const cat = (fullShardMap.catalog?.exists ? fullShardMap.catalog.data?.payload : {}) || {};
+    const ex = (fullShardMap.exemplars?.exists ? fullShardMap.exemplars.data?.payload : {}) || {};
+    const mem = (fullShardMap.members?.exists ? fullShardMap.members.data?.payload : {}) || {};
+    const usersPayload = (fullShardMap.users_data?.exists ? fullShardMap.users_data.data?.payload : {}) || {};
+    const circ = (fullShardMap.circulation?.exists ? fullShardMap.circulation.data?.payload : {}) || {};
+    const vis = (fullShardMap.visits?.exists ? fullShardMap.visits.data?.payload : {}) || {};
+    const sett = (fullShardMap.settings?.exists ? fullShardMap.settings.data?.payload?.settings : {}) || {};
+    const settDocUpdatedAtMs = fullShardMap.settings?.exists ? fullShardMap.settings.updatedAtMs : 0;
+    const settAssetsPayload = (fullShardMap.settings_assets?.exists ? fullShardMap.settings_assets.data?.payload : {}) || {};
+    const settAssetsDocUpdatedAtMs = fullShardMap.settings_assets?.exists ? fullShardMap.settings_assets.updatedAtMs : 0;
+
+    // 1. Merge Books & Master Data (protect locked books & authentic covers from stale/unlocked overwrites)
     const pubBooks = Array.isArray(cat.buku) ? cat.buku : [];
     const localBooks = Array.isArray(currentDb.buku) ? currentDb.buku : [];
-    const bookMap = new Map();
-    const coverByTitle = new Map();
+    const bookMap = new Map<string, any>();
+    const realCoverByTitle = new Map<string, string>();
     for (const lb of localBooks) {
       if (lb && lb.id) {
         bookMap.set(lb.id, lb);
-        if (lb.coverUrl && String(lb.coverUrl).trim()) {
-          coverByTitle.set(String(lb.judul || '').trim().toLowerCase(), String(lb.coverUrl).trim());
+        if (isAuthenticCoverUrl(lb.coverUrl)) {
+          realCoverByTitle.set(String(lb.judul || '').trim().toLowerCase(), String(lb.coverUrl).trim());
         }
       }
     }
     for (const pb of pubBooks) {
       if (pb && pb.id) {
-        const existing = bookMap.get(pb.id) || {};
-        const pubCover = pb.coverUrl && String(pb.coverUrl).trim() ? String(pb.coverUrl).trim() : '';
-        const locCover = existing.coverUrl && String(existing.coverUrl).trim() ? String(existing.coverUrl).trim() : '';
-        const titleCover = coverByTitle.get(String(pb.judul || existing.judul || '').trim().toLowerCase()) || '';
-        const resolvedCover = pubCover || locCover || titleCover || '';
-        if (resolvedCover) {
-          coverByTitle.set(String(pb.judul || existing.judul || '').trim().toLowerCase(), resolvedCover);
+        const existing = bookMap.get(pb.id);
+        let merged = mergeBookRecordSafe(existing, pb);
+        const normTitle = String(merged.judul || '').trim().toLowerCase();
+        if (!isAuthenticCoverUrl(merged.coverUrl)) {
+          const titleCover = realCoverByTitle.get(normTitle);
+          if (titleCover) merged = { ...merged, coverUrl: titleCover };
+        } else {
+          realCoverByTitle.set(normTitle, String(merged.coverUrl).trim());
         }
-        bookMap.set(pb.id, {
-          ...existing,
-          ...pb,
-          coverUrl: resolvedCover,
-        });
+        bookMap.set(pb.id, merged);
       }
     }
     currentDb.buku = Array.from(bookMap.values());
@@ -427,6 +538,7 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
     }
 
     lastFirestoreShardSignature = snapSig;
+    lastFirestoreShardVersions = nextVersions;
     currentDb._revision = Math.max(Number(currentDb._revision || 0) + 1, Date.now());
     writeDatabase(currentDb, true);
     broadcastDatabaseUpdate('sync-published', 'SYNCED_FROM_PUBLISHED');
@@ -451,52 +563,6 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
       success: false,
       message: err?.message || 'Gagal menyinkronkan data dari Cloud Firestore',
     };
-  }
-}
-
-/**
- * Starts continuous real-time onSnapshot listeners on all 8 Cloud Firestore shards
- * so Draft & Deployed servers converge automatically within < 1 second of any change.
- */
-async function startRealtimeFirestoreServerSync(): Promise<void> {
-  try {
-    const fsDb = await getServerFirestoreDb();
-    if (!fsDb) return;
-    const { doc, onSnapshot } = await import('firebase/firestore');
-
-    // Tear down previous listeners if restarted
-    for (const unsub of firestoreRealtimeUnsubs) {
-      try {
-        unsub();
-      } catch {}
-    }
-    firestoreRealtimeUnsubs = [];
-
-    const triggerCoalescedSync = () => {
-      if (firestoreRealtimeDebounceTimer) clearTimeout(firestoreRealtimeDebounceTimer);
-      firestoreRealtimeDebounceTimer = setTimeout(() => {
-        syncDatabaseFromFirestoreToServer(false).catch(() => {});
-      }, 450);
-    };
-
-    for (const shardId of SERVER_FIRESTORE_SHARDS) {
-      try {
-        const unsub = onSnapshot(
-          doc(fsDb, 'library_shards', shardId),
-          (snap) => {
-            if (snap.exists()) {
-              triggerCoalescedSync();
-            }
-          },
-          () => {
-            // Silently tolerate transient network hiccups; fallback timer & SDK auto-reconnect will resume
-          }
-        );
-        firestoreRealtimeUnsubs.push(unsub);
-      } catch {}
-    }
-  } catch {
-    // Non-fatal: fallback sync timer remains active
   }
 }
 
@@ -1115,24 +1181,27 @@ app.post('/api/db', (req, res) => {
       ) {
         payload.buku = existing.buku;
       } else if (Array.isArray(existing.buku) && Array.isArray(payload.buku)) {
-        // Preserve existing coverUrl on the server if incoming book has empty coverUrl
-        const existingCoverById = new Map<string, string>();
-        const existingCoverByTitle = new Map<string, string>();
+        // Protect locked books & authentic photographic covers from stale/unlocked overwrites
+        const existingBookById = new Map<string, any>();
+        const existingRealCoverByTitle = new Map<string, string>();
         for (const eb of existing.buku) {
-          if (eb && eb.coverUrl && String(eb.coverUrl).trim()) {
+          if (eb && eb.id) {
+            existingBookById.set(eb.id, eb);
+          }
+          if (eb && isAuthenticCoverUrl(eb.coverUrl)) {
             const c = String(eb.coverUrl).trim();
-            if (eb.id) existingCoverById.set(eb.id, c);
-            if (eb.judul) existingCoverByTitle.set(String(eb.judul).trim().toLowerCase(), c);
+            if (eb.judul) existingRealCoverByTitle.set(String(eb.judul).trim().toLowerCase(), c);
           }
         }
         payload.buku = payload.buku.map((ib: any) => {
           if (!ib) return ib;
-          if (ib.coverUrl && String(ib.coverUrl).trim()) return ib;
-          const preserved =
-            (ib.id ? existingCoverById.get(ib.id) : undefined) ||
-            (ib.judul ? existingCoverByTitle.get(String(ib.judul).trim().toLowerCase()) : undefined) ||
-            '';
-          return preserved ? { ...ib, coverUrl: preserved } : ib;
+          const prev = ib.id ? existingBookById.get(ib.id) : undefined;
+          let merged = mergeBookRecordSafe(prev, ib);
+          if (!isAuthenticCoverUrl(merged.coverUrl) && merged.judul) {
+            const titleCover = existingRealCoverByTitle.get(String(merged.judul).trim().toLowerCase());
+            if (titleCover) merged = { ...merged, coverUrl: titleCover };
+          }
+          return merged;
         });
       }
       if (
@@ -1402,128 +1471,878 @@ app.post('/api/auth/login', (req, res) => {
   }
 });
 
-// GET /api/search-book-cover - Automatically search book cover images from Google Books, Open Library, and Google
-app.get('/api/search-book-cover', async (req, res) => {
-  try {
-    const query = String(req.query.q || '').trim();
-    const isbn = String(req.query.isbn || '').trim();
+// ---------------------------------------------------------------------------
+// AUTHENTIC COVER VALIDATION, LOCK-SAFE MERGING & RELEVANCE SCORING ENGINE
+// ---------------------------------------------------------------------------
 
-    if (!query && !isbn) {
-      return res.json({ success: true, results: [] });
-    }
+function isAuthenticCoverUrl(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('data:image/svg+xml')) return false;
+  if (
+    lower.includes('dummy') ||
+    lower.includes('placeholder') ||
+    lower.includes('book-placeholder') ||
+    lower.includes('blank.gif') ||
+    lower.includes('no_cover') ||
+    lower.includes('nocover')
+  ) {
+    return false;
+  }
+  return lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('data:image/') || lower.startsWith('/');
+}
 
-    const results: Array<{
-      url: string;
-      title: string;
-      author: string;
-      publisher: string;
-      source: string;
-    }> = [];
-    const seenUrls = new Set<string>();
+function mergeBookRecordSafe(existing: any, incoming: any): any {
+  if (!existing) return incoming;
+  if (!incoming) return existing;
 
-    const addCover = (url: string, title: string, author: string, publisher: string, source: string) => {
-      if (!url) return;
-      const httpsUrl = url.replace(/^http:\/\//i, 'https://');
-      if (seenUrls.has(httpsUrl)) return;
-      seenUrls.add(httpsUrl);
-      results.push({
-        url: httpsUrl,
-        title: title || query,
-        author: author || '-',
-        publisher: publisher || '-',
-        source,
-      });
+  const parseTime = (iso?: string) => {
+    if (!iso) return 0;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : 0;
+  };
+
+  const existingTime = Math.max(parseTime(existing.updatedAt), parseTime(existing.infoLockedAt));
+  const incomingTime = Math.max(parseTime(incoming.updatedAt), parseTime(incoming.infoLockedAt));
+
+  const existingRealCover = isAuthenticCoverUrl(existing.coverUrl) ? String(existing.coverUrl).trim() : '';
+  const incomingRealCover = isAuthenticCoverUrl(incoming.coverUrl) ? String(incoming.coverUrl).trim() : '';
+
+  const bestCover = incomingRealCover || existingRealCover || incoming.coverUrl || existing.coverUrl || '';
+  const bestCoverSource = incomingRealCover
+    ? incoming.coverSource || existing.coverSource
+    : existingRealCover
+    ? existing.coverSource || incoming.coverSource
+    : incoming.coverSource || existing.coverSource;
+
+  // Protect locked record against older/stale or unlocked background syncs
+  if (existing.infoLocked && !incoming.infoLocked && incomingTime <= existingTime) {
+    return {
+      ...existing,
+      coverUrl: existingRealCover || incomingRealCover || existing.coverUrl || '',
+      coverSource: existingRealCover ? existing.coverSource : bestCoverSource,
     };
+  }
 
-    // 1. Search Google Books API by query and/or ISBN
-    const gbSearchTerms: string[] = [];
-    if (query) gbSearchTerms.push(query);
-    if (isbn) {
-      const cleanIsbn = isbn.replace(/[^0-9Xx]/g, '');
-      if (cleanIsbn.length >= 10) {
-        gbSearchTerms.push(`isbn:${cleanIsbn}`);
+  // Incoming explicitly locked and newer/equal -> accept incoming while keeping real cover
+  if (incoming.infoLocked && (!existing.infoLocked || incomingTime >= existingTime)) {
+    return {
+      ...existing,
+      ...incoming,
+      coverUrl: incomingRealCover || existingRealCover || incoming.coverUrl || existing.coverUrl || '',
+      coverSource: bestCoverSource,
+    };
+  }
+
+  // Both locked -> keep newer locked record while never losing real cover
+  if (existing.infoLocked && incoming.infoLocked) {
+    if (existingTime > incomingTime) {
+      return {
+        ...existing,
+        coverUrl: existingRealCover || incomingRealCover || existing.coverUrl || '',
+        coverSource: existingRealCover ? existing.coverSource : bestCoverSource,
+      };
+    }
+    return {
+      ...existing,
+      ...incoming,
+      coverUrl: incomingRealCover || existingRealCover || incoming.coverUrl || existing.coverUrl || '',
+      coverSource: bestCoverSource,
+    };
+  }
+
+  // Both unlocked (or incoming is explicitly newer unlock) -> prefer newer timestamp + preserve real cover
+  if (existingTime > incomingTime) {
+    return {
+      ...incoming,
+      ...existing,
+      coverUrl: existingRealCover || incomingRealCover || existing.coverUrl || incoming.coverUrl || '',
+      coverSource: bestCoverSource,
+    };
+  }
+
+  return {
+    ...existing,
+    ...incoming,
+    coverUrl: bestCover,
+    coverSource: bestCoverSource,
+  };
+}
+
+const BOOK_STOP_WORDS = new Set([
+  'dan', 'yang', 'untuk', 'dari', 'di', 'ke', 'pada', 'dengan', 'atau', 'dalam', 'sebagai',
+  'edisi', 'revisi', 'cetakan', 'buku', 'siswa', 'pelajaran', 'sekolah', 'menengah', 'atas',
+  'sma', 'smk', 'ma', 'mak', 'smp', 'mts', 'kurikulum', 'merdeka', '2013', 'k13', 'terbaru',
+  'the', 'of', 'and', 'in', 'to', 'a', 'an', 'for', 'by', 'with', 'on', 'edition', 'vol', 'volume',
+]);
+
+function normalizeBookText(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function tokenizeBookText(text: string, dropStopWords = true): string[] {
+  const norm = normalizeBookText(text);
+  if (!norm) return [];
+  const raw = norm.split(' ').filter((w) => w.length >= 2);
+  if (!dropStopWords) return Array.from(new Set(raw));
+  const filtered = raw.filter((w) => !BOOK_STOP_WORDS.has(w));
+  return Array.from(new Set(filtered.length > 0 ? filtered : raw));
+}
+
+function extractGradeMarker(text: string): string {
+  const norm = normalizeBookText(text);
+  if (/\b(kelas|kls)\s*(xii|12)\b|\bxii\b/.test(norm)) return '12';
+  if (/\b(kelas|kls)\s*(xi|11)\b|\bxi\b/.test(norm)) return '11';
+  if (/\b(kelas|kls)\s*(x|10)\b/.test(norm)) return '10';
+  if (/\b(kelas|kls)\s*(ix|9)\b/.test(norm)) return '9';
+  if (/\b(kelas|kls)\s*(viii|8)\b/.test(norm)) return '8';
+  if (/\b(kelas|kls)\s*(vii|7)\b/.test(norm)) return '7';
+  return '';
+}
+
+function cleanIsbnDigits(isbn?: string): string {
+  const cleaned = String(isbn || '')
+    .replace(/E-BOOK-RP/gi, '')
+    .replace(/[^0-9Xx]/g, '')
+    .toUpperCase();
+  return cleaned.length === 10 || cleaned.length === 13 ? cleaned : '';
+}
+
+function scoreBookMatch(params: {
+  queryTitle: string;
+  queryAuthor?: string;
+  queryPublisher?: string;
+  queryIsbn?: string;
+  candTitle: string;
+  candAuthor?: string;
+  candPublisher?: string;
+  candIsbns?: string[];
+}): number {
+  const qIsbn = cleanIsbnDigits(params.queryIsbn);
+  const candIsbnList = (params.candIsbns || []).map((c) => cleanIsbnDigits(c)).filter(Boolean);
+  if (qIsbn && candIsbnList.includes(qIsbn)) {
+    return 100;
+  }
+
+  const qTitleNorm = normalizeBookText(params.queryTitle);
+  const cTitleNorm = normalizeBookText(params.candTitle);
+  if (!qTitleNorm || !cTitleNorm) return 0;
+
+  let score = 0;
+
+  // Exact or near-exact normalized title match (whole-word boundary + >=55% length ratio to prevent substring false positives)
+  const paddedQ = ` ${qTitleNorm} `;
+  const paddedC = ` ${cTitleNorm} `;
+  const lenRatio = Math.min(qTitleNorm.length, cTitleNorm.length) / Math.max(qTitleNorm.length, cTitleNorm.length);
+  if (qTitleNorm === cTitleNorm) {
+    score += 72;
+  } else if ((paddedC.includes(paddedQ) || paddedQ.includes(paddedC)) && lenRatio >= 0.55) {
+    score += Math.round(45 + lenRatio * 22);
+  } else {
+    const qTokens = tokenizeBookText(params.queryTitle, true);
+    const cTokens = tokenizeBookText(params.candTitle, true);
+    if (qTokens.length === 0 || cTokens.length === 0) return 0;
+
+    let matched = 0;
+    for (const qt of qTokens) {
+      if (cTokens.some((ct) => ct === qt || (qt.length >= 4 && (ct.startsWith(qt) || qt.startsWith(ct))))) {
+        matched++;
       }
     }
+    const recall = matched / qTokens.length;
+    const precision = matched / cTokens.length;
+    const f1 = recall + precision > 0 ? (2 * recall * precision) / (recall + precision) : 0;
 
-    await Promise.all(
-      gbSearchTerms.map(async (term) => {
-        try {
-          const gbRes = await fetch(
-            `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(term)}&maxResults=12&printType=books`
-          );
-          if (gbRes.ok) {
-            const gbJson = await gbRes.json();
-            const items = Array.isArray(gbJson.items) ? gbJson.items : [];
-            for (const item of items) {
-              const info = item?.volumeInfo || {};
-              const links = info.imageLinks || {};
-              const rawImg =
-                links.extraLarge ||
-                links.large ||
-                links.medium ||
-                links.small ||
-                links.thumbnail ||
-                links.smallThumbnail ||
-                '';
-              if (rawImg) {
-                const highRes = rawImg
-                  .replace(/^http:\/\//i, 'https://')
-                  .replace('&edge=curl', '')
-                  .replace('zoom=1', 'zoom=2');
-                addCover(
-                  highRes,
-                  info.title || query,
-                  Array.isArray(info.authors) ? info.authors.join(', ') : '',
-                  info.publisher || '',
-                  'Google Books'
-                );
-              }
-            }
-          }
-        } catch (err) {
-          console.warn('Google Books search warning:', err);
-        }
-      })
-    );
+    // Strict cutoff: require meaningful overlap on the book title itself
+    if (recall < 0.45 && f1 < 0.42) {
+      return Math.round(f1 * 35);
+    }
+    score += Math.round(f1 * 64);
+  }
 
-    // 2. Search Open Library API for additional book covers
+  // Author match boost
+  const qAuthorClean = normalizeBookText(
+    String(params.queryAuthor || '')
+      .replace(/penulis smasa|tim penulis|kemendikbud|pustaka|anonim|-/gi, '')
+      .trim()
+  );
+  const cAuthorClean = normalizeBookText(params.candAuthor || '');
+  if (qAuthorClean && cAuthorClean) {
+    const qAuthTokens = qAuthorClean.split(' ').filter((w) => w.length >= 3);
+    const cAuthTokens = cAuthorClean.split(' ').filter((w) => w.length >= 3);
+    if (qAuthTokens.length > 0 && cAuthTokens.length > 0) {
+      const authMatches = qAuthTokens.filter((qt) =>
+        cAuthTokens.some((ct) => ct === qt || (qt.length >= 4 && ct.includes(qt)))
+      ).length;
+      if (authMatches > 0) {
+        score += Math.min(24, Math.round((authMatches / qAuthTokens.length) * 24));
+      } else {
+        // Mild penalty if both specify distinct authors that don't overlap at all
+        score -= 10;
+      }
+    }
+  }
+
+  // Publisher match boost
+  const qPubClean = normalizeBookText(params.queryPublisher || '');
+  const cPubClean = normalizeBookText(params.candPublisher || '');
+  if (qPubClean.length >= 4 && cPubClean.length >= 4) {
+    const qPubTokens = qPubClean.split(' ').filter((w) => w.length >= 4);
+    if (qPubTokens.some((pt) => cPubClean.includes(pt))) {
+      score += 8;
+    }
+  }
+
+  // Grade / Class consistency check (critical for Indonesian SMA textbooks: Kelas X vs XI vs XII)
+  const qGrade = extractGradeMarker(params.queryTitle);
+  const cGrade = extractGradeMarker(params.candTitle);
+  if (qGrade && cGrade) {
+    if (qGrade === cGrade) {
+      score += 12;
+    } else {
+      score -= 42;
+    }
+  }
+
+  // Teacher's Guide vs Student Book check
+  const qIsGuru = /\b(panduan guru|buku guru|bg)\b/i.test(params.queryTitle);
+  const cIsGuru = /\b(panduan guru|buku guru|bg)\b/i.test(params.candTitle);
+  if (qIsGuru !== cIsGuru && (qGrade || cGrade)) {
+    score -= 18;
+  }
+
+  return Math.max(0, Math.min(100, score));
+}
+
+// Positive + negative cache for remote image verification (avoids 43-byte blank covers & broken links)
+const verifiedImageUrlCache = new Map<string, { ok: boolean; checkedAt: number }>();
+const VERIFY_IMAGE_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
+
+async function verifyRealCoverImageUrl(rawUrl: string): Promise<boolean> {
+  if (!isAuthenticCoverUrl(rawUrl)) return false;
+  const url = rawUrl.trim().replace(/^http:\/\//i, 'https://');
+  if (url.startsWith('data:image/') || url.startsWith('/')) return true;
+
+  const cached = verifiedImageUrlCache.get(url);
+  if (cached && Date.now() - cached.checkedAt < VERIFY_IMAGE_TTL_MS) {
+    return cached.ok;
+  }
+
+  // Trusted official Kemdikbud SIBI CDN covers are verified high-res PNG/JPGs
+  if (url.includes('static-sc.cloudapp.web.id/content/image/cover')) {
+    verifiedImageUrlCache.set(url, { ok: true, checkedAt: Date.now() });
+    return true;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3800);
+  try {
+    let res = await fetch(url, {
+      method: 'HEAD',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; SIPERPUS-SMASA-Kudus/1.0)',
+        Accept: 'image/*,*/*;q=0.8',
+      },
+    });
+
+    // Some CDNs reject HEAD (405/403) — fall back to a small GET check
+    if (!res.ok && (res.status === 405 || res.status === 403)) {
+      res = await fetch(url, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; SIPERPUS-SMASA-Kudus/1.0)',
+          Accept: 'image/*',
+          Range: 'bytes=0-4095',
+        },
+      });
+    }
+
+    if (!res.ok) {
+      verifiedImageUrlCache.set(url, { ok: false, checkedAt: Date.now() });
+      return false;
+    }
+
+    const ct = String(res.headers.get('content-type') || '').toLowerCase();
+    if (!ct.startsWith('image/') || ct.includes('svg')) {
+      verifiedImageUrlCache.set(url, { ok: false, checkedAt: Date.now() });
+      return false;
+    }
+
+    const clHeader = res.headers.get('content-length');
+    const contentLength = clHeader ? parseInt(clHeader, 10) : 0;
+    // Reject 43-byte 1x1 blank Open Library GIFs & tiny broken icons (< 2200 bytes)
+    // Also reject the known 15567-byte Google Books "image not available" placeholder on zoom=2
+    if (contentLength > 0 && contentLength < 2200) {
+      verifiedImageUrlCache.set(url, { ok: false, checkedAt: Date.now() });
+      return false;
+    }
+    if (url.includes('books.google.') && contentLength === 15567) {
+      verifiedImageUrlCache.set(url, { ok: false, checkedAt: Date.now() });
+      return false;
+    }
+
+    // For Open Library without content-length header on HEAD, verify actual byte size via GET
+    if (url.includes('covers.openlibrary.org') && contentLength === 0) {
+      const getRes = await fetch(url, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SIPERPUS-SMASA-Kudus/1.0)' },
+      });
+      if (!getRes.ok) {
+        verifiedImageUrlCache.set(url, { ok: false, checkedAt: Date.now() });
+        return false;
+      }
+      const buf = await getRes.arrayBuffer();
+      const ok = buf.byteLength >= 2500;
+      verifiedImageUrlCache.set(url, { ok, checkedAt: Date.now() });
+      return ok;
+    }
+
+    verifiedImageUrlCache.set(url, { ok: true, checkedAt: Date.now() });
+    return true;
+  } catch {
+    verifiedImageUrlCache.set(url, { ok: false, checkedAt: Date.now() });
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+interface RankedBookCoverCandidate {
+  url: string;
+  title: string;
+  author: string;
+  publisher: string;
+  source: string;
+  score: number;
+}
+
+// Server-side in-memory caches of resolved real cover URLs for fast bulk cover lookup
+const serverCoverLookupCache = new Map<string, string | null>();
+const rankedCoverLookupCache = new Map<string, RankedBookCoverCandidate[]>();
+
+async function lookupRankedRealBookCovers(params: {
+  title: string;
+  author?: string;
+  publisher?: string;
+  isbn?: string;
+  maxResults?: number;
+  minScore?: number;
+}): Promise<RankedBookCoverCandidate[]> {
+  const rawTitle = String(params.title || '').trim();
+  const rawAuthor = String(params.author || '')
+    .replace(/Koleksi E-Book Rowland Pasaribu/gi, '')
+    .replace(/Rowland Pasaribu \(Koleksi Pustaka\)/gi, '')
+    .replace(/Tim Penulis Pusat Perbukuan/gi, '')
+    .replace(/Penulis SMASA/gi, '')
+    .trim();
+  const rawPublisher = String(params.publisher || '')
+    .replace(/Penerbit SMASA/gi, '')
+    .trim();
+  const cleanIsbn = cleanIsbnDigits(params.isbn);
+  const maxResults = params.maxResults ?? 8;
+  const minScore = params.minScore ?? 45;
+
+  if (!rawTitle && !cleanIsbn) return [];
+
+  const cacheKey = `${rawTitle.toLowerCase()}|${rawAuthor.toLowerCase()}|${cleanIsbn}`;
+  const cached = rankedCoverLookupCache.get(cacheKey);
+  if (cached && cached.length > 0) {
+    return cached.slice(0, maxResults);
+  }
+
+  const cleanTitle = rawTitle
+    .replace(/\b(vol\.?|volume|part|bagian|edisi|cetakan)\s*[0-9ivx]+\b/gi, '')
+    .replace(/[;()[\]]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const rawCandidates: RankedBookCoverCandidate[] = [];
+  const seenUrls = new Set<string>();
+
+  const pushCandidate = (cand: RankedBookCoverCandidate) => {
+    if (!cand.url || !isAuthenticCoverUrl(cand.url)) return;
+    const httpsUrl = cand.url.trim().replace(/^http:\/\//i, 'https://');
+    if (seenUrls.has(httpsUrl)) return;
+    if (cand.score < minScore) return;
+    seenUrls.add(httpsUrl);
+    rawCandidates.push({ ...cand, url: httpsUrl });
+  };
+
+  // SOURCE 0A: Official Curated Kemdikbud & Verified Book Covers
+  if (rawTitle) {
+    for (const [curTitle, curUrl] of Object.entries(CURATED_NON_DRIVE_COVERS)) {
+      const sc = scoreBookMatch({
+        queryTitle: rawTitle,
+        queryAuthor: rawAuthor,
+        queryPublisher: rawPublisher,
+        queryIsbn: cleanIsbn,
+        candTitle: curTitle,
+      });
+      if (sc >= 64) {
+        const lowerCurUrl = curUrl.toLowerCase();
+        const curatedSource =
+          lowerCurUrl.includes('cloudapp.web.id') || lowerCurUrl.includes('kemdikbud')
+            ? 'SIBI Kemdikbud'
+            : lowerCurUrl.includes('wikimedia.org') || lowerCurUrl.includes('wikipedia.org')
+            ? 'Wikipedia Terverifikasi'
+            : lowerCurUrl.includes('openlibrary.org')
+            ? 'Open Library'
+            : lowerCurUrl.includes('books.google')
+            ? 'Google Books'
+            : 'Katalog Terverifikasi';
+        pushCandidate({
+          url: curUrl,
+          title: curTitle,
+          author: rawAuthor || (curatedSource === 'SIBI Kemdikbud' ? 'Kemendikbudristek' : '-'),
+          publisher: rawPublisher || (curatedSource === 'SIBI Kemdikbud' ? 'Pusat Perbukuan Kemendikbudristek' : '-'),
+          source: curatedSource,
+          score: Math.min(100, sc + 8),
+        });
+      }
+    }
+  }
+
+  // SOURCE 0B: Live Official SIBI Kemdikbud Textbook Cache (thousands of authentic Indonesian SMA covers)
+  if (sibiCache?.books && Array.isArray(sibiCache.books) && rawTitle) {
+    for (const sb of sibiCache.books) {
+      if (!sb?.image || !isAuthenticCoverUrl(sb.image)) continue;
+      const sc = scoreBookMatch({
+        queryTitle: rawTitle,
+        queryAuthor: rawAuthor,
+        queryPublisher: rawPublisher,
+        queryIsbn: cleanIsbn,
+        candTitle: sb.title || '',
+        candAuthor: sb.writer || '',
+        candPublisher: sb.publisher || '',
+        candIsbns: sb.isbn ? [sb.isbn] : [],
+      });
+      if (sc >= 62) {
+        pushCandidate({
+          url: sb.image,
+          title: sb.title || rawTitle,
+          author: sb.writer || 'Kemendikbudristek',
+          publisher: sb.publisher || 'Kemendikbudristek',
+          source: 'SIBI Kemdikbud',
+          score: Math.min(100, sc + 6),
+        });
+      }
+    }
+  }
+
+  // SOURCE 0C: Google Books ViewAPI by ISBN (Quota-free, exact ISBN authentic cover)
+  if (cleanIsbn) {
     try {
-      const olQuery = query || isbn;
-      const olRes = await fetch(
-        `https://openlibrary.org/search.json?q=${encodeURIComponent(olQuery)}&limit=8`
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 3500);
+      const vRes = await fetch(
+        `https://books.google.com/books?bibkeys=ISBN:${cleanIsbn}&jscmd=viewapi`,
+        { signal: ctrl.signal }
       );
-      if (olRes.ok) {
+      clearTimeout(t);
+      if (vRes.ok) {
+        const txt = await vRes.text();
+        const match = txt.match(/=\s*(\{[\s\S]*\})\s*;?\s*$/);
+        if (match) {
+          const parsed = JSON.parse(match[1]);
+          const entry = parsed[`ISBN:${cleanIsbn}`];
+          const rawThumb = String(entry?.thumbnail_url || '');
+          if (rawThumb) {
+            const hiResThumb = rawThumb
+              .replace(/^http:\/\//i, 'https://')
+              .replace(/zoom=5/i, 'zoom=1')
+              .replace(/&edge=curl/gi, '');
+            pushCandidate({
+              url: hiResThumb,
+              title: rawTitle || `ISBN ${cleanIsbn}`,
+              author: rawAuthor || '-',
+              publisher: rawPublisher || '-',
+              source: 'Google Books ISBN',
+              score: 98,
+            });
+          }
+        }
+      }
+    } catch {
+      // Ignore Google Books ViewAPI error
+    }
+  }
+
+  // SOURCE 1: Google Books API (Exact ISBN + Exact intitle/inauthor + Indonesian general query)
+  const gbQueries: string[] = [];
+  if (cleanIsbn) {
+    gbQueries.push(`isbn:${cleanIsbn}`);
+  }
+  if (cleanTitle && rawAuthor && rawAuthor !== '-') {
+    gbQueries.push(`intitle:"${cleanTitle}" inauthor:"${rawAuthor}"`);
+  }
+  if (cleanTitle) {
+    gbQueries.push(`intitle:${cleanTitle}`);
+    if (rawAuthor && rawAuthor !== '-') {
+      gbQueries.push(`${cleanTitle} ${rawAuthor}`);
+    } else if (rawPublisher && rawPublisher !== '-') {
+      gbQueries.push(`${cleanTitle} ${rawPublisher}`);
+    }
+  }
+
+  await Promise.all(
+    gbQueries.slice(0, 2).map(async (q) => {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 3200);
+        const gbRes = await fetch(
+          `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=8&printType=books`,
+          { signal: ctrl.signal }
+        );
+        clearTimeout(t);
+        if (!gbRes.ok) return;
+        const gbJson = await gbRes.json();
+        const items = Array.isArray(gbJson.items) ? gbJson.items : [];
+        for (const item of items) {
+          const info = item?.volumeInfo || {};
+          const links = info.imageLinks || {};
+          const rawImg =
+            links.extraLarge ||
+            links.large ||
+            links.medium ||
+            links.small ||
+            links.thumbnail ||
+            links.smallThumbnail ||
+            '';
+          if (!rawImg) continue;
+
+          const itemIsbns = Array.isArray(info.industryIdentifiers)
+            ? info.industryIdentifiers.map((x: any) => String(x?.identifier || ''))
+            : [];
+          const candTitle = String(info.title || '') + (info.subtitle ? ` ${info.subtitle}` : '');
+          const candAuthor = Array.isArray(info.authors) ? info.authors.join(', ') : '';
+          const sc = scoreBookMatch({
+            queryTitle: rawTitle || candTitle,
+            queryAuthor: rawAuthor,
+            queryPublisher: rawPublisher,
+            queryIsbn: cleanIsbn,
+            candTitle,
+            candAuthor,
+            candPublisher: info.publisher || '',
+            candIsbns: itemIsbns,
+          });
+
+          if (sc >= minScore) {
+            const cleanThumb = rawImg
+              .replace(/^http:\/\//i, 'https://')
+              .replace('&edge=curl', '');
+            pushCandidate({
+              url: cleanThumb,
+              title: info.title || rawTitle,
+              author: candAuthor || '-',
+              publisher: info.publisher || '-',
+              source: 'Google Books',
+              score: sc,
+            });
+          }
+        }
+      } catch {
+        // Ignore single Google Books query failure
+      }
+    })
+  );
+
+  // SOURCE 1B: Goodreads Book Catalog Search (Quota-free, rich Indonesian & international covers)
+  const grQueries: string[] = [];
+  if (cleanIsbn) grQueries.push(cleanIsbn);
+  if (cleanTitle && rawAuthor && rawAuthor !== '-') {
+    const firstAuthor = rawAuthor.split(/[,;&/]/)[0].trim();
+    grQueries.push(`${cleanTitle} ${firstAuthor}`.trim());
+  }
+  if (cleanTitle) grQueries.push(cleanTitle);
+
+  await Promise.all(
+    grQueries.slice(0, 2).map(async (q) => {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 3800);
+        const grRes = await fetch(
+          `https://www.goodreads.com/book/auto_complete?format=json&q=${encodeURIComponent(q)}`,
+          {
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+              Accept: 'application/json',
+            },
+            signal: ctrl.signal,
+          }
+        );
+        clearTimeout(t);
+        if (!grRes.ok) return;
+        const grItems = await grRes.json();
+        if (!Array.isArray(grItems)) return;
+        for (const item of grItems.slice(0, 6)) {
+          const rawImg = String(item?.imageUrl || '');
+          if (!rawImg || /nophoto/i.test(rawImg)) continue;
+          const candTitle = String(item?.bookTitleBare || item?.title || '').trim();
+          const candAuthor = String(item?.author?.name || '').trim();
+          const sc = scoreBookMatch({
+            queryTitle: rawTitle || candTitle,
+            queryAuthor: rawAuthor,
+            queryPublisher: rawPublisher,
+            queryIsbn: cleanIsbn,
+            candTitle,
+            candAuthor,
+          });
+          // If queried directly by clean ISBN and Goodreads returned a result, boost confidence
+          const effectiveScore = cleanIsbn && q === cleanIsbn ? Math.max(sc, 88) : sc;
+          if (effectiveScore >= Math.max(minScore, 50)) {
+            const fullResUrl = rawImg
+              .replace(/^http:\/\//i, 'https://')
+              .replace(/\._S[XY]\d+_\./i, '.');
+            pushCandidate({
+              url: fullResUrl,
+              title: candTitle || rawTitle,
+              author: candAuthor || '-',
+              publisher: rawPublisher || '-',
+              source: 'Goodreads',
+              score: Math.min(96, effectiveScore),
+            });
+          }
+        }
+      } catch {
+        // Ignore Goodreads lookup failure
+      }
+    })
+  );
+
+  // SOURCE 1C: Apple Books / iTunes eBook Search (Quota-free, crisp 600x600 covers)
+  if (cleanTitle && rawCandidates.filter((c) => c.score >= 75).length < 2) {
+    try {
+      const firstAuthor = rawAuthor && rawAuthor !== '-' ? rawAuthor.split(/[,;&/]/)[0].trim() : '';
+      const term = firstAuthor ? `${cleanTitle} ${firstAuthor}` : cleanTitle;
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 3500);
+      const itRes = await fetch(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=ebook&limit=5`,
+        { signal: ctrl.signal }
+      );
+      clearTimeout(t);
+      if (itRes.ok) {
+        const itJson = await itRes.json();
+        const items = Array.isArray(itJson?.results) ? itJson.results : [];
+        for (const item of items) {
+          const rawArt = String(item?.artworkUrl100 || item?.artworkUrl60 || '');
+          if (!rawArt) continue;
+          const candTitle = String(item?.trackName || item?.trackCensoredName || '').trim();
+          const candAuthor = String(item?.artistName || '').trim();
+          const sc = scoreBookMatch({
+            queryTitle: rawTitle,
+            queryAuthor: rawAuthor,
+            queryPublisher: rawPublisher,
+            candTitle,
+            candAuthor,
+          });
+          if (sc >= Math.max(minScore, 54)) {
+            const hiResArt = rawArt.replace(/100x100bb/i, '600x600bb').replace(/^http:\/\//i, 'https://');
+            pushCandidate({
+              url: hiResArt,
+              title: candTitle || rawTitle,
+              author: candAuthor || '-',
+              publisher: '-',
+              source: 'Apple Books',
+              score: sc,
+            });
+          }
+        }
+      }
+    } catch {
+      // Ignore Apple Books lookup failure
+    }
+  }
+
+  // SOURCE 2: Open Library Search API + Direct ISBN Cover (strictly scored)
+  const olRequests: string[] = [];
+  if (cleanTitle && rawAuthor && rawAuthor !== '-') {
+    olRequests.push(
+      `https://openlibrary.org/search.json?title=${encodeURIComponent(cleanTitle)}&author=${encodeURIComponent(rawAuthor)}&limit=6`
+    );
+  }
+  if (cleanTitle) {
+    olRequests.push(
+      `https://openlibrary.org/search.json?title=${encodeURIComponent(cleanTitle)}&limit=6`
+    );
+  }
+
+  await Promise.all(
+    olRequests.slice(0, 2).map(async (olUrl) => {
+      try {
+        const olRes = await fetch(olUrl);
+        if (!olRes.ok) return;
         const olJson = await olRes.json();
         const docs = Array.isArray(olJson.docs) ? olJson.docs : [];
         for (const d of docs) {
-          if (d.cover_i) {
-            addCover(
-              `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg`,
-              d.title || query,
-              Array.isArray(d.author_name) ? d.author_name.join(', ') : '',
-              Array.isArray(d.publisher) ? d.publisher[0] : '',
-              'Open Library'
-            );
+          if (!d.cover_i) continue;
+          const sc = scoreBookMatch({
+            queryTitle: rawTitle,
+            queryAuthor: rawAuthor,
+            queryPublisher: rawPublisher,
+            queryIsbn: cleanIsbn,
+            candTitle: d.title || '',
+            candAuthor: Array.isArray(d.author_name) ? d.author_name.join(', ') : '',
+            candPublisher: Array.isArray(d.publisher) ? d.publisher[0] : '',
+            candIsbns: Array.isArray(d.isbn) ? d.isbn.slice(0, 10) : [],
+          });
+          if (sc >= Math.max(minScore, 48)) {
+            pushCandidate({
+              url: `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg?default=false`,
+              title: d.title || rawTitle,
+              author: Array.isArray(d.author_name) ? d.author_name.join(', ') : '-',
+              publisher: Array.isArray(d.publisher) ? d.publisher[0] : '-',
+              source: 'Open Library',
+              score: sc,
+            });
           }
         }
+      } catch {
+        // Ignore Open Library error
       }
-    } catch (err) {
-      console.warn('OpenLibrary search warning:', err);
+    })
+  );
+
+  if (cleanIsbn) {
+    pushCandidate({
+      url: `https://covers.openlibrary.org/b/isbn/${cleanIsbn}-L.jpg?default=false`,
+      title: rawTitle || `ISBN ${cleanIsbn}`,
+      author: rawAuthor || '-',
+      publisher: rawPublisher || '-',
+      source: 'Open Library ISBN',
+      score: 96,
+    });
+  }
+
+  // SOURCE 3: Wikipedia ID & EN (only when needed, and strictly verified as matching book page!)
+  if (cleanTitle.length > 3 && rawCandidates.filter((c) => c.score >= 70).length < 2) {
+    for (const lang of ['id', 'en']) {
+      try {
+        const wikiSearchUrl = `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+          `${cleanTitle} ${rawAuthor} ${lang === 'id' ? 'buku novel' : 'book novel'}`
+        )}&utf8=&format=json&srlimit=3`;
+        const wRes = await fetch(wikiSearchUrl, {
+          headers: { 'User-Agent': 'SIPERPUS-SMASA-Kudus/1.0' },
+        });
+        if (!wRes.ok) continue;
+        const wJson = await wRes.json();
+        const hits = wJson?.query?.search || [];
+        for (const h of hits) {
+          const pageTitle = String(h?.title || '');
+          const cleanPageTitle = pageTitle.replace(/\s*\([^)]*\)\s*/g, '').trim();
+          const titleScore = scoreBookMatch({
+            queryTitle: cleanTitle,
+            queryAuthor: rawAuthor,
+            candTitle: cleanPageTitle,
+          });
+          if (titleScore < 58) continue;
+
+          const sumRes = await fetch(
+            `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(pageTitle)}`,
+            { headers: { 'User-Agent': 'SIPERPUS-SMASA-Kudus/1.0' } }
+          );
+          if (!sumRes.ok) continue;
+          const sumJson = await sumRes.json();
+          const extract = String(sumJson?.extract || '');
+          const isBookArticle =
+            /buku|novel|karya|roman|karangan|diterbitkan|sastra|book|novel|published|written by/i.test(extract);
+          if (!isBookArticle) continue;
+
+          const imgSrc = sumJson?.originalimage?.source || sumJson?.thumbnail?.source || '';
+          if (imgSrc && !imgSrc.toLowerCase().endsWith('.svg')) {
+            pushCandidate({
+              url: imgSrc,
+              title: pageTitle,
+              author: rawAuthor || '-',
+              publisher: '-',
+              source: `Wikipedia (${lang.toUpperCase()})`,
+              score: Math.min(85, titleScore),
+            });
+          }
+        }
+      } catch {
+        // Ignore Wikipedia error
+      }
+    }
+  }
+
+  // Sort by relevance score descending, then byte-verify top candidates concurrently
+  rawCandidates.sort((a, b) => b.score - a.score);
+  const topToVerify = rawCandidates.slice(0, Math.max(maxResults + 4, 12));
+  const verifiedChecks = await Promise.all(
+    topToVerify.map(async (cand) => ({
+      cand,
+      ok: await verifyRealCoverImageUrl(cand.url),
+    }))
+  );
+
+  const verifiedResults = verifiedChecks
+    .filter((v) => v.ok)
+    .map((v) => v.cand)
+    .slice(0, maxResults);
+
+  if (verifiedResults.length > 0) {
+    rankedCoverLookupCache.set(cacheKey, verifiedResults);
+    serverCoverLookupCache.set(cacheKey, verifiedResults[0].url);
+  }
+  return verifiedResults;
+}
+
+async function lookupBestRealBookCover(params: {
+  title: string;
+  author?: string;
+  publisher?: string;
+  isbn?: string;
+}): Promise<{ url: string; source: string; score: number } | null> {
+  const ranked = await lookupRankedRealBookCovers({
+    ...params,
+    maxResults: 3,
+    minScore: 48,
+  });
+  if (ranked.length === 0) return null;
+  return {
+    url: ranked[0].url,
+    source: ranked[0].source,
+    score: ranked[0].score,
+  };
+}
+
+// GET /api/search-book-cover - High-accuracy verified authentic book cover search (SIBI + Google Books + Open Library + Wikipedia)
+app.get('/api/search-book-cover', async (req, res) => {
+  try {
+    const query = String(req.query.q || '').trim();
+    const title = String(req.query.title || '').trim() || query;
+    const author = String(req.query.author || '').trim();
+    const publisher = String(req.query.publisher || '').trim();
+    const isbn = String(req.query.isbn || '').trim();
+
+    if (!title && !isbn) {
+      return res.json({ success: true, total: 0, results: [] });
     }
 
-    // 3. Direct ISBN cover lookup if ISBN is provided
-    if (isbn) {
-      const cleanIsbn = isbn.replace(/[^0-9Xx]/g, '');
-      if (cleanIsbn.length >= 10) {
-        addCover(
-          `https://covers.openlibrary.org/b/isbn/${cleanIsbn}-L.jpg?default=false`,
-          query || `ISBN ${isbn}`,
-          '',
-          '',
-          'ISBN Cover'
-        );
-      }
-    }
+    const results = await lookupRankedRealBookCovers({
+      title,
+      author,
+      publisher,
+      isbn,
+      maxResults: 10,
+      minScore: 42,
+    });
 
     return res.json({
       success: true,
@@ -1538,156 +2357,7 @@ app.get('/api/search-book-cover', async (req, res) => {
   }
 });
 
-// Server-side in-memory cache of resolved real cover URLs for fast bulk cover lookup
-const serverCoverLookupCache = new Map<string, string>();
-
-async function lookupBestRealBookCover(params: {
-  title: string;
-  author?: string;
-  isbn?: string;
-}): Promise<{ url: string; source: string } | null> {
-  const rawTitle = String(params.title || '').trim();
-  const rawAuthor = String(params.author || '')
-    .replace(/Koleksi E-Book Rowland Pasaribu/gi, '')
-    .replace(/Rowland Pasaribu \(Koleksi Pustaka\)/gi, '')
-    .replace(/Tim Penulis Pusat Perbukuan/gi, '')
-    .trim();
-  const rawIsbn = String(params.isbn || '')
-    .replace(/E-BOOK-RP/gi, '')
-    .replace(/[^0-9Xx]/g, '')
-    .trim();
-
-  const cacheKey = `${rawTitle.toLowerCase()}|${rawAuthor.toLowerCase()}|${rawIsbn}`;
-  const cached = serverCoverLookupCache.get(cacheKey);
-  if (cached) {
-    return { url: cached, source: 'Cache' };
-  }
-
-  // Clean noisy subtitles / volume markers for cleaner matching
-  const cleanTitle = rawTitle
-    .replace(/\b(vol\.?|volume|buku|part|bagian|edisi|cetakan)\s*[0-9ivx]+\b/gi, '')
-    .replace(/[;()[\]]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  // 1. Try Google Books API (Exact intitle+inauthor first, then general query)
-  const gbQueries: string[] = [];
-  if (rawIsbn.length >= 10) {
-    gbQueries.push(`isbn:${rawIsbn}`);
-  }
-  if (cleanTitle && rawAuthor) {
-    gbQueries.push(`intitle:${cleanTitle} inauthor:${rawAuthor}`);
-  }
-  if (cleanTitle) {
-    gbQueries.push(`${cleanTitle} ${rawAuthor}`.trim());
-  }
-
-  for (const q of gbQueries) {
-    try {
-      const gbRes = await fetch(
-        `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=6&printType=books`
-      );
-      if (gbRes.ok) {
-        const gbJson = await gbRes.json();
-        const items = Array.isArray(gbJson.items) ? gbJson.items : [];
-        for (const item of items) {
-          const info = item?.volumeInfo || {};
-          const links = info.imageLinks || {};
-          const rawImg =
-            links.extraLarge ||
-            links.large ||
-            links.medium ||
-            links.small ||
-            links.thumbnail ||
-            links.smallThumbnail ||
-            '';
-          if (rawImg) {
-            const highRes = rawImg
-              .replace(/^http:\/\//i, 'https://')
-              .replace('&edge=curl', '')
-              .replace('zoom=1', 'zoom=2');
-            serverCoverLookupCache.set(cacheKey, highRes);
-            return { url: highRes, source: 'Google Books' };
-          }
-        }
-      }
-    } catch {
-      // Ignore error and continue to next source
-    }
-  }
-
-  // 2. Try Open Library Search API (by title & author or general query)
-  const olUrls: string[] = [];
-  if (cleanTitle && rawAuthor) {
-    olUrls.push(
-      `https://openlibrary.org/search.json?title=${encodeURIComponent(cleanTitle)}&author=${encodeURIComponent(rawAuthor)}&limit=5`
-    );
-  }
-  if (cleanTitle) {
-    olUrls.push(
-      `https://openlibrary.org/search.json?q=${encodeURIComponent(`${cleanTitle} ${rawAuthor}`.trim())}&limit=5`
-    );
-  }
-
-  for (const olUrl of olUrls) {
-    try {
-      const olRes = await fetch(olUrl);
-      if (olRes.ok) {
-        const olJson = await olRes.json();
-        const docs = Array.isArray(olJson.docs) ? olJson.docs : [];
-        for (const d of docs) {
-          if (d.cover_i) {
-            const coverUrl = `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg`;
-            serverCoverLookupCache.set(cacheKey, coverUrl);
-            return { url: coverUrl, source: 'Open Library' };
-          }
-        }
-      }
-    } catch {
-      // Ignore error
-    }
-  }
-
-  // 3. Try Wikipedia Page Summary Thumbnail (Indonesian & English Wikipedia for classic literature/history books)
-  if (cleanTitle.length > 3) {
-    for (const lang of ['id', 'en']) {
-      try {
-        const wikiSearchUrl = `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
-          `${cleanTitle} ${rawAuthor} book`
-        )}&utf8=&format=json&srlimit=2`;
-        const wRes = await fetch(wikiSearchUrl, {
-          headers: { 'User-Agent': 'SIPERPUS-SMASA-Kudus/1.0' },
-        });
-        if (wRes.ok) {
-          const wJson = await wRes.json();
-          const hits = wJson?.query?.search || [];
-          for (const h of hits) {
-            const pageTitle = String(h?.title || '');
-            if (!pageTitle) continue;
-            const sumRes = await fetch(
-              `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(pageTitle)}`,
-              { headers: { 'User-Agent': 'SIPERPUS-SMASA-Kudus/1.0' } }
-            );
-            if (sumRes.ok) {
-              const sumJson = await sumRes.json();
-              const imgSrc = sumJson?.originalimage?.source || sumJson?.thumbnail?.source || '';
-              if (imgSrc && !imgSrc.toLowerCase().endsWith('.svg')) {
-                serverCoverLookupCache.set(cacheKey, imgSrc);
-                return { url: imgSrc, source: `Wikipedia (${lang.toUpperCase()})` };
-              }
-            }
-          }
-        }
-      } catch {
-        // Ignore Wikipedia error
-      }
-    }
-  }
-
-  return null;
-}
-
-// POST /api/search-book-covers-batch - Bulk search authentic book covers for up to 20 books per batch concurrently
+// POST /api/search-book-covers-batch - Bulk search verified authentic book covers for up to 20 books per batch concurrently
 app.post('/api/search-book-covers-batch', async (req, res) => {
   try {
     const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 20) : [];
@@ -1695,20 +2365,20 @@ app.post('/api/search-book-covers-batch', async (req, res) => {
       return res.json({ success: true, covers: {} });
     }
 
-    const covers: Record<string, { url: string; source: string }> = {};
+    const covers: Record<string, { url: string; source: string; score?: number }> = {};
 
     await Promise.all(
       items.map(async (it: any) => {
         const id = String(it?.id || '');
         const title = String(it?.title || '').trim();
         const author = String(it?.author || '').trim();
+        const publisher = String(it?.publisher || '').trim();
         const isbn = String(it?.isbn || '').trim();
         if (!id || !title) return;
 
-        const found = await lookupBestRealBookCover({ title, author, isbn });
+        const found = await lookupBestRealBookCover({ title, author, publisher, isbn });
         if (found && found.url) {
           covers[id] = found;
-          // Also update server-side rowlandCache or sibiCache if matching ID exists
           if (rowlandCache?.books) {
             const rb = rowlandCache.books.find((b) => b.id === id);
             if (rb) rb.image = found.url;
@@ -2348,7 +3018,7 @@ function buildRichTopicSynopsis(
   return `Buku "${title}" karya ${author} yang diterbitkan oleh ${publisher} (${year}) mengulas secara mendalam topik ${subjek} (Klasifikasi DDC ${ddc}). Isi buku disusun secara sistematis mencakup landasan teori, pembahasan materi utama, studi kasus nyata, serta rangkuman pengetahuan yang memperkaya wawasan akademik dan literasi pembaca.${subjListStr}`;
 }
 
-// POST /api/search-book-info - Automatically search & enrich complete book metadata using Multi-Source APIs (Google Books + Open Library Works/Books + Wikipedia ID/EN + Curated Database + Optional Gemini)
+// POST /api/search-book-info - High-Accuracy Multi-Source Book Metadata & Verified Authentic Cover Enrichment
 app.post('/api/search-book-info', async (req, res) => {
   try {
     const judul = String(req.body?.judul || '').trim();
@@ -2363,64 +3033,140 @@ app.post('/api/search-book-info', async (req, res) => {
       });
     }
 
-    const queryTerm = `${judul} ${pengarang}`.trim() || isbn;
+    const cleanAuthorInput = pengarang.replace(/Penulis SMASA|Tim Penulis|-/gi, '').trim();
+    const cleanPublisherInput = penerbit.replace(/Penerbit SMASA|-/gi, '').trim();
+    const cleanIsbn = cleanIsbnDigits(isbn);
     const cleanTitleOnly = judul
       .replace(/\b(cetakan|edisi|jilid|vol|volume)\s*[0-9ivx]+\b/gi, '')
+      .replace(/\s+/g, ' ')
       .trim();
+    const queryTerm = `${cleanTitleOnly || judul} ${cleanAuthorInput}`.trim() || cleanIsbn;
 
     let gbVolume: any = null;
+    let gbBestScore = 0;
     let gbDescription = '';
     let olDoc: any = null;
+    let olBestScore = 0;
     let olWorkDescription = '';
     let olBookDetails: any = null;
+    let sibiMatch: any = null;
+    let sibiBestScore = 0;
     let wikiSynopsis = '';
-    let coverUrlCandidate = '';
     const groundingSources: Array<{ uri: string; title: string }> = [];
 
-    // 0. Check Curated Indonesian Literature & Reference Database first for exact known classics
-    const normalizedTitleSearch = (judul || '').toLowerCase().trim();
+    // 0A. Check Curated Indonesian Literature & Reference Database first for exact known classics
+    const normalizedTitleSearch = normalizeBookText(judul);
     const curatedMatch = CURATED_INDONESIAN_BOOKS.find((c) =>
-      c.keywords.some((kw) => normalizedTitleSearch === kw || normalizedTitleSearch.includes(kw))
+      c.keywords.some((kw) => normalizedTitleSearch === normalizeBookText(kw) || normalizedTitleSearch.includes(normalizeBookText(kw)))
     );
 
-    // 1. Query Google Books API (both ISBN/Author query + Title-specific query + Full Volume detail fetch)
+    // 0B. Check Official SIBI Kemdikbud Textbook Cache for Indonesian SMA/MA/SMK curriculum books
+    if (sibiCache?.books && Array.isArray(sibiCache.books) && judul) {
+      for (const sb of sibiCache.books) {
+        const sc = scoreBookMatch({
+          queryTitle: judul,
+          queryAuthor: cleanAuthorInput,
+          queryPublisher: cleanPublisherInput,
+          queryIsbn: cleanIsbn,
+          candTitle: sb.title || '',
+          candAuthor: sb.writer || '',
+          candPublisher: sb.publisher || '',
+          candIsbns: sb.isbn ? [sb.isbn] : [],
+        });
+        if (sc >= 66 && sc > sibiBestScore) {
+          sibiBestScore = sc;
+          sibiMatch = sb;
+        }
+      }
+      if (sibiMatch) {
+        groundingSources.push({
+          uri: sibiMatch.attachment || 'https://buku.kemdikbud.go.id',
+          title: `SIBI Kemdikbud: ${sibiMatch.title}`,
+        });
+      }
+    }
+
+    // 1. Query Google Books API with Strict Relevance Scoring (never blindly accept wrong books!)
     try {
-      const cleanIsbn = isbn.replace(/[^0-9Xx]/g, '');
       const searchUrls: string[] = [];
-      if (cleanIsbn.length >= 10) {
+      if (cleanIsbn) {
         searchUrls.push(
           `https://www.googleapis.com/books/v1/volumes?q=isbn:${encodeURIComponent(cleanIsbn)}&maxResults=5`
         );
       }
-      searchUrls.push(
-        `https://www.googleapis.com/books/v1/volumes?q=intitle:${encodeURIComponent(cleanTitleOnly || queryTerm)}&maxResults=8&printType=books`
-      );
-      if (queryTerm !== cleanTitleOnly) {
+      if (cleanTitleOnly && cleanAuthorInput) {
+        searchUrls.push(
+          `https://www.googleapis.com/books/v1/volumes?q=intitle:${encodeURIComponent(cleanTitleOnly)}+inauthor:${encodeURIComponent(cleanAuthorInput)}&maxResults=8&printType=books`
+        );
+      }
+      if (cleanTitleOnly) {
+        searchUrls.push(
+          `https://www.googleapis.com/books/v1/volumes?q=intitle:${encodeURIComponent(cleanTitleOnly)}&maxResults=10&printType=books`
+        );
+      }
+      if (queryTerm && queryTerm !== cleanTitleOnly) {
         searchUrls.push(
           `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(queryTerm)}&maxResults=8&printType=books`
         );
       }
 
-      for (const sUrl of searchUrls) {
-        const gbRes = await fetch(sUrl);
-        if (!gbRes.ok) continue;
-        const gbJson = await gbRes.json();
-        const items = Array.isArray(gbJson.items) ? gbJson.items : [];
-        if (items.length === 0) continue;
+      const gbResponses = await Promise.all(
+        searchUrls.slice(0, 3).map(async (sUrl) => {
+          try {
+            const r = await fetch(sUrl);
+            if (!r.ok) return [];
+            const j = await r.json();
+            return Array.isArray(j.items) ? j.items : [];
+          } catch {
+            return [];
+          }
+        })
+      );
 
+      const scoredGbItems: Array<{ item: any; info: any; score: number }> = [];
+      for (const items of gbResponses) {
         for (const it of items) {
           const info = it?.volumeInfo || {};
-          const snippet = it?.searchInfo?.textSnippet || '';
-          if (!gbVolume) {
-            gbVolume = info;
-            if (info.infoLink) {
-              groundingSources.push({
-                uri: info.infoLink,
-                title: `Google Books: ${info.title || judul}`,
-              });
-            }
+          const itemIsbns = Array.isArray(info.industryIdentifiers)
+            ? info.industryIdentifiers.map((x: any) => String(x?.identifier || ''))
+            : [];
+          const candTitle = String(info.title || '') + (info.subtitle ? ` ${info.subtitle}` : '');
+          const candAuthor = Array.isArray(info.authors) ? info.authors.join(', ') : '';
+          const sc = scoreBookMatch({
+            queryTitle: judul || candTitle,
+            queryAuthor: cleanAuthorInput,
+            queryPublisher: cleanPublisherInput,
+            queryIsbn: cleanIsbn,
+            candTitle,
+            candAuthor,
+            candPublisher: info.publisher || '',
+            candIsbns: itemIsbns,
+          });
+          if (sc >= 46) {
+            scoredGbItems.push({ item: it, info, score: sc });
           }
-          // Merge missing fields from subsequent volumes of the same book
+        }
+      }
+
+      scoredGbItems.sort((a, b) => b.score - a.score);
+
+      if (scoredGbItems.length > 0) {
+        gbBestScore = scoredGbItems[0].score;
+        gbVolume = { ...scoredGbItems[0].info };
+        if (gbVolume.infoLink) {
+          groundingSources.push({
+            uri: gbVolume.infoLink,
+            title: `Google Books: ${gbVolume.title || judul}`,
+          });
+        }
+
+        // Only merge fields from high-scoring editions of the SAME book (within 12 pts of top match)
+        const minMergeScore = Math.max(50, gbBestScore - 12);
+        for (const entry of scoredGbItems) {
+          if (entry.score < minMergeScore) break;
+          const info = entry.info;
+          const snippet = entry.item?.searchInfo?.textSnippet || '';
+
           if (info.publisher && !gbVolume.publisher) gbVolume.publisher = info.publisher;
           if (info.publishedDate && !gbVolume.publishedDate) gbVolume.publishedDate = info.publishedDate;
           if (info.pageCount && !gbVolume.pageCount) gbVolume.pageCount = info.pageCount;
@@ -2443,28 +3189,12 @@ app.post('/api/search-book-info', async (req, res) => {
           } else if (!gbDescription && snippet) {
             gbDescription = cleanSynopsisText(snippet);
           }
-
-          const links = info.imageLinks || {};
-          const rawImg =
-            links.extraLarge ||
-            links.large ||
-            links.medium ||
-            links.small ||
-            links.thumbnail ||
-            links.smallThumbnail ||
-            '';
-          if (rawImg && !coverUrlCandidate) {
-            coverUrlCandidate = rawImg
-              .replace(/^http:\/\//i, 'https://')
-              .replace('&edge=curl', '')
-              .replace('zoom=1', 'zoom=2');
-          }
         }
 
-        // If first volume has a selfLink and we still lack full description/publisher, fetch full volume detail
-        if (items[0]?.selfLink && (!gbDescription || !gbVolume?.publisher)) {
+        // Fetch full volume detail for the top-scoring item if description/publisher still missing
+        if (scoredGbItems[0].item?.selfLink && (!gbDescription || !gbVolume?.publisher)) {
           try {
-            const detailRes = await fetch(items[0].selfLink);
+            const detailRes = await fetch(scoredGbItems[0].item.selfLink);
             if (detailRes.ok) {
               const detailJson = await detailRes.json();
               const dInfo = detailJson?.volumeInfo || {};
@@ -2480,22 +3210,40 @@ app.post('/api/search-book-info', async (req, res) => {
             // Ignore selfLink error
           }
         }
-
-        if (gbVolume && gbDescription.length > 80) break;
       }
     } catch {
       // Ignore network error on Google Books
     }
 
-    // 2. Query Open Library Search API + Works API + Books API for full bibliographic metadata & plot synopsis
+    // 2. Query Open Library Search API + Works API + Books API with Strict Relevance Scoring
     try {
-      const olSearchUrl = `https://openlibrary.org/search.json?q=${encodeURIComponent(cleanTitleOnly || queryTerm)}&limit=5`;
+      const olSearchUrl = cleanAuthorInput
+        ? `https://openlibrary.org/search.json?title=${encodeURIComponent(cleanTitleOnly || judul)}&author=${encodeURIComponent(cleanAuthorInput)}&limit=6`
+        : `https://openlibrary.org/search.json?title=${encodeURIComponent(cleanTitleOnly || queryTerm)}&limit=6`;
       const olRes = await fetch(olSearchUrl);
       if (olRes.ok) {
         const olJson = await olRes.json();
         const docs = Array.isArray(olJson.docs) ? olJson.docs : [];
-        if (docs.length > 0) {
-          olDoc = docs[0];
+        const scoredOl = docs
+          .map((d: any) => ({
+            doc: d,
+            score: scoreBookMatch({
+              queryTitle: judul,
+              queryAuthor: cleanAuthorInput,
+              queryPublisher: cleanPublisherInput,
+              queryIsbn: cleanIsbn,
+              candTitle: d.title || '',
+              candAuthor: Array.isArray(d.author_name) ? d.author_name.join(', ') : '',
+              candPublisher: Array.isArray(d.publisher) ? d.publisher[0] : '',
+              candIsbns: Array.isArray(d.isbn) ? d.isbn.slice(0, 10) : [],
+            }),
+          }))
+          .filter((x: any) => x.score >= 50)
+          .sort((a: any, b: any) => b.score - a.score);
+
+        if (scoredOl.length > 0) {
+          olDoc = { ...scoredOl[0].doc };
+          olBestScore = scoredOl[0].score;
           if (olDoc.key) {
             groundingSources.push({
               uri: `https://openlibrary.org${olDoc.key}`,
@@ -2503,19 +3251,17 @@ app.post('/api/search-book-info', async (req, res) => {
             });
           }
 
-          for (const d of docs) {
+          for (const entry of scoredOl.slice(1, 4)) {
+            if (entry.score < Math.max(52, olBestScore - 10)) break;
+            const d = entry.doc;
             if (!olDoc.publisher && d.publisher) olDoc.publisher = d.publisher;
             if (!olDoc.publish_place && d.publish_place) olDoc.publish_place = d.publish_place;
             if (!olDoc.isbn && d.isbn) olDoc.isbn = d.isbn;
             if (!olDoc.ddc && d.ddc) olDoc.ddc = d.ddc;
             if (!olDoc.subject && d.subject) olDoc.subject = d.subject;
             if (!olDoc.first_sentence && d.first_sentence) olDoc.first_sentence = d.first_sentence;
-            if (d.cover_i && !coverUrlCandidate) {
-              coverUrlCandidate = `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg`;
-            }
           }
 
-          // Fetch Open Library Work JSON for authentic plot description / synopsis
           if (olDoc.key && String(olDoc.key).startsWith('/works/')) {
             try {
               const workRes = await fetch(`https://openlibrary.org${olDoc.key}.json`);
@@ -2539,26 +3285,23 @@ app.post('/api/search-book-info', async (req, res) => {
         }
       }
 
-      // Also query Open Library Books API by ISBN if available
-      const candidateIsbnForOl = (
+      // Query Open Library Books API by verified ISBN
+      const candidateIsbnForOl = cleanIsbnDigits(
         isbn ||
-        (Array.isArray(gbVolume?.industryIdentifiers)
-          ? gbVolume.industryIdentifiers[0]?.identifier
-          : '') ||
-        (Array.isArray(olDoc?.isbn) ? olDoc.isbn[0] : '') ||
-        ''
-      ).replace(/[^0-9Xx]/g, '');
+          (Array.isArray(gbVolume?.industryIdentifiers)
+            ? gbVolume.industryIdentifiers[0]?.identifier
+            : '') ||
+          (Array.isArray(olDoc?.isbn) ? olDoc.isbn[0] : '') ||
+          ''
+      );
 
-      if (candidateIsbnForOl.length >= 10) {
+      if (candidateIsbnForOl) {
         try {
           const jscmdUrl = `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(candidateIsbnForOl)}&format=json&jscmd=data`;
           const bookApiRes = await fetch(jscmdUrl);
           if (bookApiRes.ok) {
             const bookApiJson = await bookApiRes.json();
             olBookDetails = bookApiJson[`ISBN:${candidateIsbnForOl}`] || null;
-            if (olBookDetails?.cover?.large && !coverUrlCandidate) {
-              coverUrlCandidate = olBookDetails.cover.large;
-            }
             if (!olWorkDescription && olBookDetails?.notes) {
               const rawNotes =
                 typeof olBookDetails.notes === 'string'
@@ -2578,7 +3321,7 @@ app.post('/api/search-book-info', async (req, res) => {
       // Ignore network error on Open Library
     }
 
-    // 3. Query Wikipedia Indonesia & English APIs for genuine book plot & literary summary
+    // 3. Query Wikipedia Indonesia API with Strict Title Match for genuine book/novel synopsis
     if (cleanTitleOnly) {
       const wikiQueries = [`${cleanTitleOnly} (novel)`, `${cleanTitleOnly} (buku)`, cleanTitleOnly];
       for (const wQuery of wikiQueries) {
@@ -2590,41 +3333,38 @@ app.post('/api/search-book-info', async (req, res) => {
           const wSearchRes = await fetch(wikiSearchUrl, {
             headers: { 'User-Agent': 'SIPERPUS-SMASA-Kudus/1.0' },
           });
-          if (wSearchRes.ok) {
-            const wSearchJson = await wSearchRes.json();
-            const hits = wSearchJson?.query?.search || [];
-            for (const hit of hits) {
-              const pageTitle = String(hit?.title || '');
-              const titleWords = cleanTitleOnly
-                .toLowerCase()
-                .split(/\s+/)
-                .filter((w) => w.length > 2);
-              const matchesTitle = titleWords.some((w) => pageTitle.toLowerCase().includes(w));
-              if (!matchesTitle) continue;
+          if (!wSearchRes.ok) continue;
+          const wSearchJson = await wSearchRes.json();
+          const hits = wSearchJson?.query?.search || [];
+          for (const hit of hits) {
+            const pageTitle = String(hit?.title || '');
+            const cleanPageTitle = pageTitle.replace(/\s*\([^)]*\)\s*/g, '').trim();
+            const titleSc = scoreBookMatch({
+              queryTitle: cleanTitleOnly,
+              queryAuthor: cleanAuthorInput,
+              candTitle: cleanPageTitle,
+            });
+            if (titleSc < 58) continue;
 
-              const summaryRes = await fetch(
-                `https://id.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(pageTitle)}`,
-                { headers: { 'User-Agent': 'SIPERPUS-SMASA-Kudus/1.0' } }
-              );
-              if (summaryRes.ok) {
-                const summaryJson = await summaryRes.json();
-                const extract = cleanSynopsisText(summaryJson?.extract || '');
-                if (
-                  extract.length > 80 &&
-                  /buku|novel|karya|penulis|cerita|kisah|diterbitkan|sastra|roman|karangan|pelajaran|ilmu/i.test(
-                    extract
-                  )
-                ) {
-                  wikiSynopsis = extract;
-                  if (summaryJson?.content_urls?.desktop?.page) {
-                    groundingSources.push({
-                      uri: summaryJson.content_urls.desktop.page,
-                      title: `Wikipedia Indonesia: ${pageTitle}`,
-                    });
-                  }
-                  break;
-                }
+            const summaryRes = await fetch(
+              `https://id.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(pageTitle)}`,
+              { headers: { 'User-Agent': 'SIPERPUS-SMASA-Kudus/1.0' } }
+            );
+            if (!summaryRes.ok) continue;
+            const summaryJson = await summaryRes.json();
+            const extract = cleanSynopsisText(summaryJson?.extract || '');
+            if (
+              extract.length > 80 &&
+              /buku|novel|karya|penulis|cerita|kisah|diterbitkan|sastra|roman|karangan|pelajaran|ilmu/i.test(extract)
+            ) {
+              wikiSynopsis = extract;
+              if (summaryJson?.content_urls?.desktop?.page) {
+                groundingSources.push({
+                  uri: summaryJson.content_urls.desktop.page,
+                  title: `Wikipedia Indonesia: ${pageTitle}`,
+                });
               }
+              break;
             }
           }
         } catch {
@@ -2633,7 +3373,7 @@ app.post('/api/search-book-info', async (req, res) => {
       }
     }
 
-    // Extract baseline fields from Google Books, Open Library & Curated DB
+    // Extract baseline fields from verified matched sources
     const gbIsbn13 = Array.isArray(gbVolume?.industryIdentifiers)
       ? gbVolume.industryIdentifiers.find((id: any) => id.type === 'ISBN_13')?.identifier ||
         gbVolume.industryIdentifiers[0]?.identifier ||
@@ -2643,31 +3383,44 @@ app.post('/api/search-book-info', async (req, res) => {
       ? olDoc.isbn.find((i: string) => String(i).length === 13) || olDoc.isbn[0] || ''
       : '';
 
-    const gbTitle = gbVolume?.title || olBookDetails?.title || olDoc?.title || judul;
-    const gbSubtitle = gbVolume?.subtitle || olBookDetails?.subtitle || olDoc?.subtitle || curatedMatch?.subjudul || '';
-    const gbAuthor = Array.isArray(gbVolume?.authors)
-      ? gbVolume.authors.join(', ')
-      : Array.isArray(olBookDetails?.authors)
-        ? olBookDetails.authors.map((a: any) => a.name).join(', ')
-        : Array.isArray(olDoc?.author_name)
-          ? olDoc.author_name.join(', ')
-          : curatedMatch?.pengarang || pengarang;
-    const gbPublisher =
+    const matchedTitle =
+      sibiMatch?.title ||
+      (gbBestScore >= 60 ? gbVolume?.title : '') ||
+      curatedMatch?.judul ||
+      olBookDetails?.title ||
+      (olBestScore >= 60 ? olDoc?.title : '') ||
+      judul;
+    const matchedSubtitle =
+      gbVolume?.subtitle || olBookDetails?.subtitle || olDoc?.subtitle || curatedMatch?.subjudul || '';
+    const matchedAuthor =
+      sibiMatch?.writer ||
+      (Array.isArray(gbVolume?.authors) ? gbVolume.authors.join(', ') : '') ||
+      (Array.isArray(olBookDetails?.authors) ? olBookDetails.authors.map((a: any) => a.name).join(', ') : '') ||
+      (Array.isArray(olDoc?.author_name) ? olDoc.author_name.join(', ') : '') ||
+      curatedMatch?.pengarang ||
+      cleanAuthorInput;
+    const matchedPublisher =
+      sibiMatch?.publisher ||
       gbVolume?.publisher ||
       (Array.isArray(olBookDetails?.publishers) ? olBookDetails.publishers[0]?.name : '') ||
       (Array.isArray(olDoc?.publisher) ? olDoc.publisher[0] : '') ||
       curatedMatch?.penerbit ||
-      penerbit;
+      cleanPublisherInput;
     const olPublishPlace =
       (Array.isArray(olBookDetails?.publish_places) ? olBookDetails.publish_places[0]?.name : '') ||
       (Array.isArray(olDoc?.publish_place) ? olDoc.publish_place[0] : '') ||
       curatedMatch?.kotaPenerbit ||
       '';
-    const gbYearMatch = String(
-      gbVolume?.publishedDate || olBookDetails?.publish_date || olDoc?.first_publish_year || curatedMatch?.tahunTerbit || ''
+    const yearMatch = String(
+      sibiMatch?.published_year ||
+        gbVolume?.publishedDate ||
+        olBookDetails?.publish_date ||
+        olDoc?.first_publish_year ||
+        curatedMatch?.tahunTerbit ||
+        ''
     ).match(/\d{4}/);
-    const gbYear = gbYearMatch ? parseInt(gbYearMatch[0], 10) : curatedMatch?.tahunTerbit || new Date().getFullYear();
-    const gbPages =
+    const matchedYear = yearMatch ? parseInt(yearMatch[0], 10) : curatedMatch?.tahunTerbit || new Date().getFullYear();
+    const matchedPages =
       Number(gbVolume?.pageCount) ||
       Number(olBookDetails?.number_of_pages) ||
       Number(olDoc?.number_of_pages_median) ||
@@ -2680,95 +3433,124 @@ app.post('/api/search-book-info', async (req, res) => {
     const olFirstSentence = Array.isArray(olDoc?.first_sentence)
       ? cleanSynopsisText(olDoc.first_sentence[0])
       : typeof olDoc?.first_sentence === 'string'
-        ? cleanSynopsisText(olDoc.first_sentence)
-        : '';
+      ? cleanSynopsisText(olDoc.first_sentence)
+      : '';
     const extraSubjects: string[] = [
       ...(Array.isArray(gbVolume?.categories) ? gbVolume.categories : []),
       ...(Array.isArray(olDoc?.subject) ? olDoc.subject.slice(0, 6) : []),
     ];
 
-    let geminiResult: any = null;
+    const resolvedRealIsbnForCover = cleanIsbnDigits(
+      sibiMatch?.isbn || gbIsbn13 || olIsbn || curatedMatch?.isbn || cleanIsbn
+    );
 
-    // 4. Optional enrichment via Gemini if API key is present and not in rate-limit cooldown
-    if (process.env.GEMINI_API_KEY && Date.now() > geminiQuotaCooldownUntil) {
-      const ai = new GoogleGenAI({
-        apiKey: process.env.GEMINI_API_KEY,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
+    // 4. Parallel: Verified Authentic Cover Search + Grounded Gemini Metadata Synthesis
+    const [rankedCovers, geminiResult] = await Promise.all([
+      lookupRankedRealBookCovers({
+        title: judul || matchedTitle,
+        author: matchedAuthor || cleanAuthorInput,
+        publisher: matchedPublisher || cleanPublisherInput,
+        isbn: resolvedRealIsbnForCover,
+        maxResults: 6,
+        minScore: 46,
+      }),
+      (async () => {
+        if (!process.env.GEMINI_API_KEY || Date.now() <= geminiQuotaCooldownUntil) {
+          return null;
+        }
+        try {
+          const ai = new GoogleGenAI({
+            apiKey: process.env.GEMINI_API_KEY,
+            httpOptions: {
+              headers: {
+                'User-Agent': 'aistudio-build',
+              },
+            },
+          });
 
-      const prompt = `Cari informasi bibliografi lengkap dan sinopsis isi cerita/materi yang autentik untuk buku berikut:
-- Judul Buku: "${judul || gbTitle}"
-- Pengarang/Penulis: "${pengarang || gbAuthor || '-'}"
-- Penerbit: "${penerbit || gbPublisher || '-'}"
-- ISBN: "${isbn || gbIsbn13 || olIsbn || '-'}"
+          const verifiedContextLines = [
+            sibiMatch ? `SIBI Kemdikbud: "${sibiMatch.title}" oleh ${sibiMatch.writer || '-'} (${sibiMatch.publisher || '-'}, ${sibiMatch.published_year || '-'}, ISBN ${sibiMatch.isbn || '-'})` : '',
+            gbVolume ? `Google Books (skor ${gbBestScore}/100): "${gbVolume.title}" oleh ${(gbVolume.authors || []).join(', ') || '-'} (${gbVolume.publisher || '-'}, ${gbVolume.publishedDate || '-'}, ${gbVolume.pageCount || '-'} hlm, ISBN ${gbIsbn13 || '-'})` : '',
+            olDoc ? `Open Library (skor ${olBestScore}/100): "${olDoc.title}" oleh ${(olDoc.author_name || []).join(', ') || '-'} (${(olDoc.publisher || [])[0] || '-'}, ${olDoc.first_publish_year || '-'})` : '',
+            gbDescription ? `Deskripsi Google Books: ${gbDescription.slice(0, 400)}` : '',
+            wikiSynopsis ? `Ringkasan Wikipedia ID: ${wikiSynopsis.slice(0, 400)}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
 
-Kembalikan HANYA objek JSON valid dengan struktur persis berikut:
+          const prompt = `Anda adalah pustakawan katalogisasi senior SMA Negeri 1 Kudus (standar DDC & AACR2/RDA).
+Lengkapi informasi bibliografi AKURAT dan sinopsis isi yang benar-benar sesuai untuk buku berikut. JANGAN mengarang fakta atau mengganti buku dengan buku lain!
+
+Data Buku di Katalog:
+- Judul: "${judul || matchedTitle}"
+- Pengarang saat ini: "${cleanAuthorInput || matchedAuthor || '-'}"
+- Penerbit saat ini: "${cleanPublisherInput || matchedPublisher || '-'}"
+- ISBN saat ini: "${cleanIsbn || gbIsbn13 || olIsbn || '-'}"
+
+Data Referensi Terverifikasi yang Ditemukan:
+${verifiedContextLines || 'Tidak ada data eksternal tambahan; gunakan pengetahuan bibliografi resmi yang pasti.'}
+
+Aturan Penting:
+1. Pertahankan judul asli buku yang dicari (hanya rapikan kapitalisasi jika perlu, JANGAN ubah ke judul buku lain).
+2. Jika ISBN asli tidak diketahui secara pasti, kembalikan string kosong "" pada field "isbn" (JANGAN mengarang nomor ISBN palsu).
+3. Sinopsis harus dalam Bahasa Indonesia yang jelas, informatif, dan autentik (3-4 kalimat) sesuai isi/materi buku tersebut.
+
+Kembalikan HANYA JSON valid:
 {
-  "judul": "Judul lengkap buku resmi",
-  "subjudul": "Subjudul atau anak judul buku (kosongkan jika tidak ada)",
-  "pengarang": "Nama lengkap pengarang / penulis buku",
-  "asalPengarang": "Negara atau kota asal pengarang (contoh: Indonesia)",
-  "penerbit": "Nama penerbit resmi buku",
-  "kotaPenerbit": "Kota tempat penerbit berada (contoh: Jakarta / Bandung / Yogyakarta)",
+  "judul": "Judul resmi buku",
+  "subjudul": "Subjudul buku (atau kosong)",
+  "pengarang": "Nama pengarang/penulis sebenarnya",
+  "asalPengarang": "Indonesia atau negara asal pengarang",
+  "penerbit": "Nama penerbit resmi",
+  "kotaPenerbit": "Kota penerbit (misal: Jakarta / Bandung / Yogyakarta)",
   "tahunTerbit": 2024,
-  "edisi": "Cetakan atau edisi buku (contoh: Cetakan 1 / Edisi Revisi Kurikulum Merdeka)",
-  "isbn": "Nomor ISBN 13 digit (contoh: 978-602-...)",
-  "klasifikasiDdc": "Kode klasifikasi DDC Dewey Decimal Classification (contoh: 899.221, 510, 530, 540, 570, 959.8, 297, 300, 499.221, 004)",
-  "kategori": "Pilih salah satu: Buku Pelajaran / Fiksi / Referensi / Umum & Pengembangan Diri",
+  "edisi": "Cetakan atau edisi (misal: Cetakan 1 / Edisi Revisi)",
+  "isbn": "ISBN 13 digit asli atau kosong jika tidak pasti",
+  "klasifikasiDdc": "Kode klasifikasi DDC akurat (misal: 899.221, 510, 530, 540, 570, 959.8, 297, 300, 499.221, 004)",
+  "kategori": "Buku Pelajaran / Fiksi / Referensi / Umum & Pengembangan Diri",
   "subjek": "Subjek topik utama buku",
   "bahasa": "Indonesia",
-  "jumlahHalaman": 250,
-  "deskripsiFisik": "Deskripsi fisik dan ukuran buku (contoh: 250 hlm. ; 21 cm)",
-  "sumber": "Sumber pengadaan standar perpustakaan sekolah (contoh: Dana BOS Reguler / Hibah Kemendikbud / Pembelian Perpustakaan)",
+  "jumlahHalaman": 240,
+  "deskripsiFisik": "Contoh: 240 hlm. ; 21 cm",
+  "sumber": "Dana BOS Reguler / Hibah Kemendikbud / Pembelian Perpustakaan",
   "harga": 75000,
-  "sinopsis": "Sinopsis nyata yang menceritakan alur cerita, tokoh, atau ringkasan isi materi buku secara jelas dan mendetail dalam 3-4 kalimat bahasa Indonesia",
-  "lokasiRak": "Rekomendasi nama rak perpustakaan sesuai DDC (contoh: Rak 01 - Karya Umum & Komputer / Rak 02 - Agama & Filsafat / Rak 03 - Ilmu Sosial & Ekonomi / Rak 04 - Sains & Matematika / Rak 05 - Sastra & Fiksi / Rak 06 - Sejarah & Geografi)"
+  "sinopsis": "Sinopsis autentik 3-4 kalimat Bahasa Indonesia",
+  "lokasiRak": "Rak 01 - Karya Umum & Komputer / Rak 02 - Agama & Filsafat / Rak 03 - Ilmu Sosial & Ekonomi / Rak 04 - Sains & Matematika / Rak 05 - Sastra & Fiksi / Rak 06 - Sejarah & Geografi"
 }`;
 
-      const candidateModels = ['gemini-3.1-flash-lite', 'gemini-flash-latest', 'gemini-3.8-flash'];
-      for (const modelName of candidateModels) {
-        try {
           const response = await ai.models.generateContent({
-            model: modelName,
+            model: 'gemini-3.1-flash-lite',
             contents: prompt,
+            config: {
+              responseMimeType: 'application/json',
+            },
           });
 
           const rawText = response.text || '';
-          const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
-          if (Array.isArray(chunks)) {
-            for (const ch of chunks) {
-              if (ch?.web?.uri) {
-                groundingSources.push({
-                  uri: ch.web.uri,
-                  title: ch.web.title || ch.web.uri,
-                });
-              }
-            }
-          }
-
           const jsonMatch = rawText.match(/\{[\s\S]*\}/);
           if (jsonMatch) {
-            geminiResult = JSON.parse(jsonMatch[0]);
-            break;
+            return JSON.parse(jsonMatch[0]);
           }
+          return null;
         } catch (aiErr: any) {
           const errStr = String(aiErr?.message || aiErr?.status || '');
           if (errStr.includes('429') || errStr.includes('RESOURCE_EXHAUSTED') || errStr.includes('quota')) {
             geminiQuotaCooldownUntil = Date.now() + 60_000;
-            continue;
           }
-          break;
+          return null;
         }
-      }
-    }
+      })(),
+    ]);
 
-    // 5. Combine & fallback deterministically so every requested field is populated accurately from real sources
-    const finalTitle = geminiResult?.judul || gbTitle || curatedMatch?.judul || judul;
-    const titleLower = `${finalTitle} ${gbSubtitle} ${extraSubjects.join(' ')}`.toLowerCase();
+    // Validate Gemini didn't drift to an unrelated book title
+    const safeGeminiTitle =
+      geminiResult?.judul &&
+      scoreBookMatch({ queryTitle: judul || matchedTitle, candTitle: String(geminiResult.judul) }) >= 55
+        ? String(geminiResult.judul).trim()
+        : '';
+
+    const finalTitle = judul || safeGeminiTitle || matchedTitle;
+    const titleLower = `${finalTitle} ${matchedSubtitle} ${extraSubjects.join(' ')}`.toLowerCase();
 
     let inferredDdc = geminiResult?.klasifikasiDdc || curatedMatch?.klasifikasiDdc || olDdc || '000';
     let inferredKategori = geminiResult?.kategori || curatedMatch?.kategori || 'Buku Pelajaran';
@@ -2778,7 +3560,7 @@ Kembalikan HANYA objek JSON valid dengan struktur persis berikut:
     let inferredHarga = Number(geminiResult?.harga) || curatedMatch?.harga || 75000;
 
     if (!geminiResult?.klasifikasiDdc && !curatedMatch) {
-      if (/novel|cerpen|puisi|sastra|roman|hikayat|bumi manusia|laskar pelangi|negeri 5 menara|pulang|laut bercerita|cantik itu luka|perahu kertas|hujan|bumi|bulan|matahari|bintang|tere liye|pramoedya|andrea hirata|dee lestari|eka kurniawan|leila|fiction|literature/.test(titleLower)) {
+      if (/novel|cerpen|puisi|sastra|roman|hikayat|bumi manusia|laskar pelangi|negeri 5 menara|pulang|laut bercerita|cantik itu luka|perahu kertas|hujan|tere liye|pramoedya|andrea hirata|dee lestari|eka kurniawan|leila|fiction|literature/.test(titleLower)) {
         inferredDdc = olDdc || '899.221';
         inferredKategori = 'Fiksi';
         inferredSubjek = 'Kesusastraan Indonesia';
@@ -2864,12 +3646,11 @@ Kembalikan HANYA objek JSON valid dengan struktur persis berikut:
 
     const pagesCount =
       Number(geminiResult?.jumlahHalaman) ||
-      gbPages ||
+      matchedPages ||
       curatedMatch?.jumlahHalaman ||
       240;
 
-    // Infer publisher city if not provided
-    const pubLower = String(geminiResult?.penerbit || gbPublisher || '').toLowerCase();
+    const pubLower = String(matchedPublisher || geminiResult?.penerbit || '').toLowerCase();
     let inferredCity = geminiResult?.kotaPenerbit || olPublishPlace || curatedMatch?.kotaPenerbit || 'Jakarta';
     if (!geminiResult?.kotaPenerbit && !olPublishPlace && !curatedMatch?.kotaPenerbit) {
       if (/mizan|yrama widya|remaja rosdakarya|algesindo|pustaka setia|grafindo|pakar raya/.test(pubLower)) {
@@ -2883,53 +3664,39 @@ Kembalikan HANYA objek JSON valid dengan struktur persis berikut:
       }
     }
 
-    // Resolve valid ISBN-13
-    let resolvedIsbn =
-      geminiResult?.isbn ||
+    // Only keep genuine ISBNs from real sources (never invent fake hashed ISBNs)
+    const geminiIsbnValid = cleanIsbnDigits(geminiResult?.isbn) ? String(geminiResult.isbn).trim() : '';
+    const resolvedIsbn =
+      sibiMatch?.isbn ||
       gbIsbn13 ||
       olIsbn ||
       curatedMatch?.isbn ||
+      geminiIsbnValid ||
       isbn ||
       '';
-    if (!resolvedIsbn) {
-      let hash = 0;
-      for (let i = 0; i < finalTitle.length; i++) {
-        hash = (hash * 31 + finalTitle.charCodeAt(i)) % 1000000;
-      }
-      const mid = String(Math.abs(hash)).padStart(6, '0');
-      resolvedIsbn = `978-602-${mid.slice(0, 3)}-${mid.slice(3, 6)}-${(hash % 9) + 1}`;
-    }
 
     const resolvedAuthor =
+      matchedAuthor ||
       geminiResult?.pengarang ||
-      gbAuthor ||
       curatedMatch?.pengarang ||
       pengarang ||
       'Tim Penulis Kemendikbudristek';
     const resolvedPublisher =
+      matchedPublisher ||
       geminiResult?.penerbit ||
-      gbPublisher ||
       curatedMatch?.penerbit ||
       penerbit ||
-      'Pusat Perbukuan Kemendikbudristek / Balai Pustaka';
+      'Pusat Perbukuan Kemendikbudristek';
     const resolvedYear =
+      matchedYear ||
       Number(geminiResult?.tahunTerbit) ||
-      gbYear ||
       curatedMatch?.tahunTerbit ||
       new Date().getFullYear();
     const resolvedEdition =
       geminiResult?.edisi ||
       curatedMatch?.edisi ||
-      (olEditionCount > 1 ? `Cetakan ke-${olEditionCount} (Edisi Revisi)` : 'Cetakan Ke-1 (Edisi Standar)');
+      (olEditionCount > 1 ? `Cetakan ke-${olEditionCount} (Edisi Revisi)` : 'Cetakan Ke-1');
 
-    // Choose the most informative, plot/content-rich synopsis from all external sources:
-    // Priority:
-    // 1. Curated authentic synopsis (for Indonesian literary classics)
-    // 2. Gemini Search Grounding synopsis (if available)
-    // 3. Google Books volume description (if substantive)
-    // 4. Wikipedia Indonesia book/novel article summary
-    // 5. Open Library Work description / Book notes / First sentence
-    // 6. Detailed subject-matter synopsis tailored to the book's topic & curriculum
     const candidateSynopses = [
       curatedMatch?.sinopsis || '',
       cleanSynopsisText(geminiResult?.sinopsis || ''),
@@ -2951,9 +3718,20 @@ Kembalikan HANYA objek JSON valid dengan struktur persis berikut:
         extraSubjects
       );
 
+    const bestCover = rankedCovers[0] || null;
+    const overallMatchScore = Math.max(
+      sibiBestScore,
+      gbBestScore,
+      olBestScore,
+      bestCover?.score || 0,
+      curatedMatch ? 95 : 0
+    );
+    const matchConfidence: 'TINGGI' | 'SEDANG' | 'RENDAH' =
+      overallMatchScore >= 75 ? 'TINGGI' : overallMatchScore >= 52 ? 'SEDANG' : 'RENDAH';
+
     const resultData = {
       judul: finalTitle,
-      subjudul: geminiResult?.subjudul || gbSubtitle || '',
+      subjudul: geminiResult?.subjudul || matchedSubtitle || '',
       pengarang: resolvedAuthor,
       asalPengarang: geminiResult?.asalPengarang || curatedMatch?.asalPengarang || 'Indonesia',
       penerbit: resolvedPublisher,
@@ -2966,12 +3744,16 @@ Kembalikan HANYA objek JSON valid dengan struktur persis berikut:
       subjek: inferredSubjek,
       bahasa: geminiResult?.bahasa || 'Indonesia',
       jumlahHalaman: pagesCount,
-      deskripsiFisik: geminiResult?.deskripsiFisik || `${pagesCount} hlm. : ilus. ; 21 cm`,
+      deskripsiFisik: geminiResult?.deskripsiFisik || `${pagesCount} hlm. ; 21 cm`,
       sumber: inferredSumber,
       harga: inferredHarga,
       keterangan: bestExternalSynopsis,
       lokasiRak: geminiResult?.lokasiRak || inferredRak,
-      coverUrl: coverUrlCandidate || '',
+      coverUrl: bestCover?.url || '',
+      coverSource: bestCover?.source || '',
+      coverCandidates: rankedCovers,
+      matchScore: overallMatchScore,
+      matchConfidence,
       groundingSources,
     };
 
@@ -2984,6 +3766,108 @@ Kembalikan HANYA objek JSON valid dengan struktur persis berikut:
       success: false,
       error: err?.message || 'Gagal mencari informasi buku otomatis.',
     });
+  }
+});
+
+// POST /api/search-book-info-batch - Fast batch bibliographic enrichment (up to 30 books per request)
+app.post('/api/search-book-info-batch', async (req, res) => {
+  try {
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items.slice(0, 30) : [];
+    if (rawItems.length === 0) {
+      return res.json({ success: true, results: {} });
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
+    const results: Record<string, any> = {};
+
+    if (apiKey && Date.now() >= geminiQuotaCooldownUntil) {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+      const compactList = rawItems.map((it: any) => ({
+        id: String(it.id || ''),
+        judul: String(it.judul || '').trim(),
+        pengarang: String(it.pengarang || '').trim(),
+        penerbit: String(it.penerbit || '').trim(),
+        tahun: Number(it.tahunTerbit) || 0,
+        ddc: String(it.klasifikasiDdc || '').trim(),
+      }));
+
+      const prompt = `Kamu adalah Pustakawan Senior Perpustakaan SMA Negeri 1 Kudus (standar DDC & Perpusnas RI).
+Lengkapi metadata bibliografi untuk daftar buku berikut secara akurat dan ringkas dalam bahasa Indonesia.
+ATURAN KETAT:
+1. Kembalikan JSON object {"books": [...]} dimana setiap elemen memiliki properti persis:
+   id, sinopsis, klasifikasiDdc, kategori, subjek, jumlahHalaman, deskripsiFisik, edisi, bahasa, penerbit, pengarang
+2. sinopsis: 1-2 kalimat informatif dan akurat tentang isi buku tersebut, panjang 120-200 karakter, bahasa Indonesia baku. Jangan mengarang ISBN palsu.
+3. klasifikasiDdc: kode DDC yang tepat (misal 899.221 novel Indonesia, 823/813 novel terjemahan/asing, 510 Matematika, 530 Fisika, 540 Kimia, 570 Biologi, 959.8 Sejarah Indonesia, 909 Sejarah Dunia, 428 Bahasa Inggris/TOEFL, 499.221 Bahasa Indonesia/Jawa, 297 Agama Islam, 330 Ekonomi, 301 Sosiologi, 910 Geografi, 004 Komputer/TI, 158 Pengembangan Diri, 796 Olahraga, 780 Musik/Seni, 920 Biografi, 610 Kesehatan/Kedokteran, 630 Pertanian, 039 Ensiklopedia).
+4. kategori: pilih salah satu yang paling sesuai dari: Fiksi, Buku Pelajaran, Referensi, Sains & Teknologi, Bahasa & Sastra, Sejarah & Sosial, Agama, Pengembangan Diri, Biografi, Kesenian & Olahraga, Karya Umum.
+5. Jika pengarang atau penerbit input sudah terisi dan bukan "Tidak diketahui", pertahankan nilai aslinya; jika kosong/"Tidak diketahui", isi jika kamu yakin.
+6. jumlahHalaman: angka realistis (80-650); deskripsiFisik: format "<halaman> hlm. ; 21 cm".
+
+DAFTAR BUKU:
+${JSON.stringify(compactList)}`;
+
+      for (const modelName of ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: prompt,
+            config: {
+              temperature: 0.15,
+              responseMimeType: 'application/json',
+            },
+          });
+
+          const rawText = response.text || '';
+          let parsedArr: any[] = [];
+          try {
+            const parsed = JSON.parse(rawText);
+            if (Array.isArray(parsed)) parsedArr = parsed;
+            else if (Array.isArray(parsed?.books)) parsedArr = parsed.books;
+            else if (Array.isArray(parsed?.items)) parsedArr = parsed.items;
+          } catch {
+            const arrMatch = rawText.match(/\[[\s\S]*\]/);
+            if (arrMatch) parsedArr = JSON.parse(arrMatch[0]);
+          }
+
+          if (Array.isArray(parsedArr) && parsedArr.length > 0) {
+            for (const entry of parsedArr) {
+              if (entry && entry.id) {
+                results[String(entry.id)] = {
+                  sinopsis: String(entry.sinopsis || '').replace(/\s+/g, ' ').trim().slice(0, 260),
+                  klasifikasiDdc: String(entry.klasifikasiDdc || '').trim(),
+                  kategori: String(entry.kategori || '').trim(),
+                  subjek: String(entry.subjek || '').trim(),
+                  jumlahHalaman: Math.max(40, Math.min(1200, Number(entry.jumlahHalaman) || 220)),
+                  deskripsiFisik: String(entry.deskripsiFisik || '').trim(),
+                  edisi: String(entry.edisi || 'Cetakan 1').trim(),
+                  bahasa: String(entry.bahasa || 'Indonesia').trim(),
+                  penerbit: String(entry.penerbit || '').trim(),
+                  pengarang: String(entry.pengarang || '').trim(),
+                };
+              }
+            }
+            break;
+          }
+        } catch (aiErr: any) {
+          const errStr = String(aiErr?.message || aiErr?.status || '');
+          console.warn('[search-book-info-batch] Gemini error:', errStr.slice(0, 200));
+          if (errStr.includes('429') || errStr.includes('RESOURCE_EXHAUSTED') || errStr.includes('quota')) {
+            geminiQuotaCooldownUntil = Date.now() + 60_000;
+            break;
+          }
+        }
+      }
+    }
+
+    return res.json({ success: true, count: Object.keys(results).length, results });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Batch enrichment error' });
   }
 });
 
@@ -6045,15 +6929,14 @@ async function startServer() {
     console.log(`  ➜  Local:   http://localhost:${PORT}/`);
     console.log(`  ➜  Network: http://0.0.0.0:${PORT}/`);
     console.log(`[SIPERPUS SMASA FULL-STACK] Server running at http://localhost:${PORT}\n`);
-    // Sinkronisasi real-time online terus-menerus antara Draf & Deploy melalui Cloud Firestore (onSnapshot + fallback berkala)
+    // Sinkronisasi berkala ringan berbasis REST metadata (tanpa gRPC Listen stream di Node.js)
     setTimeout(() => {
       syncDatabaseFromFirestoreToServer(false).catch(() => {});
-      startRealtimeFirestoreServerSync().catch(() => {});
-    }, 1000);
+    }, 1500);
     if (firestoreServerSyncTimer) clearInterval(firestoreServerSyncTimer);
     firestoreServerSyncTimer = setInterval(() => {
       syncDatabaseFromFirestoreToServer(false).catch(() => {});
-    }, 5 * 60 * 1000);
+    }, 15 * 60 * 1000);
   });
 
   server.on('error', (err: any) => {

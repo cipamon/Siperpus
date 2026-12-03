@@ -25,6 +25,10 @@ import {
   Sparkles,
   RefreshCw,
   Volume2,
+  Lock,
+  Unlock,
+  ShieldCheck,
+  Search,
 } from 'lucide-react';
 import { Buku, Eksemplar, Pengarang, Penerbit, Kategori, Subjek, Rak, Anggota, ReservasiBuku } from '../types';
 import { db, DatabaseState } from '../services/db';
@@ -70,8 +74,13 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
   const [rsvNoHp, setRsvNoHp] = useState('');
   const [rsvCatatan, setRsvCatatan] = useState('');
   const [isEnrichingBookInfo, setIsEnrichingBookInfo] = useState(false);
+  const [isSearchingCovers, setIsSearchingCovers] = useState(false);
+  const [isLockingBook, setIsLockingBook] = useState(false);
+  const [coverCandidates, setCoverCandidates] = useState<
+    Array<{ url: string; title: string; author: string; publisher: string; source: string; score?: number }>
+  >([]);
 
-  const isAdmin = dbState.currentUser?.role === 'ADMIN';
+  const isAdmin = dbState.currentUser?.role === 'ADMIN' || dbState.currentUser?.role === 'PETUGAS';
 
   // Auto-resolve logged-in student/member if available
   const resolvedActiveMember: Anggota | null = React.useMemo(() => {
@@ -101,9 +110,15 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
     setIsReservationFormOpen(false);
     setSaveSuccessMsg('');
     setErrorMessage('');
+    setCoverCandidates([]);
+    setIsEditingCover(false);
   }, [book?.id, isOpen, resolvedActiveMember]);
 
   if (!isOpen || !book) return null;
+
+  // Always read latest reactive book record from dbState so enrich/cover/lock updates reflect immediately
+  const liveBook = dbState.buku.find((b) => b.id === book.id) || book;
+  const isInfoLocked = Boolean(liveBook.infoLocked);
 
   const { pengarang, penerbit, kategori, subjek, rak, eksemplar, anggota } = dbState;
   const reservasiList: ReservasiBuku[] = dbState.reservasiBuku || [];
@@ -179,14 +194,14 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
     }
   };
 
-  const author = pengarang.find((p: Pengarang) => p.id === book.pengarangId);
-  const publisher = penerbit.find((p: Penerbit) => p.id === book.penerbitId);
-  const katName = resolveBookKategoriName(book, kategori);
-  const kat = kategori.find((k: Kategori) => k.id === book.kategoriId) || { id: book.kategoriId, nama: katName, kode: 'KAT' };
-  const sbj = subjek.find((s: Subjek) => s.id === book.subjekId);
+  const author = pengarang.find((p: Pengarang) => p.id === liveBook.pengarangId);
+  const publisher = penerbit.find((p: Penerbit) => p.id === liveBook.penerbitId);
+  const katName = resolveBookKategoriName(liveBook, kategori);
+  const kat = kategori.find((k: Kategori) => k.id === liveBook.kategoriId) || { id: liveBook.kategoriId, nama: katName, kode: 'KAT' };
+  const sbj = subjek.find((s: Subjek) => s.id === liveBook.subjekId);
 
   // Filter physical exemplars for this book
-  const bookExemplars = eksemplar.filter((e: Eksemplar) => e.bukuId === book.id);
+  const bookExemplars = eksemplar.filter((e: Eksemplar) => e.bukuId === liveBook.id);
   const availableCount = bookExemplars.filter((e: Eksemplar) => e.status === 'TERSEDIA').length;
   const borrowedCount = bookExemplars.filter((e: Eksemplar) => e.status === 'DIPINJAM').length;
   const damagedCount = bookExemplars.filter((e: Eksemplar) => e.status === 'RUSAK').length;
@@ -194,21 +209,93 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
 
   // Active reservations queue for this book
   const activeBookReservations = reservasiList
-    .filter((r) => r.bukuId === book.id && (r.status === 'MENUNGGU' || r.status === 'SIAP_DIAMBIL'))
+    .filter((r) => r.bukuId === liveBook.id && (r.status === 'MENUNGGU' || r.status === 'SIAP_DIAMBIL'))
     .sort((a, b) => a.urutanAntrean - b.urutanAntrean || a.createdAt.localeCompare(b.createdAt));
 
-  const earliestReturnDate = db.getEarliestReturnDateForBook(book.id);
+  const earliestReturnDate = db.getEarliestReturnDateForBook(liveBook.id);
 
-  const handleSaveCover = (e: React.FormEvent) => {
+  const handleSaveCover = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMessage('');
     try {
-      db.updateBook(book.id, { coverUrl: newCoverUrl.trim() });
-      setSaveSuccessMsg('Cover buku berhasil diperbarui!');
+      const cleaned = newCoverUrl.trim();
+      await db.saveAndLockBook(liveBook.id, {
+        coverUrl: cleaned,
+        coverSource: cleaned ? 'Manual Admin' : '',
+      });
+      setSaveSuccessMsg('Cover buku berhasil diperbarui, disimpan permanen, dan dikunci!');
       setIsEditingCover(false);
-      setTimeout(() => setSaveSuccessMsg(''), 3500);
+      setTimeout(() => setSaveSuccessMsg(''), 4000);
     } catch (err: any) {
       setErrorMessage(err.message || 'Gagal menyimpan cover buku.');
       setTimeout(() => setErrorMessage(''), 5000);
+    }
+  };
+
+  const handleApplyCoverCandidate = async (cand: { url: string; source: string }) => {
+    setErrorMessage('');
+    try {
+      await db.saveAndLockBook(liveBook.id, {
+        coverUrl: cand.url,
+        coverSource: cand.source || 'Terverifikasi',
+      });
+      setSaveSuccessMsg(`Cover asli (${cand.source}) berhasil dipasang, disimpan permanen, dan dikunci!`);
+      setTimeout(() => setSaveSuccessMsg(''), 4500);
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Gagal memasang cover buku.');
+    }
+  };
+
+  const handleSearchCoversInModal = async () => {
+    setIsSearchingCovers(true);
+    setErrorMessage('');
+    try {
+      const params = new URLSearchParams({
+        title: liveBook.judul,
+        author: author?.nama && author.nama !== '-' ? author.nama : '',
+        publisher: publisher?.nama && publisher.nama !== '-' ? publisher.nama : '',
+        isbn: liveBook.isbn || '',
+      });
+      const res = await fetch(`/api/search-book-cover?${params.toString()}`);
+      const json = await res.json();
+      const items = Array.isArray(json?.results) ? json.results : [];
+      setCoverCandidates(items);
+      if (items.length === 0) {
+        setErrorMessage('Cover asli yang benar-benar sesuai belum ditemukan. Anda bisa menempel URL cover manual.');
+      } else if (!hasRealBookCover(liveBook.coverUrl)) {
+        await db.saveAndLockBook(liveBook.id, {
+          coverUrl: items[0].url,
+          coverSource: items[0].source || 'Terverifikasi',
+        });
+        setSaveSuccessMsg(
+          `Ditemukan ${items.length} cover asli terverifikasi. Cover paling sesuai (${items[0].source}) langsung dipasang & dikunci!`
+        );
+      } else {
+        setSaveSuccessMsg(`Ditemukan ${items.length} pilihan cover asli terverifikasi. Klik salah satu untuk mengganti & mengunci.`);
+      }
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Gagal mencari cover asli.');
+    } finally {
+      setIsSearchingCovers(false);
+    }
+  };
+
+  const handleToggleBookLock = async () => {
+    setIsLockingBook(true);
+    setErrorMessage('');
+    try {
+      const nextLocked = !isInfoLocked;
+      await db.setBookInfoLocked(liveBook.id, nextLocked);
+      setSaveSuccessMsg(
+        nextLocked
+          ? 'Info buku & cover berhasil disimpan permanen dan DIKUNCI (terlindungi dari penimpaan otomatis & sinkron ke cloud)!'
+          : 'Kunci buku dibuka. Anda kini dapat memperbarui info buku atau mencari ulang cover.'
+      );
+      setTimeout(() => setSaveSuccessMsg(''), 5000);
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Gagal mengubah status kunci buku.');
+    } finally {
+      setIsLockingBook(false);
     }
   };
 
@@ -221,10 +308,10 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          judul: book.judul,
+          judul: liveBook.judul,
           pengarang: author?.nama && author.nama !== '-' ? author.nama : '',
           penerbit: publisher?.nama && publisher.nama !== '-' ? publisher.nama : '',
-          isbn: book.isbn || '',
+          isbn: liveBook.isbn || '',
         }),
       });
       const json = await res.json();
@@ -233,6 +320,10 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
       }
 
       const info = json.data;
+      if (Array.isArray(info.coverCandidates) && info.coverCandidates.length > 0) {
+        setCoverCandidates(info.coverCandidates);
+      }
+
       const savedAuthor = db.savePengarang(
         info.pengarang || author?.nama || 'Penulis SMASA',
         info.asalPengarang || author?.asal || 'Indonesia'
@@ -254,35 +345,49 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
         sbj ||
         subjek[0];
 
-      let safeIsbn = book.isbn;
-      if (info.isbn && !dbState.buku.some((b) => b.id !== book.id && b.isbn.trim() === String(info.isbn).trim())) {
+      let safeIsbn = liveBook.isbn;
+      if (info.isbn && !dbState.buku.some((b) => b.id !== liveBook.id && b.isbn.trim() === String(info.isbn).trim())) {
         safeIsbn = String(info.isbn).trim();
       }
 
-      db.updateBook(book.id, {
-        judul: info.judul || book.judul,
-        subjudul: info.subjudul || book.subjudul || '',
+      // Always upgrade dummy/missing cover with verified authentic cover; keep existing authentic cover if already valid
+      const resolvedCoverUrl = hasRealBookCover(info.coverUrl)
+        ? info.coverUrl
+        : hasRealBookCover(liveBook.coverUrl)
+        ? liveBook.coverUrl
+        : '';
+      const resolvedCoverSource = hasRealBookCover(info.coverUrl)
+        ? info.coverSource || 'Terverifikasi'
+        : liveBook.coverSource || '';
+
+      await db.saveAndLockBook(liveBook.id, {
+        judul: info.judul || liveBook.judul,
+        subjudul: info.subjudul || liveBook.subjudul || '',
         pengarangId: savedAuthor.id,
         penerbitId: savedPublisher.id,
-        tahunTerbit: Number(info.tahunTerbit) || book.tahunTerbit || new Date().getFullYear(),
-        edisi: info.edisi || book.edisi || 'Cetakan Ke-1',
+        tahunTerbit: Number(info.tahunTerbit) || liveBook.tahunTerbit || new Date().getFullYear(),
+        edisi: info.edisi || liveBook.edisi || 'Cetakan Ke-1',
         isbn: safeIsbn,
-        klasifikasiDdc: info.klasifikasiDdc || book.klasifikasiDdc || '000',
-        kategoriId: matchedKat?.id || book.kategoriId,
-        subjekId: matchedSubj?.id || book.subjekId,
-        bahasa: info.bahasa || book.bahasa || 'Indonesia',
-        jumlahHalaman: Number(info.jumlahHalaman) || book.jumlahHalaman || 240,
-        deskripsiFisik: info.deskripsiFisik || book.deskripsiFisik || '240 hlm. ; 21 cm',
-        sumber: info.sumber || book.sumber || 'Dana BOS Reguler',
-        harga: Number(info.harga) || book.harga || 75000,
-        keterangan: info.keterangan || book.keterangan || '',
-        coverUrl: book.coverUrl || info.coverUrl || '',
+        klasifikasiDdc: info.klasifikasiDdc || liveBook.klasifikasiDdc || '000',
+        kategoriId: matchedKat?.id || liveBook.kategoriId,
+        subjekId: matchedSubj?.id || liveBook.subjekId,
+        bahasa: info.bahasa || liveBook.bahasa || 'Indonesia',
+        jumlahHalaman: Number(info.jumlahHalaman) || liveBook.jumlahHalaman || 240,
+        deskripsiFisik: info.deskripsiFisik || liveBook.deskripsiFisik || '240 hlm. ; 21 cm',
+        sumber: info.sumber || liveBook.sumber || 'Dana BOS Reguler',
+        harga: Number(info.harga) || liveBook.harga || 75000,
+        keterangan: info.keterangan || liveBook.keterangan || '',
+        coverUrl: resolvedCoverUrl,
+        coverSource: resolvedCoverSource,
       });
 
+      const coverNote = hasRealBookCover(info.coverUrl)
+        ? ` + cover asli terverifikasi (${info.coverSource || 'Sumber Resmi'})`
+        : '';
       setSaveSuccessMsg(
-        'Seluruh data bibliografi & sinopsis isi buku berhasil diperbarui dari Google Books, Open Library & Wikipedia!'
+        `Info bibliografi${coverNote} berhasil dilengkapi (akurasi ${info.matchConfidence || 'TINGGI'}), disimpan permanen & DIKUNCI ke server dan cloud!`
       );
-      setTimeout(() => setSaveSuccessMsg(''), 5000);
+      setTimeout(() => setSaveSuccessMsg(''), 6500);
     } catch (err: any) {
       setErrorMessage(err.message || 'Gagal melengkapi informasi buku otomatis.');
     } finally {
@@ -300,13 +405,26 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
               <BookOpen className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-blue-500/30 text-blue-200 border border-blue-400/30">
-                  {book.id}
+                  {liveBook.id}
                 </span>
                 <span className="text-[11px] text-blue-200">Katalog Bibliografi Perpustakaan SMASA</span>
+                {isInfoLocked && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/25 text-emerald-200 border border-emerald-400/40 text-[10px] font-bold"
+                    title={
+                      liveBook.infoLockedAt
+                        ? `Dikunci permanen oleh ${liveBook.infoLockedBy || 'Admin'} pada ${new Date(liveBook.infoLockedAt).toLocaleString('id-ID')}`
+                        : 'Info & cover buku terkunci permanen'
+                    }
+                  >
+                    <Lock className="w-2.5 h-2.5" />
+                    <span>Terkunci Permanen</span>
+                  </span>
+                )}
               </div>
-              <h3 className="font-extrabold text-base leading-snug line-clamp-1">{book.judul}</h3>
+              <h3 className="font-extrabold text-base leading-snug line-clamp-1">{liveBook.judul}</h3>
             </div>
           </div>
 
@@ -346,15 +464,15 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
             <div className="flex flex-col items-center sm:items-start shrink-0 w-full sm:w-auto">
               <div className="relative group">
                 <BookCover
-                  coverUrl={book.coverUrl}
-                  isbn={book.isbn}
-                  title={book.judul}
+                  coverUrl={liveBook.coverUrl}
+                  isbn={liveBook.isbn}
+                  title={liveBook.judul}
                   author={author?.nama}
                   category={katName}
-                  ddc={book.klasifikasiDdc}
+                  ddc={liveBook.klasifikasiDdc}
                   publisher={publisher?.nama}
-                  year={book.tahunTerbit}
-                  pdfUrl={(book as any).fileUrl || (book as any).pdfUrl || (book as any).file || (book as any).attachment}
+                  year={liveBook.tahunTerbit}
+                  pdfUrl={(liveBook as any).fileUrl || (liveBook as any).pdfUrl || (liveBook as any).file || (liveBook as any).attachment}
                   size="lg"
                   className="shadow-xl rounded-xl"
                   onClick={() => setIsZoomCover(true)}
@@ -371,33 +489,96 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
               </div>
 
               {/* Cover Status / Action */}
-              <div className="mt-3 w-full text-center sm:text-left">
-                {hasRealBookCover(book.coverUrl) ? (
+              <div className="mt-3 w-full text-center sm:text-left space-y-1.5">
+                {hasRealBookCover(liveBook.coverUrl) ? (
                   <span className="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full font-semibold inline-flex items-center gap-1">
-                    ✓ Cover Tersedia
+                    ✓ Cover Asli{liveBook.coverSource ? ` (${liveBook.coverSource})` : ''}
                   </span>
                 ) : (
                   <span className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full font-semibold inline-flex items-center gap-1">
-                    📄 Cover: Halaman Pertama Buku
+                    📄 Cover Sementara (Belum Cover Asli)
                   </span>
                 )}
 
-                {!isPublicDisplay && (
-                  <div className="mt-2">
+                {!isPublicDisplay && isAdmin && (
+                  <div className="pt-1 flex flex-col gap-1.5 items-center sm:items-start">
+                    <button
+                      type="button"
+                      disabled={isSearchingCovers}
+                      onClick={handleSearchCoversInModal}
+                      className="text-[11px] font-bold text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      {isSearchingCovers ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Search className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isSearchingCovers ? 'Mencari Cover Asli...' : 'Cari Cover Asli Sesuai Buku'}</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => {
                         setIsEditingCover(!isEditingCover);
-                        setNewCoverUrl(book.coverUrl || '');
+                        setNewCoverUrl(liveBook.coverUrl || '');
                       }}
-                      className="text-[11px] font-bold text-blue-600 hover:text-blue-800 underline flex items-center gap-1 cursor-pointer mx-auto sm:mx-0"
+                      className="text-[11px] font-bold text-blue-600 hover:text-blue-800 underline flex items-center gap-1 cursor-pointer"
                     >
                       <ImageIcon className="w-3.5 h-3.5" />
-                      <span>{isEditingCover ? 'Tutup Edit Cover' : 'Ubah URL Cover Buku'}</span>
+                      <span>{isEditingCover ? 'Tutup Edit Cover' : 'Ubah URL Cover Manual'}</span>
                     </button>
                   </div>
                 )}
               </div>
+
+              {/* Verified Authentic Cover Candidates Picker */}
+              {!isPublicDisplay && isAdmin && coverCandidates.length > 0 && (
+                <div className="mt-3 p-2.5 bg-emerald-50/70 border border-emerald-200 rounded-xl w-full max-w-[230px] space-y-2">
+                  <div className="flex items-center justify-between text-[10px] font-bold text-emerald-900">
+                    <span>Pilihan Cover Asli ({coverCandidates.length})</span>
+                    <button
+                      type="button"
+                      onClick={() => setCoverCandidates([])}
+                      className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {coverCandidates.slice(0, 6).map((cand, idx) => {
+                      const isActive = liveBook.coverUrl === cand.url;
+                      return (
+                        <button
+                          key={`${cand.url}-${idx}`}
+                          type="button"
+                          onClick={() => handleApplyCoverCandidate(cand)}
+                          className={`relative rounded-lg overflow-hidden border-2 bg-white p-0.5 transition-all cursor-pointer ${
+                            isActive
+                              ? 'border-emerald-600 ring-2 ring-emerald-400/50'
+                              : 'border-slate-200 hover:border-blue-500'
+                          }`}
+                          title={`${cand.title} (${cand.source}${cand.score ? ` • cocok ${cand.score}%` : ''})`}
+                        >
+                          <img
+                            src={cand.url}
+                            alt={cand.title}
+                            className="w-full h-16 object-cover rounded"
+                            referrerPolicy="no-referrer"
+                          />
+                          {isActive && (
+                            <span className="absolute top-0.5 right-0.5 bg-emerald-600 text-white rounded-full p-0.5">
+                              <Check className="w-2.5 h-2.5" />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[9px] text-emerald-800 leading-tight">
+                    Klik gambar untuk langsung memasang, menyimpan & mengunci cover asli.
+                  </p>
+                </div>
+              )}
 
               {/* Quick Cover Edit Form */}
               {!isPublicDisplay && isEditingCover && (
@@ -419,20 +600,20 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                       type="submit"
                       className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold shadow-xs cursor-pointer"
                     >
-                      Simpan
+                      Simpan & Kunci
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        db.updateBook(book.id, { coverUrl: '' });
+                      onClick={async () => {
+                        await db.updateBook(liveBook.id, { coverUrl: '', coverSource: '' });
                         setNewCoverUrl('');
-                        setSaveSuccessMsg('Cover berhasil diatur ke Cover Dummy sesuai judul buku!');
+                        setSaveSuccessMsg('Cover berhasil direset.');
                         setIsEditingCover(false);
                         setTimeout(() => setSaveSuccessMsg(''), 3500);
                       }}
                       className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded-lg text-[11px] font-bold cursor-pointer"
                     >
-                      Pakai Dummy Sesuai Judul
+                      Reset Cover
                     </button>
                     <button
                       type="button"
@@ -452,7 +633,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
               <div>
                 <div className="flex flex-wrap items-center gap-2 mb-1.5">
                   <span className="px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-900 font-mono font-bold text-[10px] border border-blue-200">
-                    DDC {book.klasifikasiDdc || '000'}
+                    DDC {liveBook.klasifikasiDdc || '000'}
                   </span>
                   <span
                     className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] border ${getKategoriBadgeStyle(
@@ -462,7 +643,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                     {katName}
                   </span>
                   <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 font-medium text-[10px]">
-                    Bahasa {book.bahasa || 'Indonesia'}
+                    Bahasa {liveBook.bahasa || 'Indonesia'}
                   </span>
                   <span
                     className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] border ${
@@ -481,9 +662,9 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                   )}
                 </div>
 
-                <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 leading-snug">{book.judul}</h2>
-                {book.subjudul && (
-                  <p className="text-xs text-slate-500 italic mt-0.5">{book.subjudul}</p>
+                <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 leading-snug">{liveBook.judul}</h2>
+                {liveBook.subjudul && (
+                  <p className="text-xs text-slate-500 italic mt-0.5">{liveBook.subjudul}</p>
                 )}
               </div>
 
@@ -512,7 +693,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                   <div>
                     <span className="text-slate-500 text-[11px] block">Tahun Terbit & Cetakan/Edisi</span>
                     <span className="font-semibold text-slate-800">
-                      Tahun {book.tahunTerbit || '-'} • {book.edisi || 'Cetakan ke-1'}
+                      Tahun {liveBook.tahunTerbit || '-'} • {liveBook.edisi || 'Cetakan ke-1'}
                     </span>
                   </div>
                 </div>
@@ -521,7 +702,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                   <Tag className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                   <div>
                     <span className="text-slate-500 text-[11px] block">Nomor ISBN</span>
-                    <span className="font-mono font-bold text-slate-900">{book.isbn || 'Tidak Ada ISBN'}</span>
+                    <span className="font-mono font-bold text-slate-900">{liveBook.isbn || 'Tidak Ada ISBN'}</span>
                   </div>
                 </div>
 
@@ -530,7 +711,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                   <div>
                     <span className="text-slate-500 text-[11px] block">Deskripsi Fisik & Halaman</span>
                     <span className="text-slate-800">
-                      {book.jumlahHalaman ? `${book.jumlahHalaman} halaman` : '-'} • {book.deskripsiFisik || '21 cm'}
+                      {liveBook.jumlahHalaman ? `${liveBook.jumlahHalaman} halaman` : '-'} • {liveBook.deskripsiFisik || '21 cm'}
                     </span>
                   </div>
                 </div>
@@ -540,7 +721,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                   <div>
                     <span className="text-slate-500 text-[11px] block">Sumber & Harga Buku</span>
                     <span className="text-slate-800 font-semibold">
-                      {book.sumber || 'Dana BOS Sekolah'} • Rp{(book.harga || 0).toLocaleString('id-ID')}
+                      {liveBook.sumber || 'Dana BOS Sekolah'} • Rp{(liveBook.harga || 0).toLocaleString('id-ID')}
                     </span>
                   </div>
                 </div>
@@ -562,7 +743,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                       })()}
                     </span>
                     <span className="text-slate-500 text-[10px] ml-2">
-                      • Subjek: <strong>{sbj?.nama || kat?.nama || 'Umum'}</strong> (DDC {book.klasifikasiDdc || '000'})
+                      • Subjek: <strong>{sbj?.nama || kat?.nama || 'Umum'}</strong> (DDC {liveBook.klasifikasiDdc || '000'})
                     </span>
                   </div>
                 </div>
@@ -575,35 +756,64 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                     <span>Sinopsis &amp; Ringkasan Isi Buku:</span>
                   </span>
                   {!isPublicDisplay && isAdmin && (
-                    <button
-                      type="button"
-                      disabled={isEnrichingBookInfo}
-                      onClick={handleAutoEnrichInModal}
-                      className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 shadow-2xs transition-all cursor-pointer"
-                      title="Cari otomatis data bibliografi & sinopsis isi buku dari Google Books, Open Library & Wikipedia"
-                    >
-                      {isEnrichingBookInfo ? (
-                        <RefreshCw className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Sparkles className="w-3 h-3" />
-                      )}
-                      <span>
-                        {isEnrichingBookInfo ? 'Mencari Data & Sinopsis...' : 'Perbarui Otomatis Data & Sinopsis'}
-                      </span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isEnrichingBookInfo || isInfoLocked}
+                        onClick={handleAutoEnrichInModal}
+                        className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 shadow-2xs transition-all cursor-pointer"
+                        title={
+                          isInfoLocked
+                            ? 'Buku ini terkunci permanen. Buka kunci terlebih dahulu jika ingin memperbarui otomatis.'
+                            : 'Cari otomatis data bibliografi, sinopsis & cover asli terverifikasi lalu simpan & kunci permanen'
+                        }
+                      >
+                        {isEnrichingBookInfo ? (
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3 h-3" />
+                        )}
+                        <span>
+                          {isEnrichingBookInfo
+                            ? 'Melengkapi Info & Cover...'
+                            : isInfoLocked
+                            ? 'Info Terkunci'
+                            : 'Lengkapi Info, Cover Asli & Kunci'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isLockingBook}
+                        onClick={handleToggleBookLock}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 border transition-all cursor-pointer ${
+                          isInfoLocked
+                            ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+                            : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                        }`}
+                        title={
+                          isInfoLocked
+                            ? 'Klik untuk membuka kunci jika ingin mengedit atau memperbarui info buku'
+                            : 'Simpan permanen ke server & cloud lalu kunci agar info & cover tidak hilang atau tertimpa'
+                        }
+                      >
+                        {isInfoLocked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                        <span>{isInfoLocked ? 'Buka Kunci' : 'Simpan & Kunci'}</span>
+                      </button>
+                    </div>
                   )}
                 </div>
                 <p className="leading-relaxed text-slate-600 text-justify">
-                  {book.keterangan && book.keterangan.trim()
-                    ? book.keterangan
-                    : `Buku "${book.judul}" karya ${author?.nama || 'Penulis'} (${
+                  {liveBook.keterangan && liveBook.keterangan.trim()
+                    ? liveBook.keterangan
+                    : `Buku "${liveBook.judul}" karya ${author?.nama || 'Penulis'} (${
                         publisher?.nama || 'Penerbit'
                       }, ${
-                        book.tahunTerbit || '-'
+                        liveBook.tahunTerbit || '-'
                       }) menyajikan pembahasan lengkap pada bidang ${
                         sbj?.nama || kat?.nama || 'ilmu pengetahuan dan literasi'
                       } (Klasifikasi DDC ${
-                        book.klasifikasiDdc || '000'
+                        liveBook.klasifikasiDdc || '000'
                       }) yang meliputi konsep utama, uraian materi/cerita secara mendalam, serta pengayaan wawasan bagi pembaca.`}
                 </p>
               </div>
@@ -984,11 +1194,27 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
               </button>
             )}
 
+            {!isPublicDisplay && isAdmin && (
+              <button
+                type="button"
+                disabled={isLockingBook}
+                onClick={handleToggleBookLock}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer ${
+                  isInfoLocked
+                    ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+                    : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                }`}
+              >
+                {isInfoLocked ? <ShieldCheck className="w-4 h-4" /> : <Lock className="w-3.5 h-3.5" />}
+                <span>{isInfoLocked ? 'Terkunci Permanen (Buka)' : 'Simpan & Kunci Permanen'}</span>
+              </button>
+            )}
+
             {!isPublicDisplay && onEditBook && (
               <button
                 type="button"
                 onClick={() => {
-                  onEditBook(book);
+                  onEditBook(liveBook);
                   onClose();
                 }}
                 className="px-4 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
@@ -1017,15 +1243,15 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
         >
           <div className="max-w-md w-full flex flex-col items-center" onClick={(e) => e.stopPropagation()}>
             <BookCover
-              coverUrl={book.coverUrl}
-              isbn={book.isbn}
-              title={book.judul}
+              coverUrl={liveBook.coverUrl}
+              isbn={liveBook.isbn}
+              title={liveBook.judul}
               author={author?.nama}
               category={kat?.nama}
-              ddc={book.klasifikasiDdc}
+              ddc={liveBook.klasifikasiDdc}
               publisher={publisher?.nama}
-              year={book.tahunTerbit}
-              pdfUrl={(book as any).fileUrl || (book as any).pdfUrl || (book as any).file || (book as any).attachment}
+              year={liveBook.tahunTerbit}
+              pdfUrl={(liveBook as any).fileUrl || (liveBook as any).pdfUrl || (liveBook as any).file || (liveBook as any).attachment}
               size="xl"
               className="shadow-2xl rounded-2xl"
             />

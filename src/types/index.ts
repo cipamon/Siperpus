@@ -103,6 +103,10 @@ export interface Buku {
   deskripsiFisik?: string;
   jumlahHalaman?: number;
   coverUrl?: string;
+  coverSource?: string;
+  infoLocked?: boolean;
+  infoLockedAt?: string;
+  infoLockedBy?: string;
   sumber: string;
   harga: number;
   keterangan?: string;

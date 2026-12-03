@@ -24,6 +24,9 @@ import {
   Sparkles,
   MapPin,
   X,
+  Lock,
+  Unlock,
+  ShieldCheck,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { Buku, Eksemplar, KondisiBuku, StatusEksemplar } from '../types';
@@ -112,6 +115,8 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
     deskripsiFisik: '300 hlm. ; 21 cm',
     jumlahHalaman: 300,
     coverUrl: '',
+    coverSource: '',
+    infoLocked: true,
     sumber: 'BOS Reguler',
     harga: 65000,
     keterangan: '',
@@ -119,10 +124,13 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
     lokasiRakManual: rak[0]?.namaRak || 'Rak 01 - Karya Umum',
   });
 
+  const [isSavingBook, setIsSavingBook] = useState(false);
+  const [lockingBookId, setLockingBookId] = useState<string | null>(null);
+
   // Google Cover Auto-Search states
   const [isSearchingCover, setIsSearchingCover] = useState(false);
   const [coverSearchResults, setCoverSearchResults] = useState<
-    Array<{ url: string; title: string; author: string; publisher: string; source: string }>
+    Array<{ url: string; title: string; author: string; publisher: string; source: string; score?: number }>
   >([]);
   const [coverSearchQuery, setCoverSearchQuery] = useState('');
   const [hasSearchedCover, setHasSearchedCover] = useState(false);
@@ -334,6 +342,8 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
       deskripsiFisik: '250 hlm. ; 21 cm',
       jumlahHalaman: 250,
       coverUrl: '',
+      coverSource: '',
+      infoLocked: true,
       sumber: 'BOS Reguler',
       harga: 60000,
       keterangan: '',
@@ -381,6 +391,8 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
       deskripsiFisik: b.deskripsiFisik || '',
       jumlahHalaman: b.jumlahHalaman || 0,
       coverUrl: b.coverUrl || '',
+      coverSource: b.coverSource || '',
+      infoLocked: b.infoLocked !== false ? true : false,
       sumber: b.sumber,
       harga: b.harga,
       keterangan: b.keterangan || '',
@@ -465,6 +477,7 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
       const resolvedRakId = resolveRakByNameOrDdc(info.lokasiRak, info.klasifikasiDdc, formBook.rakId);
       const resolvedRakObj = rak.find((r) => r.id === resolvedRakId);
 
+      const hasVerifiedIncomingCover = hasRealBookCover(info.coverUrl);
       setFormBook((prev) => ({
         ...prev,
         judul: info.judul || prev.judul,
@@ -487,19 +500,34 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
         sumber: info.sumber || prev.sumber || 'Dana BOS Reguler',
         harga: Number(info.harga) || prev.harga || 75000,
         keterangan: info.keterangan || prev.keterangan,
-        coverUrl: prev.coverUrl || info.coverUrl || '',
+        coverUrl: hasVerifiedIncomingCover
+          ? info.coverUrl
+          : hasRealBookCover(prev.coverUrl)
+          ? prev.coverUrl
+          : '',
+        coverSource: hasVerifiedIncomingCover ? String(info.coverSource || 'Terverifikasi') : prev.coverSource,
+        infoLocked: true,
         rakId: resolvedRakId,
         lokasiRakManual: resolvedRakObj?.namaRak || info.lokasiRak || prev.lokasiRakManual,
       }));
+
+      if (Array.isArray(info.coverCandidates) && info.coverCandidates.length > 0) {
+        setCoverSearchResults(info.coverCandidates);
+        setHasSearchedCover(true);
+      }
 
       if (Array.isArray(info.groundingSources)) {
         setFormGroundingSources(info.groundingSources);
       }
 
+      const coverNote = hasVerifiedIncomingCover
+        ? ` + Cover Asli (${info.coverSource || 'Terverifikasi'})`
+        : ' (Cover asli belum ditemukan, Anda bisa pilih manual)';
+      const confNote = info.matchConfidence ? ` [Kecocokan: ${info.matchConfidence}]` : '';
       setSuccessMessage(
-        `Informasi lengkap buku "${info.judul}" (Pengarang, Penerbit, Tahun, Cetakan, ISBN, Sumber, Harga, Sinopsis & Lokasi Rak) berhasil dilengkapi otomatis!`
+        `Info lengkap buku "${info.judul}"${coverNote}${confNote} berhasil dilengkapi! Klik "Simpan & Kunci Buku" untuk menyimpan permanen.`
       );
-      setTimeout(() => setSuccessMessage(''), 5000);
+      setTimeout(() => setSuccessMessage(''), 6000);
     } catch (err: any) {
       setErrorMessage(err.message || 'Gagal mencari informasi buku otomatis.');
     } finally {
@@ -507,29 +535,45 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
     }
   };
 
-  // Automatic search & immediate database update for a single book row (Admin button)
-  const handleAutoSearchSingleBookInfo = async (targetBook: Buku, silent = false): Promise<boolean> => {
-    setSearchingInfoBookId(targetBook.id);
+  // Automatic search & immediate save+lock for a single book row (Admin button)
+  const handleAutoSearchSingleBookInfo = async (
+    targetBook: Buku,
+    silent = false,
+    skipIfLocked = false
+  ): Promise<boolean> => {
+    const latestBook = db.getState().buku.find((b) => b.id === targetBook.id) || targetBook;
+    if (latestBook.infoLocked) {
+      if (skipIfLocked) return false;
+      if (!silent) {
+        setErrorMessage(
+          `Buku "${latestBook.judul}" sudah Terkunci Permanen agar info & covernya tidak hilang/berubah. Buka kunci terlebih dahulu jika ingin memperbarui ulang.`
+        );
+        setTimeout(() => setErrorMessage(''), 5000);
+      }
+      return false;
+    }
+
+    setSearchingInfoBookId(latestBook.id);
     if (!silent) setErrorMessage('');
     try {
-      const currentAuthor = pengarang.find((p) => p.id === targetBook.pengarangId)?.nama || '';
-      const currentPublisher = penerbit.find((p) => p.id === targetBook.penerbitId)?.nama || '';
+      const currentAuthor = pengarang.find((p) => p.id === latestBook.pengarangId)?.nama || '';
+      const currentPublisher = penerbit.find((p) => p.id === latestBook.penerbitId)?.nama || '';
 
       const res = await fetch('/api/search-book-info', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          judul: targetBook.judul,
+          judul: latestBook.judul,
           pengarang: currentAuthor !== '-' ? currentAuthor : '',
           penerbit: currentPublisher !== '-' ? currentPublisher : '',
-          isbn: targetBook.isbn || '',
+          isbn: latestBook.isbn || '',
         }),
       });
 
       const json = await res.json();
       if (!res.ok || !json.success || !json.data) {
         if (!silent) {
-          setErrorMessage(json.error || `Gagal melengkapi informasi buku "${targetBook.judul}".`);
+          setErrorMessage(json.error || `Gagal melengkapi informasi buku "${latestBook.judul}".`);
         }
         return false;
       }
@@ -546,7 +590,7 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
 
       const matchedKat =
         kategori.find((k) => k.nama.toLowerCase().includes(String(info.kategori || '').toLowerCase())) ||
-        kategori.find((k) => k.id === targetBook.kategoriId) ||
+        kategori.find((k) => k.id === latestBook.kategoriId) ||
         kategori[0];
       const matchedSubj =
         subjek.find(
@@ -554,38 +598,63 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
             s.kodeDdc === info.klasifikasiDdc ||
             s.nama.toLowerCase().includes(String(info.subjek || '').toLowerCase())
         ) ||
-        subjek.find((s) => s.id === targetBook.subjekId) ||
+        subjek.find((s) => s.id === latestBook.subjekId) ||
         subjek[0];
 
       // Avoid duplicate ISBN conflict if another book already has that ISBN
-      let safeIsbn = targetBook.isbn;
-      if (info.isbn && !buku.some((b) => b.id !== targetBook.id && b.isbn.trim() === String(info.isbn).trim())) {
-        safeIsbn = String(info.isbn).trim();
+      let safeIsbn = latestBook.isbn;
+      const candidateIsbn = String(info.isbn || '').trim();
+      if (
+        candidateIsbn &&
+        !db.getState().buku.some((b) => b.id !== latestBook.id && b.isbn.trim() === candidateIsbn)
+      ) {
+        safeIsbn = candidateIsbn;
       }
 
-      const updatedBook = db.updateBook(targetBook.id, {
-        judul: info.judul || targetBook.judul,
-        subjudul: info.subjudul || targetBook.subjudul || '',
+      const hasVerifiedIncomingCover = hasRealBookCover(info.coverUrl);
+      const nextCoverUrl = hasVerifiedIncomingCover
+        ? info.coverUrl
+        : hasRealBookCover(latestBook.coverUrl)
+        ? latestBook.coverUrl
+        : '';
+      const nextCoverSource = hasVerifiedIncomingCover
+        ? String(info.coverSource || 'Terverifikasi')
+        : latestBook.coverSource;
+
+      const updatePayload: Partial<Buku> = {
+        judul: info.judul || latestBook.judul,
+        subjudul: info.subjudul || latestBook.subjudul || '',
         pengarangId: savedAuthor.id,
         penerbitId: savedPublisher.id,
-        tahunTerbit: Number(info.tahunTerbit) || targetBook.tahunTerbit || new Date().getFullYear(),
-        edisi: info.edisi || targetBook.edisi || 'Cetakan 1',
+        tahunTerbit: Number(info.tahunTerbit) || latestBook.tahunTerbit || new Date().getFullYear(),
+        edisi: info.edisi || latestBook.edisi || 'Cetakan 1',
         isbn: safeIsbn,
-        klasifikasiDdc: info.klasifikasiDdc || targetBook.klasifikasiDdc || '000',
-        kategoriId: matchedKat?.id || targetBook.kategoriId,
-        subjekId: matchedSubj?.id || targetBook.subjekId,
-        bahasa: info.bahasa || targetBook.bahasa || 'Indonesia',
-        jumlahHalaman: Number(info.jumlahHalaman) || targetBook.jumlahHalaman || 240,
-        deskripsiFisik: info.deskripsiFisik || targetBook.deskripsiFisik || '240 hlm. ; 21 cm',
-        sumber: info.sumber || targetBook.sumber || 'Dana BOS Reguler',
-        harga: Number(info.harga) || targetBook.harga || 75000,
-        keterangan: info.keterangan || targetBook.keterangan || '',
-        coverUrl: targetBook.coverUrl || info.coverUrl || '',
-      });
+        klasifikasiDdc: info.klasifikasiDdc || latestBook.klasifikasiDdc || '000',
+        kategoriId: matchedKat?.id || latestBook.kategoriId,
+        subjekId: matchedSubj?.id || latestBook.subjekId,
+        bahasa: info.bahasa || latestBook.bahasa || 'Indonesia',
+        jumlahHalaman: Number(info.jumlahHalaman) || latestBook.jumlahHalaman || 240,
+        deskripsiFisik: info.deskripsiFisik || latestBook.deskripsiFisik || '240 hlm. ; 21 cm',
+        sumber: info.sumber || latestBook.sumber || 'Dana BOS Reguler',
+        harga: Number(info.harga) || latestBook.harga || 75000,
+        keterangan: info.keterangan || latestBook.keterangan || '',
+        coverUrl: nextCoverUrl,
+        ...(nextCoverSource ? { coverSource: nextCoverSource } : {}),
+      };
+
+      const actorName = db.getState().currentUser?.nama || 'Admin Perpustakaan';
+      const updatedBook = silent
+        ? db.updateBook(latestBook.id, {
+            ...updatePayload,
+            infoLocked: true,
+            infoLockedAt: new Date().toISOString(),
+            infoLockedBy: actorName,
+          })
+        : await db.saveAndLockBook(latestBook.id, updatePayload);
 
       // Update or create physical exemplar location so rack location is always displayed in catalog
       const resolvedRakId = resolveRakByNameOrDdc(info.lokasiRak, updatedBook.klasifikasiDdc);
-      const existingCopies = db.getState().eksemplar.filter((e) => e.bukuId === targetBook.id);
+      const existingCopies = db.getState().eksemplar.filter((e) => e.bukuId === latestBook.id);
       if (existingCopies.length > 0) {
         existingCopies.forEach((ex) => {
           db.updateExemplar(ex.id, {
@@ -597,7 +666,7 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
         });
       } else {
         db.addExemplarsBatch(
-          targetBook.id,
+          latestBook.id,
           2,
           resolvedRakId,
           updatedBook.tahunTerbit || new Date().getFullYear(),
@@ -607,15 +676,25 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
         );
       }
 
-      if (viewingDetailBook && viewingDetailBook.id === targetBook.id) {
-        setViewingDetailBook(db.getState().buku.find((b) => b.id === targetBook.id) || updatedBook);
+      if (!silent) {
+        await db.pushToServer(true).catch(() => {});
+        await db.pushToFirestore(false).catch(() => {});
+      }
+
+      if (viewingDetailBook && viewingDetailBook.id === latestBook.id) {
+        setViewingDetailBook(db.getState().buku.find((b) => b.id === latestBook.id) || updatedBook);
       }
 
       if (!silent) {
+        const coverInfoText = hasVerifiedIncomingCover
+          ? ` & cover asli (${nextCoverSource})`
+          : hasRealBookCover(updatedBook.coverUrl)
+          ? ' (cover asli dipertahankan)'
+          : '';
         setSuccessMessage(
-          `Informasi lengkap buku "${updatedBook.judul}" (Pengarang, Penerbit, Tahun, Cetakan, ISBN, Sumber, Harga, Sinopsis & Lokasi Rak) berhasil diperbarui otomatis!`
+          `Info lengkap buku "${updatedBook.judul}"${coverInfoText} berhasil disimpan & DIKUNCI PERMANEN ke server & cloud!`
         );
-        setTimeout(() => setSuccessMessage(''), 5000);
+        setTimeout(() => setSuccessMessage(''), 6000);
       }
       return true;
     } catch (err: any) {
@@ -628,14 +707,67 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
     }
   };
 
+  const handleToggleBookLock = async (b: Buku) => {
+    setLockingBookId(b.id);
+    setErrorMessage('');
+    try {
+      const nextLocked = !b.infoLocked;
+      await db.setBookInfoLocked(b.id, nextLocked);
+      setSuccessMessage(
+        nextLocked
+          ? `Buku "${b.judul}" berhasil DIKUNCI PERMANEN dan disinkronkan ke server & cloud.`
+          : `Kunci buku "${b.judul}" dibuka. Data & cover kini dapat diperbarui ulang.`
+      );
+      setTimeout(() => setSuccessMessage(''), 4000);
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Gagal mengubah status kunci buku.');
+    } finally {
+      setLockingBookId(null);
+    }
+  };
+
+  const handleBulkLockSelectedBooks = async () => {
+    if (selectedBookIds.length === 0) return;
+    const actorName = db.getState().currentUser?.nama || 'Admin Perpustakaan';
+    const now = new Date().toISOString();
+    let lockedCount = 0;
+    selectedBookIds.forEach((id) => {
+      const target = db.getState().buku.find((b) => b.id === id);
+      if (target) {
+        db.updateBook(id, {
+          infoLocked: true,
+          infoLockedAt: now,
+          infoLockedBy: actorName,
+        });
+        lockedCount++;
+      }
+    });
+    await db.pushToServer(true).catch(() => {});
+    await db.pushToFirestore(false).catch(() => {});
+    setSuccessMessage(
+      `${lockedCount} buku terpilih berhasil DIKUNCI PERMANEN & disinkronkan online agar info dan cover tidak hilang/tertimpa.`
+    );
+    setTimeout(() => setSuccessMessage(''), 5000);
+  };
+
   // Bulk automatic book metadata search for selected or all books (Admin)
   const handleBulkAutoSearchBookInfo = async (onlySelected: boolean) => {
-    const targets = onlySelected
+    const rawTargets = onlySelected
       ? buku.filter((b) => selectedBookIds.includes(b.id))
       : filteredBuku;
 
-    if (targets.length === 0) {
+    if (rawTargets.length === 0) {
       setErrorMessage('Tidak ada buku yang dipilih untuk dilengkapi informasinya.');
+      return;
+    }
+
+    const targets = rawTargets.filter((b) => !b.infoLocked);
+    const skippedLocked = rawTargets.length - targets.length;
+    if (targets.length === 0) {
+      setSuccessMessage(
+        `Seluruh ${rawTargets.length} buku sudah Terkunci Permanen & terlindungi dari penimpaan otomatis.`
+      );
+      setTimeout(() => setSuccessMessage(''), 5000);
       return;
     }
 
@@ -645,27 +777,42 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
 
     for (let i = 0; i < targets.length; i++) {
       setBulkInfoProgress({ current: i + 1, total: targets.length, updated: updatedCount });
-      const ok = await handleAutoSearchSingleBookInfo(targets[i], true);
+      const ok = await handleAutoSearchSingleBookInfo(targets[i], true, true);
       if (ok) {
         updatedCount++;
         setBulkInfoProgress({ current: i + 1, total: targets.length, updated: updatedCount });
       }
+      // Periodic cloud & server checkpoint every 5 books so progress is never lost
+      if ((i + 1) % 5 === 0) {
+        await db.pushToServer(true).catch(() => {});
+        await db.pushToFirestore(false).catch(() => {});
+      }
     }
 
+    await db.pushToServer(true).catch(() => {});
+    await db.pushToFirestore(false).catch(() => {});
     setIsBulkSearchingInfo(false);
+    const lockedNote = skippedLocked > 0 ? ` (${skippedLocked} buku terkunci dilewati agar aman)` : '';
     setSuccessMessage(
-      `Pencarian Informasi Buku Otomatis Selesai! ${updatedCount} dari ${targets.length} judul buku telah dilengkapi (Pengarang, Penerbit, Tahun, Cetakan, ISBN, Sumber, Harga, Sinopsis & Lokasi Rak).`
+      `Pencarian Info & Cover Asli Selesai! ${updatedCount} dari ${targets.length} buku berhasil dilengkapi, disimpan & DIKUNCI PERMANEN ke cloud${lockedNote}.`
     );
-    setTimeout(() => setSuccessMessage(''), 6000);
+    setTimeout(() => setSuccessMessage(''), 6500);
   };
 
-  const handleSearchGoogleCover = async (customQuery?: string) => {
+  const handleSearchGoogleCover = async (
+    customQuery?: string,
+    bookContext?: { title?: string; author?: string; publisher?: string; isbn?: string; applyToForm?: boolean }
+  ) => {
+    const titleParam = (bookContext?.title ?? formBook.judul ?? '').trim();
+    const authorParam = (bookContext?.author ?? formBook.pengarangManual ?? '').trim();
+    const publisherParam = (bookContext?.publisher ?? formBook.penerbitManual ?? '').trim();
+    const isbnParam = (bookContext?.isbn ?? formBook.isbn ?? '').trim();
     const queryToUse =
       (customQuery !== undefined ? customQuery : coverSearchQuery).trim() ||
-      `${formBook.judul} ${formBook.pengarangManual}`.trim();
+      `${titleParam} ${authorParam}`.trim();
 
-    if (!queryToUse && !formBook.isbn.trim()) {
-      setErrorMessage('Masukkan Judul Buku, Pengarang, atau ISBN terlebih dahulu untuk mencari cover otomatis.');
+    if (!queryToUse && !isbnParam && !titleParam) {
+      setErrorMessage('Masukkan Judul Buku, Pengarang, atau ISBN terlebih dahulu untuk mencari cover asli.');
       return;
     }
 
@@ -673,19 +820,30 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
     setHasSearchedCover(true);
     setErrorMessage('');
     try {
-      const res = await fetch(
-        `/api/search-book-cover?q=${encodeURIComponent(queryToUse)}&isbn=${encodeURIComponent(formBook.isbn.trim())}`
-      );
+      const params = new URLSearchParams();
+      if (queryToUse) params.set('q', queryToUse);
+      if (titleParam) params.set('title', titleParam);
+      if (authorParam && authorParam !== '-') params.set('author', authorParam);
+      if (publisherParam && publisherParam !== '-') params.set('publisher', publisherParam);
+      if (isbnParam) params.set('isbn', isbnParam);
+
+      const res = await fetch(`/api/search-book-cover?${params.toString()}`);
       if (res.ok) {
         const json = await res.json();
         const items = Array.isArray(json.results) ? json.results : [];
         setCoverSearchResults(items);
-        if (items.length > 0 && !formBook.coverUrl) {
-          setFormBook((prev) => ({ ...prev, coverUrl: items[0].url }));
+        const shouldApplyToForm = bookContext?.applyToForm !== false;
+        if (shouldApplyToForm && items.length > 0 && !hasRealBookCover(formBook.coverUrl)) {
+          setFormBook((prev) => ({
+            ...prev,
+            coverUrl: items[0].url,
+            coverSource: items[0].source || 'Terverifikasi',
+            infoLocked: true,
+          }));
         }
       }
     } catch (err) {
-      console.error('Failed to search Google cover:', err);
+      console.error('Failed to search authentic book cover:', err);
     } finally {
       setIsSearchingCover(false);
     }
@@ -693,28 +851,41 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
 
   const handleAutoFetchCoverForBook = async (b: Buku) => {
     const authorName = pengarang.find((p) => p.id === b.pengarangId)?.nama || '';
-    const q = `${b.judul} ${authorName}`.trim();
+    const publisherName = penerbit.find((p) => p.id === b.penerbitId)?.nama || '';
+    const q = `${b.judul} ${authorName !== '-' ? authorName : ''}`.trim();
     setIsSearchingCover(true);
     setErrorMessage('');
     try {
-      const res = await fetch(
-        `/api/search-book-cover?q=${encodeURIComponent(q)}&isbn=${encodeURIComponent(b.isbn || '')}`
-      );
+      const params = new URLSearchParams({
+        q,
+        title: b.judul,
+        ...(authorName && authorName !== '-' ? { author: authorName } : {}),
+        ...(publisherName && publisherName !== '-' ? { publisher: publisherName } : {}),
+        ...(b.isbn ? { isbn: b.isbn } : {}),
+      });
+      const res = await fetch(`/api/search-book-cover?${params.toString()}`);
       if (res.ok) {
         const json = await res.json();
         const items = Array.isArray(json.results) ? json.results : [];
         if (items.length > 0) {
-          db.updateBook(b.id, { coverUrl: items[0].url });
-          setSuccessMessage(`Cover otomatis dari Google berhasil diterapkan untuk buku "${b.judul}"!`);
-          setTimeout(() => setSuccessMessage(''), 4000);
+          await db.saveAndLockBook(b.id, {
+            coverUrl: items[0].url,
+            coverSource: items[0].source || 'Terverifikasi',
+          });
+          setSuccessMessage(
+            `Cover asli (${items[0].source || 'Terverifikasi'}) berhasil dipasang & DIKUNCI PERMANEN untuk buku "${b.judul}"!`
+          );
+          setTimeout(() => setSuccessMessage(''), 5000);
           return items;
         } else {
-          setErrorMessage(`Cover untuk "${b.judul}" belum ditemukan di Google Books / Open Library.`);
-          setTimeout(() => setErrorMessage(''), 4000);
+          setErrorMessage(
+            `Cover asli yang benar-benar sesuai untuk "${b.judul}" belum ditemukan di SIBI / Google Books / Open Library / Wikipedia.`
+          );
+          setTimeout(() => setErrorMessage(''), 4500);
         }
       }
     } catch (err: any) {
-      setErrorMessage(err.message || 'Gagal mencari cover otomatis.');
+      setErrorMessage(err.message || 'Gagal mencari cover asli.');
     } finally {
       setIsSearchingCover(false);
     }
@@ -722,15 +893,23 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
   };
 
   const handleBulkAutoFetchCovers = async (onlyMissing: boolean, onlySelected = false) => {
-    const targets = onlySelected
+    const rawTargets = onlySelected
       ? buku.filter((b) => selectedBookIds.includes(b.id))
       : onlyMissing
       ? buku.filter((b) => !hasRealBookCover(b.coverUrl))
       : buku;
 
+    // Never overwrite books that are already locked AND have a real verified cover
+    const targets = rawTargets.filter((b) => !(b.infoLocked && hasRealBookCover(b.coverUrl)));
+    const skippedLocked = rawTargets.length - targets.length;
+
     if (targets.length === 0) {
-      setSuccessMessage('Seluruh buku sudah memiliki cover asli.');
-      setTimeout(() => setSuccessMessage(''), 4000);
+      setSuccessMessage(
+        skippedLocked > 0
+          ? `Seluruh ${skippedLocked} buku sudah memiliki cover asli dan Terkunci Permanen.`
+          : 'Seluruh buku sudah memiliki cover asli.'
+      );
+      setTimeout(() => setSuccessMessage(''), 4500);
       return;
     }
 
@@ -738,6 +917,7 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
     setBulkCoverProgress({ current: 0, total: targets.length, updated: 0 });
     let updatedCount = 0;
     const BATCH_SIZE = 10;
+    const actorName = db.getState().currentUser?.nama || 'Admin Perpustakaan';
 
     for (let i = 0; i < targets.length; i += BATCH_SIZE) {
       const chunk = targets.slice(i, i + BATCH_SIZE);
@@ -756,6 +936,7 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
               id: targetBook.id,
               title: targetBook.judul,
               author: pengarang.find((p) => p.id === targetBook.pengarangId)?.nama || '',
+              publisher: penerbit.find((p) => p.id === targetBook.penerbitId)?.nama || '',
               isbn: targetBook.isbn || '',
             })),
           }),
@@ -763,10 +944,17 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
         if (res.ok) {
           const json = await res.json();
           const coversMap = json?.covers || {};
+          const now = new Date().toISOString();
           for (const targetBook of chunk) {
             const matched = coversMap[targetBook.id];
-            if (matched?.url) {
-              db.updateBook(targetBook.id, { coverUrl: matched.url });
+            if (matched?.url && hasRealBookCover(matched.url)) {
+              db.updateBook(targetBook.id, {
+                coverUrl: matched.url,
+                coverSource: matched.source || 'Terverifikasi',
+                infoLocked: true,
+                infoLockedAt: now,
+                infoLockedBy: actorName,
+              });
               updatedCount++;
             }
           }
@@ -777,14 +965,21 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
           });
         }
       } catch {}
+
+      if (((i / BATCH_SIZE) + 1) % 2 === 0) {
+        await db.pushToServer(true).catch(() => {});
+        await db.pushToFirestore(false).catch(() => {});
+      }
     }
 
     await db.pushToServer(true).catch(() => {});
+    await db.pushToFirestore(false).catch(() => {});
     setIsBulkFetchingCovers(false);
+    const lockedNote = skippedLocked > 0 ? ` (${skippedLocked} buku terkunci dilewati agar tetap aman)` : '';
     setSuccessMessage(
-      `Pencarian Cover Asli Massal Selesai! Berhasil menemukan & memasang cover asli untuk ${updatedCount} dari ${targets.length} judul buku.`
+      `Pencarian Cover Asli Massal Selesai! Berhasil memasang & MENGUNCI PERMANEN cover asli untuk ${updatedCount} dari ${targets.length} judul buku${lockedNote}.`
     );
-    setTimeout(() => setSuccessMessage(''), 6000);
+    setTimeout(() => setSuccessMessage(''), 6500);
   };
 
   const handleImportCoversFromPublicPage = async () => {
@@ -793,9 +988,9 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
     try {
       const syncRes = await db.syncFromPublishedApp();
       const currentBooks = db.getState().buku;
-      const withCover = currentBooks.filter((b) => b.coverUrl && b.coverUrl.trim()).length;
+      const withCover = currentBooks.filter((b) => hasRealBookCover(b.coverUrl)).length;
       setSuccessMessage(
-        `Impor Cover dari Halaman Publik berhasil! ${withCover} dari ${currentBooks.length} judul buku telah memiliki cover tersimpan (${syncRes.message}).`
+        `Impor Cover dari Halaman Publik berhasil! ${withCover} dari ${currentBooks.length} judul buku telah memiliki cover asli tersimpan (${syncRes.message}).`
       );
       setTimeout(() => setSuccessMessage(''), 6000);
     } catch (err: any) {
@@ -805,9 +1000,10 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
     }
   };
 
-  const handleSavePermanentCoversForAllBooks = () => {
+  const handleSavePermanentCoversForAllBooks = async () => {
     let savedCount = 0;
     buku.forEach((b) => {
+      if (b.infoLocked || hasRealBookCover(b.coverUrl)) return;
       if (!b.coverUrl || !b.coverUrl.trim()) {
         const authorName = pengarang.find((p) => p.id === b.pengarangId)?.nama || 'Perpustakaan SMASA';
         const katName = kategori.find((k) => k.id === b.kategoriId)?.nama || 'Koleksi Buku';
@@ -822,14 +1018,16 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
         savedCount++;
       }
     });
-    const totalWithCover = db.getState().buku.filter((b) => b.coverUrl && b.coverUrl.trim()).length;
+    await db.pushToServer(true).catch(() => {});
+    await db.pushToFirestore(false).catch(() => {});
+    const totalWithReal = db.getState().buku.filter((b) => hasRealBookCover(b.coverUrl)).length;
     setSuccessMessage(
-      `Berhasil menyimpan permanen seluruh cover buku! (${savedCount} cover baru disimpan, total ${totalWithCover} buku siap diunduh/diimpor beserta covernya).`
+      `Berhasil menyimpan permanen cover buku! (${savedCount} fallback dibuat untuk buku tanpa cover; ${totalWithReal} buku dengan cover asli tetap terlindungi).`
     );
     setTimeout(() => setSuccessMessage(''), 6000);
   };
 
-  const handleSaveBook = (e: React.FormEvent) => {
+  const handleSaveBook = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
 
@@ -838,6 +1036,7 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
       return;
     }
 
+    setIsSavingBook(true);
     try {
       const resolvedPengarang = formBook.pengarangManual.trim()
         ? db.savePengarang(formBook.pengarangManual.trim(), formBook.asalPengarang || 'Indonesia')
@@ -847,6 +1046,8 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
         ? db.savePenerbit(formBook.penerbitManual.trim(), formBook.kotaPenerbit || 'Jakarta')
         : penerbit.find((p) => p.id === formBook.penerbitId) || db.savePenerbit('Penerbit SMASA', 'Jakarta');
 
+      const actorName = db.getState().currentUser?.nama || 'Admin Perpustakaan';
+      const now = new Date().toISOString();
       const payloadToSave = {
         isbn: formBook.isbn,
         judul: formBook.judul,
@@ -862,6 +1063,10 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
         deskripsiFisik: formBook.deskripsiFisik,
         jumlahHalaman: formBook.jumlahHalaman,
         coverUrl: formBook.coverUrl,
+        ...(formBook.coverSource ? { coverSource: formBook.coverSource } : {}),
+        infoLocked: formBook.infoLocked,
+        infoLockedAt: formBook.infoLocked ? now : undefined,
+        infoLockedBy: formBook.infoLocked ? actorName : undefined,
         sumber: formBook.sumber,
         harga: formBook.harga,
         keterangan: formBook.keterangan,
@@ -892,7 +1097,13 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
             'BAIK'
           );
         }
-        setSuccessMessage(`Buku "${formBook.judul}" beserta informasi & lokasi raknya berhasil diperbarui.`);
+        await db.pushToServer(true).catch(() => {});
+        await db.pushToFirestore(false).catch(() => {});
+        setSuccessMessage(
+          formBook.infoLocked
+            ? `Buku "${formBook.judul}" berhasil disimpan, DIKUNCI PERMANEN & disinkronkan ke server & cloud!`
+            : `Buku "${formBook.judul}" beserta informasi & lokasi raknya berhasil diperbarui.`
+        );
       } else {
         const created = db.saveBook(payloadToSave);
         db.addExemplarsBatch(
@@ -904,12 +1115,20 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
           formBook.harga || 75000,
           'BAIK'
         );
-        setSuccessMessage(`Buku "${created.judul}" berhasil disimpan beserta eksemplar & lokasi raknya.`);
+        await db.pushToServer(true).catch(() => {});
+        await db.pushToFirestore(false).catch(() => {});
+        setSuccessMessage(
+          formBook.infoLocked
+            ? `Buku "${created.judul}" berhasil disimpan, DIKUNCI PERMANEN & disinkronkan ke server & cloud!`
+            : `Buku "${created.judul}" berhasil disimpan beserta eksemplar & lokasi raknya.`
+        );
       }
       setIsBookModalOpen(false);
-      setTimeout(() => setSuccessMessage(''), 4000);
+      setTimeout(() => setSuccessMessage(''), 5000);
     } catch (err: any) {
       setErrorMessage(err.message || 'Gagal menyimpan buku.');
+    } finally {
+      setIsSavingBook(false);
     }
   };
 
@@ -1213,6 +1432,15 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
               <span>Cari Cover Asli Massal ({selectedBookIds.length} Buku)</span>
             </button>
             <button
+              type="button"
+              onClick={handleBulkLockSelectedBooks}
+              className="px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-lg shadow-xs flex items-center gap-1 cursor-pointer"
+              title="Kunci permanen info & cover buku terpilih agar tidak hilang atau tertimpa sinkronisasi"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Kunci Permanen ({selectedBookIds.length})</span>
+            </button>
+            <button
               onClick={() => handleExportBooks('xlsx', true)}
               className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-xs flex items-center gap-1"
             >
@@ -1429,6 +1657,24 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                               <span>ID: {b.id}</span>
                               <span>•</span>
                               <span>ISBN: {b.isbn || '-'}</span>
+                              {b.infoLocked && (
+                                <span
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-sans font-bold text-[9px] border border-emerald-200"
+                                  title={`Terkunci Permanen${b.infoLockedBy ? ` oleh ${b.infoLockedBy}` : ''} — terlindungi dari penimpaan otomatis`}
+                                >
+                                  <Lock className="w-2.5 h-2.5" />
+                                  <span>Terkunci</span>
+                                </span>
+                              )}
+                              {hasRealBookCover(b.coverUrl) && (
+                                <span
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-sans font-bold text-[9px] border border-blue-200"
+                                  title={b.coverSource ? `Sumber cover asli: ${b.coverSource}` : 'Cover Asli Terverifikasi'}
+                                >
+                                  <ShieldCheck className="w-2.5 h-2.5" />
+                                  <span>Cover Asli</span>
+                                </span>
+                              )}
                               <span>•</span>
                               <button
                                 type="button"
@@ -1476,13 +1722,38 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             type="button"
-                            disabled={isSearchingRowInfo || isBulkSearchingInfo}
+                            disabled={isSearchingRowInfo || isBulkSearchingInfo || Boolean(b.infoLocked)}
                             onClick={() => handleAutoSearchSingleBookInfo(b)}
-                            className="px-2 py-1 bg-violet-50 hover:bg-violet-100 disabled:opacity-50 text-violet-700 border border-violet-200 rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                            title="Khusus Admin: Cari & Lengkapi Otomatis Informasi Buku (Judul, Pengarang, Penerbit, Tahun Terbit, Cetakan, ISBN, Sumber, Harga, Sinopsis & Lokasi Rak)"
+                            className={`px-2 py-1 rounded text-[11px] font-bold flex items-center gap-1 transition-colors border ${
+                              b.infoLocked
+                                ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                                : 'bg-violet-50 hover:bg-violet-100 disabled:opacity-50 text-violet-700 border-violet-200 cursor-pointer'
+                            }`}
+                            title={
+                              b.infoLocked
+                                ? 'Buku sudah Terkunci Permanen. Klik ikon kunci untuk membuka jika ingin mencari ulang.'
+                                : 'Cari & lengkapi otomatis info lengkap + cover asli, lalu langsung simpan & kunci permanen'
+                            }
                           >
                             <Sparkles className={`w-3 h-3 ${isSearchingRowInfo ? 'animate-spin' : ''}`} />
-                            <span>{isSearchingRowInfo ? 'Mencari...' : 'Cari Info'}</span>
+                            <span>{isSearchingRowInfo ? 'Mencari...' : b.infoLocked ? 'Terkunci' : 'Cari Info'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={lockingBookId === b.id}
+                            onClick={() => handleToggleBookLock(b)}
+                            className={`p-1.5 rounded cursor-pointer transition-colors ${
+                              b.infoLocked
+                                ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'
+                                : 'text-slate-500 hover:text-emerald-700 hover:bg-emerald-50'
+                            }`}
+                            title={
+                              b.infoLocked
+                                ? 'Terkunci Permanen (Klik untuk membuka kunci)'
+                                : 'Kunci Permanen data & cover buku ini agar tidak hilang'
+                            }
+                          >
+                            {b.infoLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
                           </button>
                           <button
                             onClick={() => setViewingDetailBook(b)}
@@ -1810,14 +2081,20 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                           <div className="min-w-0">
                             <div className="font-bold text-xs text-slate-900 truncate">{b.judul}</div>
                             <div className="text-[11px] text-slate-500 truncate">{author}</div>
-                            <div className="mt-1 flex items-center gap-1.5">
-                              {b.coverUrl ? (
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              {hasRealBookCover(b.coverUrl) ? (
                                 <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[9px] font-bold">
-                                  Cover Terpasang
+                                  Cover Asli{b.coverSource ? ` • ${b.coverSource}` : ''}
                                 </span>
                               ) : (
                                 <span className="px-1.5 py-0.5 bg-amber-100 text-amber-800 rounded text-[9px] font-bold">
-                                  Cover Dummy Otomatis
+                                  Belum Cover Asli
+                                </span>
+                              )}
+                              {b.infoLocked && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-blue-100 text-blue-800 rounded text-[9px] font-bold">
+                                  <Lock className="w-2.5 h-2.5" />
+                                  <span>Terkunci</span>
                                 </span>
                               )}
                             </div>
@@ -1862,29 +2139,52 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                   );
                 }
                 const activeAuthor = pengarang.find((p) => p.id === activeBook.pengarangId)?.nama || '-';
+                const activePublisher = penerbit.find((p) => p.id === activeBook.penerbitId)?.nama || '-';
                 const activeKat = resolveBookKategoriName(activeBook, kategori);
 
                 return (
                   <>
                     <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
                       <div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
-                          Pencarian Cover Buku Terpilih
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                            Pencarian Cover Asli Terverifikasi
+                          </span>
+                          {activeBook.infoLocked && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                              <Lock className="w-2.5 h-2.5" />
+                              <span>Terkunci Permanen</span>
+                            </span>
+                          )}
+                        </div>
                         <h4 className="font-extrabold text-sm text-slate-900">{activeBook.judul}</h4>
                         <p className="text-xs text-slate-500">
-                          Pengarang: <strong>{activeAuthor}</strong> • ISBN: {activeBook.isbn || '-'} • DDC:{' '}
-                          {activeBook.klasifikasiDdc}
+                          Pengarang: <strong>{activeAuthor}</strong> • Penerbit: <strong>{activePublisher}</strong> • ISBN: {activeBook.isbn || '-'}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEditBook(activeBook)}
-                        className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                        <span>Edit Data Buku</span>
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={lockingBookId === activeBook.id}
+                          onClick={() => handleToggleBookLock(activeBook)}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer border ${
+                            activeBook.infoLocked
+                              ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+                              : 'bg-white hover:bg-emerald-50 text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          {activeBook.infoLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                          <span>{activeBook.infoLocked ? 'Terkunci' : 'Kunci'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditBook(activeBook)}
+                          className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                          <span>Edit Data Buku</span>
+                        </button>
+                      </div>
                     </div>
 
                     {/* Current Cover Preview & Direct URL */}
@@ -1908,15 +2208,23 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                             <input
                               type="text"
                               value={activeBook.coverUrl || ''}
-                              onChange={(e) => db.updateBook(activeBook.id, { coverUrl: formatDriveCoverUrl(e.target.value) })}
-                              placeholder="Kosong (Cover Otomatis) — Tempel URL gambar / Link Google Drive atau Cari Cover Google"
+                              onChange={(e) => {
+                                const url = formatDriveCoverUrl(e.target.value);
+                                db.updateBook(activeBook.id, {
+                                  coverUrl: url,
+                                  ...(hasRealBookCover(url) ? { coverSource: 'Manual Admin' } : {}),
+                                });
+                              }}
+                              placeholder="Kosong (Cover Otomatis) — Tempel URL gambar / Link Google Drive atau Cari Cover Asli"
                               className="flex-1 px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs"
                             />
                             {activeBook.coverUrl && (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  db.updateBook(activeBook.id, { coverUrl: '' });
+                                onClick={async () => {
+                                  db.updateBook(activeBook.id, { coverUrl: '', coverSource: '' });
+                                  await db.pushToServer(true).catch(() => {});
+                                  await db.pushToFirestore(false).catch(() => {});
                                   setSuccessMessage(`Cover buku "${activeBook.judul}" direset ke Cover Dummy Otomatis.`);
                                   setTimeout(() => setSuccessMessage(''), 3000);
                                 }}
@@ -1928,10 +2236,10 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                           </div>
                         </div>
 
-                        {/* Search Bar for Google Cover */}
+                        {/* Search Bar for Verified Authentic Cover */}
                         <div className="pt-1">
                           <label className="block font-bold text-blue-900 mb-1">
-                            Kata Kunci Pencarian Cover Google:
+                            Kata Kunci Pencarian Cover Asli (SIBI Kemdikbud, Google Books, Open Library & Wikipedia):
                           </label>
                           <div className="flex flex-wrap sm:flex-nowrap gap-2">
                             <input
@@ -1946,7 +2254,14 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                                   e.preventDefault();
                                   handleSearchGoogleCover(
                                     coverSearchQuery ||
-                                      `${activeBook.judul} ${activeAuthor !== '-' ? activeAuthor : ''}`.trim()
+                                      `${activeBook.judul} ${activeAuthor !== '-' ? activeAuthor : ''}`.trim(),
+                                    {
+                                      title: activeBook.judul,
+                                      author: activeAuthor !== '-' ? activeAuthor : '',
+                                      publisher: activePublisher !== '-' ? activePublisher : '',
+                                      isbn: activeBook.isbn || '',
+                                      applyToForm: false,
+                                    }
                                   );
                                 }
                               }}
@@ -1959,13 +2274,20 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                               onClick={() =>
                                 handleSearchGoogleCover(
                                   coverSearchQuery ||
-                                    `${activeBook.judul} ${activeAuthor !== '-' ? activeAuthor : ''}`.trim()
+                                    `${activeBook.judul} ${activeAuthor !== '-' ? activeAuthor : ''}`.trim(),
+                                  {
+                                    title: activeBook.judul,
+                                    author: activeAuthor !== '-' ? activeAuthor : '',
+                                    publisher: activePublisher !== '-' ? activePublisher : '',
+                                    isbn: activeBook.isbn || '',
+                                    applyToForm: false,
+                                  }
                                 )
                               }
                               className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
                             >
                               <Search className="w-3.5 h-3.5" />
-                              <span>{isSearchingCover ? 'Mencari...' : 'Cari Cover di Google'}</span>
+                              <span>{isSearchingCover ? 'Memverifikasi...' : 'Cari Cover Asli'}</span>
                             </button>
                             <a
                               href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(
@@ -1988,7 +2310,7 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                       <div className="space-y-2">
                         <div className="flex items-center justify-between text-xs font-bold text-slate-800">
                           <span>
-                            Hasil Pencarian Cover Google ({coverSearchResults.length} ditemukan) — Klik gambar untuk memasang cover:
+                            Kandidat Cover Asli Terverifikasi ({coverSearchResults.length} ditemukan) — Klik gambar untuk memasang & mengunci permanen:
                           </span>
                         </div>
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 max-h-72 overflow-y-auto p-1">
@@ -1998,10 +2320,15 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                               <button
                                 key={`${item.url}-${idx}`}
                                 type="button"
-                                onClick={() => {
-                                  db.updateBook(activeBook.id, { coverUrl: item.url });
-                                  setSuccessMessage(`Cover buku "${activeBook.judul}" berhasil diperbarui dari Google!`);
-                                  setTimeout(() => setSuccessMessage(''), 4000);
+                                onClick={async () => {
+                                  await db.saveAndLockBook(activeBook.id, {
+                                    coverUrl: item.url,
+                                    coverSource: item.source || 'Terverifikasi',
+                                  });
+                                  setSuccessMessage(
+                                    `Cover asli (${item.source || 'Terverifikasi'}) untuk "${activeBook.judul}" berhasil dipasang & DIKUNCI PERMANEN!`
+                                  );
+                                  setTimeout(() => setSuccessMessage(''), 4500);
                                 }}
                                 className={`group relative rounded-xl overflow-hidden border-2 p-2 bg-white flex flex-col items-center text-left transition-all cursor-pointer ${
                                   isCurrent
@@ -2015,6 +2342,11 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                                   className="w-full h-36 object-cover rounded-lg"
                                   referrerPolicy="no-referrer"
                                 />
+                                {typeof item.score === 'number' && (
+                                  <span className="absolute top-2 left-2 bg-slate-900/80 text-white text-[9px] font-bold px-1.5 py-0.5 rounded">
+                                    Cocok {item.score}%
+                                  </span>
+                                )}
                                 <div className="w-full mt-1.5 text-[11px] font-bold text-slate-800 truncate">
                                   {item.title}
                                 </div>
@@ -2023,7 +2355,7 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                                 </div>
                                 {isCurrent && (
                                   <span className="absolute top-2 right-2 bg-emerald-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full shadow flex items-center gap-1">
-                                    <Check className="w-3 h-3" /> Terpasang
+                                    <Check className="w-3 h-3" /> Terkunci
                                   </span>
                                 )}
                               </button>
@@ -2504,47 +2836,61 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                           {coverSearchResults.map((item, idx) => {
                             const isSelected = formBook.coverUrl === item.url;
                             return (
-                              <button
-                                key={`${item.url}-${idx}`}
-                                type="button"
-                                onClick={() => setFormBook({ ...formBook, coverUrl: item.url })}
-                                className={`group relative rounded-lg overflow-hidden border-2 transition-all bg-white flex flex-col items-center p-1 text-left cursor-pointer ${
-                                  isSelected
-                                    ? 'border-blue-600 ring-2 ring-blue-400/50 shadow-sm'
-                                    : 'border-slate-200 hover:border-blue-400'
-                                }`}
-                                title={`${item.title} (${item.author}) - ${item.source}`}
-                              >
-                                <img
-                                  src={item.url}
-                                  alt={item.title}
-                                  className="w-full h-24 object-cover rounded"
-                                   referrerPolicy="no-referrer"
-                                  onError={(ev) => {
-                                    (ev.currentTarget as HTMLImageElement).style.display = 'none';
-                                  }}
-                                />
-                                <div className="w-full mt-1 text-[9px] font-semibold text-slate-700 truncate">
-                                  {item.title}
-                                </div>
-                                <div className="w-full text-[8px] text-slate-400 truncate">
-                                  {item.source}
-                                </div>
-                                {isSelected && (
-                                  <span className="absolute top-1 right-1 bg-blue-600 text-white rounded-full p-0.5 shadow">
-                                    <Check className="w-2.5 h-2.5" />
-                                  </span>
-                                )}
-                              </button>
-                            );
-                          })}
+                                <button
+                                  key={`${item.url}-${idx}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setFormBook({
+                                      ...formBook,
+                                      coverUrl: item.url,
+                                      coverSource: item.source || 'Terverifikasi',
+                                      infoLocked: true,
+                                    })
+                                  }
+                                  className={`group relative rounded-lg overflow-hidden border-2 transition-all bg-white flex flex-col items-center p-1 text-left cursor-pointer ${
+                                    isSelected
+                                      ? 'border-blue-600 ring-2 ring-blue-400/50 shadow-sm'
+                                      : 'border-slate-200 hover:border-blue-400'
+                                  }`}
+                                  title={`${item.title} (${item.author}) - ${item.source}${
+                                    typeof item.score === 'number' ? ` • Cocok ${item.score}%` : ''
+                                  }`}
+                                >
+                                  <img
+                                    src={item.url}
+                                    alt={item.title}
+                                    className="w-full h-24 object-cover rounded"
+                                    referrerPolicy="no-referrer"
+                                    onError={(ev) => {
+                                      (ev.currentTarget as HTMLImageElement).style.display = 'none';
+                                    }}
+                                  />
+                                  {typeof item.score === 'number' && (
+                                    <span className="absolute top-1 left-1 bg-slate-900/80 text-white text-[8px] font-bold px-1 py-0.5 rounded">
+                                      {item.score}%
+                                    </span>
+                                  )}
+                                  <div className="w-full mt-1 text-[9px] font-semibold text-slate-700 truncate">
+                                    {item.title}
+                                  </div>
+                                  <div className="w-full text-[8px] text-slate-400 truncate">
+                                    {item.source}
+                                  </div>
+                                  {isSelected && (
+                                    <span className="absolute top-1 right-1 bg-blue-600 text-white rounded-full p-0.5 shadow">
+                                      <Check className="w-2.5 h-2.5" />
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
                         </div>
                       </div>
                     )}
 
                     {hasSearchedCover && !isSearchingCover && coverSearchResults.length === 0 && (
                       <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-                        Cover belum ditemukan secara otomatis untuk kata kunci tersebut. Anda dapat mencoba kata kunci lain, klik tombol <strong>Google Images</strong> di samping untuk menyalin alamat gambar, atau gunakan Cover Dummy Otomatis.
+                        Cover asli yang sesuai belum ditemukan otomatis untuk kata kunci tersebut. Anda dapat mencoba kata kunci lain, klik tombol <strong>Google Images</strong> di samping untuk menyalin alamat gambar, atau gunakan Cover Dummy Otomatis.
                       </div>
                     )}
                   </div>
@@ -2569,12 +2915,19 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                     />
                     <div className="flex-1 w-full space-y-1.5">
                       <p className="text-[11px] text-slate-600 font-medium">
-                        Klik tombol <strong>Cari Cover Otomatis dari Google</strong> di atas untuk mencari sampul buku asli, atau tempelkan URL gambar cover secara manual di bawah ini:
+                        Klik tombol <strong>Cari Cover Otomatis dari Google</strong> di atas untuk mencari sampul buku asli terverifikasi, atau tempelkan URL gambar cover secara manual di bawah ini:
                       </p>
                       <input
                         type="text"
                         value={formBook.coverUrl}
-                        onChange={(e) => setFormBook({ ...formBook, coverUrl: formatDriveCoverUrl(e.target.value) })}
+                        onChange={(e) => {
+                          const url = formatDriveCoverUrl(e.target.value);
+                          setFormBook({
+                            ...formBook,
+                            coverUrl: url,
+                            ...(hasRealBookCover(url) ? { coverSource: 'Manual Admin' } : { coverSource: '' }),
+                          });
+                        }}
                         placeholder="Tempel URL gambar / Link Google Drive (https://drive.google.com/...) atau Cari Otomatis"
                         className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs"
                       />
@@ -2583,19 +2936,46 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                 </div>
               </div>
 
+              {/* Kunci Permanen Info & Cover */}
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50/80 border border-emerald-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={formBook.infoLocked}
+                  onChange={(e) => setFormBook({ ...formBook, infoLocked: e.target.checked })}
+                  className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                />
+                <div className="space-y-0.5">
+                  <div className="font-bold text-emerald-900 flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Simpan & Kunci Permanen (Lindungi Info & Cover Asli agar Tidak Hilang)</span>
+                  </div>
+                  <p className="text-[11px] text-emerald-800/90 leading-relaxed">
+                    Data bibliografi dan cover asli buku ini akan langsung disinkronkan ke server & cloud serta dikunci agar tidak tertimpa pencarian massal maupun sinkronisasi ulang.
+                  </p>
+                </div>
+              </label>
+
               <div className="pt-4 border-t border-slate-200 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setIsBookModalOpen(false)}
-                  className="px-4 py-2 border border-slate-300 text-slate-700 rounded-lg font-semibold hover:bg-slate-50"
+                  className="px-4 py-2 border border-slate-300 text-slate-700 rounded-lg font-semibold hover:bg-slate-50 cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-blue-600 text-white rounded-lg font-bold hover:bg-blue-700 shadow-xs"
+                  disabled={isSavingBook}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white rounded-lg font-bold shadow-xs flex items-center gap-1.5 cursor-pointer"
                 >
-                  Simpan Buku
+                  {formBook.infoLocked && <Lock className="w-3.5 h-3.5" />}
+                  <span>
+                    {isSavingBook
+                      ? 'Menyimpan & Sinkronisasi...'
+                      : formBook.infoLocked
+                      ? 'Simpan & Kunci Permanen'
+                      : 'Simpan Buku'}
+                  </span>
                 </button>
               </div>
             </form>

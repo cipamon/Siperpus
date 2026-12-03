@@ -1459,21 +1459,20 @@ class DatabaseService {
         incomingBooks.forEach((pb) => {
           if (pb && pb.id) {
             const existing = bookMap.get(pb.id);
-            const mergedCover = pb.coverUrl || existing?.coverUrl || '';
+            const merged = this.mergeSingleBookRecord(existing, pb);
             if (
               !existing ||
-              existing.judul !== pb.judul ||
-              existing.coverUrl !== mergedCover ||
-              existing.tahunTerbit !== pb.tahunTerbit ||
-              existing.kategoriId !== pb.kategoriId
+              existing.judul !== merged.judul ||
+              existing.coverUrl !== merged.coverUrl ||
+              existing.tahunTerbit !== merged.tahunTerbit ||
+              existing.kategoriId !== merged.kategoriId ||
+              existing.keterangan !== merged.keterangan ||
+              existing.infoLocked !== merged.infoLocked ||
+              existing.updatedAt !== merged.updatedAt
             ) {
               changed = true;
             }
-            bookMap.set(pb.id, {
-              ...(existing || {}),
-              ...pb,
-              coverUrl: mergedCover,
-            });
+            bookMap.set(pb.id, merged);
           }
         });
         if (bookMap.size !== prevSize || changed) {
@@ -2312,31 +2311,35 @@ class DatabaseService {
           const localHasMoreMembers =
             this.state.anggota.length > serverMembers.length && localClearedAt >= serverExplicitlyClearedAt;
 
-          // Merge non-destructively so if the server container restarted/reset, browser's uploaded data restores the server!
-          // Also preserve any existing book coverUrl from either local or server state!
-          const localCoverMap = new Map<string, string>();
+          // Merge non-destructively so locked books, enriched metadata, and real photographic covers are NEVER lost
+          const localBookMap = new Map<string, Buku>();
+          const realCoverByTitle = new Map<string, string>();
           this.state.buku.forEach((b) => {
-            if (b && b.coverUrl && b.coverUrl.trim()) {
-              localCoverMap.set(b.id, b.coverUrl.trim());
-              localCoverMap.set(b.judul.trim().toLowerCase(), b.coverUrl.trim());
+            if (b && b.id) {
+              localBookMap.set(b.id, b);
+              if (hasRealBookCover(b.coverUrl)) {
+                realCoverByTitle.set((b.judul || '').trim().toLowerCase(), (b.coverUrl || '').trim());
+              }
             }
           });
           serverBooks.forEach((b: Buku) => {
-            if (b && b.coverUrl && b.coverUrl.trim()) {
-              localCoverMap.set(b.id, b.coverUrl.trim());
-              localCoverMap.set(b.judul.trim().toLowerCase(), b.coverUrl.trim());
+            if (b && hasRealBookCover(b.coverUrl)) {
+              realCoverByTitle.set((b.judul || '').trim().toLowerCase(), (b.coverUrl || '').trim());
             }
           });
 
           const rawMergedBuku = localHasMoreBooks ? this.state.buku : serverBooks;
-          const mergedBuku = rawMergedBuku.map((b: Buku) => ({
-            ...b,
-            coverUrl:
-              (b.coverUrl && b.coverUrl.trim()) ||
-              localCoverMap.get(b.id) ||
-              localCoverMap.get((b.judul || '').trim().toLowerCase()) ||
-              '',
-          }));
+          const mergedBuku = rawMergedBuku.map((b: Buku) => {
+            const localRec = localBookMap.get(b.id);
+            const merged = localHasMoreBooks
+              ? this.mergeSingleBookRecord(serverBooks.find((sb: Buku) => sb.id === b.id), b)
+              : this.mergeSingleBookRecord(localRec, b);
+            if (!hasRealBookCover(merged.coverUrl)) {
+              const titleCover = realCoverByTitle.get((merged.judul || '').trim().toLowerCase());
+              if (titleCover) return { ...merged, coverUrl: titleCover };
+            }
+            return merged;
+          });
           const localFotoMap = new Map<string, string>();
           this.state.anggota.forEach((a) => {
             if (a && a.foto && a.foto.trim()) {
@@ -2591,24 +2594,27 @@ class DatabaseService {
             };
           }
 
-          // Preserve any local book coverUrls if server record has empty coverUrl
-          const localCovers = new Map<string, string>();
+          // Preserve locked book records & authentic photographic covers across server pulls
+          const localBookById = new Map<string, Buku>();
+          const localRealCoverByTitle = new Map<string, string>();
           this.state.buku.forEach((b) => {
-            if (b && b.coverUrl && b.coverUrl.trim()) {
-              localCovers.set(b.id, b.coverUrl.trim());
-              localCovers.set((b.judul || '').trim().toLowerCase(), b.coverUrl.trim());
+            if (b && b.id) {
+              localBookById.set(b.id, b);
+              if (hasRealBookCover(b.coverUrl)) {
+                localRealCoverByTitle.set((b.judul || '').trim().toLowerCase(), (b.coverUrl || '').trim());
+              }
             }
           });
 
           const mergedBooksFromServer = Array.isArray(json.data.buku)
-            ? json.data.buku.map((b: Buku) => ({
-                ...b,
-                coverUrl:
-                  (b.coverUrl && b.coverUrl.trim()) ||
-                  localCovers.get(b.id) ||
-                  localCovers.get((b.judul || '').trim().toLowerCase()) ||
-                  '',
-              }))
+            ? json.data.buku.map((b: Buku) => {
+                const merged = this.mergeSingleBookRecord(localBookById.get(b.id), b);
+                if (!hasRealBookCover(merged.coverUrl)) {
+                  const titleCover = localRealCoverByTitle.get((merged.judul || '').trim().toLowerCase());
+                  if (titleCover) return { ...merged, coverUrl: titleCover };
+                }
+                return merged;
+              })
             : this.state.buku;
 
           // Preserve any local member fotos if server record has empty foto
@@ -4324,12 +4330,90 @@ class DatabaseService {
     return newBook;
   }
 
+  private mergeSingleBookRecord(existing: Buku | undefined, incoming: Buku): Buku {
+    if (!existing) return incoming;
+
+    const parseTime = (iso?: string) => {
+      if (!iso) return 0;
+      const ms = Date.parse(iso);
+      return Number.isFinite(ms) ? ms : 0;
+    };
+
+    const existingTime = Math.max(parseTime(existing.updatedAt), parseTime(existing.infoLockedAt));
+    const incomingTime = Math.max(parseTime(incoming.updatedAt), parseTime(incoming.infoLockedAt));
+
+    const existingRealCover = hasRealBookCover(existing.coverUrl) ? (existing.coverUrl || '').trim() : '';
+    const incomingRealCover = hasRealBookCover(incoming.coverUrl) ? (incoming.coverUrl || '').trim() : '';
+
+    // Pick best cover without ever downgrading a real photographic cover to dummy SVG or empty
+    let bestCover = incomingRealCover || existingRealCover || incoming.coverUrl || existing.coverUrl || '';
+    let bestCoverSource = incomingRealCover
+      ? incoming.coverSource || existing.coverSource
+      : existingRealCover
+      ? existing.coverSource || incoming.coverSource
+      : incoming.coverSource || existing.coverSource;
+
+    // If existing is locked and incoming is older/stale OR unlocked without a newer timestamp, protect existing!
+    if (existing.infoLocked && !incoming.infoLocked && incomingTime <= existingTime) {
+      return {
+        ...existing,
+        coverUrl: existingRealCover || incomingRealCover || existing.coverUrl || '',
+        coverSource: existingRealCover ? existing.coverSource : bestCoverSource,
+      };
+    }
+
+    // If incoming is locked and existing is unlocked (or incoming is newer/equal), prefer incoming
+    if (incoming.infoLocked && (!existing.infoLocked || incomingTime >= existingTime)) {
+      bestCover = incomingRealCover || existingRealCover || incoming.coverUrl || existing.coverUrl || '';
+      return {
+        ...existing,
+        ...incoming,
+        coverUrl: bestCover,
+        coverSource: bestCoverSource,
+      };
+    }
+
+    // If both are locked, keep whichever has the newer lock/update timestamp
+    if (existing.infoLocked && incoming.infoLocked) {
+      if (existingTime > incomingTime) {
+        return {
+          ...existing,
+          coverUrl: existingRealCover || incomingRealCover || existing.coverUrl || '',
+          coverSource: existingRealCover ? existing.coverSource : bestCoverSource,
+        };
+      }
+      return {
+        ...existing,
+        ...incoming,
+        coverUrl: incomingRealCover || existingRealCover || incoming.coverUrl || existing.coverUrl || '',
+        coverSource: bestCoverSource,
+      };
+    }
+
+    // Both unlocked (or incoming is explicitly newer unlock): keep newer record while preserving real cover
+    if (existingTime > incomingTime) {
+      return {
+        ...incoming,
+        ...existing,
+        coverUrl: existingRealCover || incomingRealCover || existing.coverUrl || incoming.coverUrl || '',
+        coverSource: bestCoverSource,
+      };
+    }
+
+    return {
+      ...existing,
+      ...incoming,
+      coverUrl: bestCover,
+      coverSource: bestCoverSource,
+    };
+  }
+
   public updateBook(id: string, updateData: Partial<Buku>): Buku {
     const index = this.state.buku.findIndex((b) => b.id === id);
     if (index === -1) throw new Error(`Buku dengan ID ${id} tidak ditemukan.`);
 
     // Check ISBN uniqueness if changed
-    if (updateData.isbn) {
+    if (updateData.isbn && updateData.isbn.trim()) {
       const existing = this.state.buku.find((b) => b.id !== id && b.isbn.trim() === updateData.isbn?.trim());
       if (existing) {
         throw new Error(`ISBN ${updateData.isbn} sudah digunakan oleh buku lain.`);
@@ -4350,6 +4434,56 @@ class DatabaseService {
     this.log('UPDATE_BUKU', 'KOLEKSI', `Memperbarui data buku: "${this.state.buku[index].judul}"`, id);
     this.saveToStorage();
     return this.state.buku[index];
+  }
+
+  /**
+   * Save enriched book metadata + authentic cover, LOCK it permanently, and flush immediately
+   * to both the central server database and Cloud Firestore so it is never overwritten or lost.
+   */
+  public async saveAndLockBook(id: string, updateData: Partial<Buku>): Promise<Buku> {
+    const nowIso = new Date().toISOString();
+    const lockerName = this.state.currentUser?.nama || 'Admin Perpustakaan';
+    const updated = this.updateBook(id, {
+      ...updateData,
+      infoLocked: true,
+      infoLockedAt: nowIso,
+      infoLockedBy: lockerName,
+    });
+    this.log(
+      'KUNCI_INFO_BUKU',
+      'KOLEKSI',
+      `Menyimpan permanen & mengunci info + cover buku: "${updated.judul}"`,
+      id
+    );
+    await Promise.allSettled([
+      this.pushToServer(true),
+      this.pushToFirestore(false),
+    ]);
+    return updated;
+  }
+
+  /**
+   * Toggle permanent lock state on a book and sync immediately to server & Firestore.
+   */
+  public async setBookInfoLocked(id: string, locked: boolean): Promise<Buku> {
+    const nowIso = new Date().toISOString();
+    const lockerName = this.state.currentUser?.nama || 'Admin Perpustakaan';
+    const updated = this.updateBook(id, {
+      infoLocked: locked,
+      infoLockedAt: locked ? nowIso : undefined,
+      infoLockedBy: locked ? lockerName : undefined,
+    });
+    this.log(
+      locked ? 'KUNCI_INFO_BUKU' : 'BUKA_KUNCI_BUKU',
+      'KOLEKSI',
+      `${locked ? 'Mengunci permanen' : 'Membuka kunci'} info & cover buku: "${updated.judul}"`,
+      id
+    );
+    await Promise.allSettled([
+      this.pushToServer(true),
+      this.pushToFirestore(false),
+    ]);
+    return updated;
   }
 
   public deleteBook(id: string): void {
