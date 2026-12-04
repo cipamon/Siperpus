@@ -371,7 +371,7 @@ const DEFAULT_SETTINGS: Settings = {
   email: 'perpustakaan@sma1kudus.sch.id',
   website: 'https://perpussmasaku.sch.id/',
   logoUrl: '',
-  siteIconUrl: '/icon.svg',
+  siteIconUrl: '/assets/aistudio/image_0dc2c5e9.png',
   kepalaSekolah: 'Nur Afifuddin, S.Pd.,M.Pd.',
   nipKepalaSekolah: '19691119 199512 1 003',
   jabatanKepalaSekolah: 'Kepala SMA Negeri 1 Kudus',
@@ -554,6 +554,14 @@ const DEFAULT_SETTINGS: Settings = {
   ruangBacaDefaultViewer: 'gview',
   ruangBacaCustomBooks: PRESET_EBOOK_SUNNAH_ALL,
   ruangBacaExternalSources: [],
+  // Pengaturan Tampilan Buku Tamu Publik (Bawaan Web vs Sematan Eksternal)
+  bukuTamuMode: 'bawaan',
+  bukuTamuEmbedUrl: '',
+  bukuTamuEmbedDataUrl: '',
+  bukuTamuEmbedJudul: 'Buku Tamu Digital Perpustakaan',
+  bukuTamuEmbedDeskripsi:
+    'Silakan isi formulir buku tamu perpustakaan di bawah ini untuk mencatat kehadiran Anda.',
+  bukuTamuEmbedTinggi: 780,
 };
 
 const INITIAL_USERS: User[] = [

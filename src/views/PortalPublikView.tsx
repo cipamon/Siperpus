@@ -52,11 +52,25 @@ import { BookCover, hasRealBookCover, hasDisplayableBookCover } from '../compone
 import { BookDetailModal } from '../components/BookDetailModal';
 import { LogoJawaTengah, LogoSmasaKudus, LogoKabupatenKudus, LogoPerpustakaanSmasa } from '../components/KopSurat';
 import { BukuTamuKiosk } from '../components/BukuTamuKiosk';
+import { BukuTamuEmbedPanel } from '../components/BukuTamuEmbedPanel';
+import {
+  ExternalGuestVisit,
+  extractAndValidateEmbedUrl,
+  validateExternalDataFeedUrl,
+} from '../utils/embedUrlHelper';
 import { DaftarMandiriModal } from '../components/DaftarMandiriModal';
 import { PWAInstallButton, KioskFullscreenButton } from '../components/PWAInstallButton';
 import { RuangBacaVirtualSibi } from '../components/RuangBacaVirtualSibi';
 import { OpacHeroBanner } from '../components/OpacHeroBanner';
 import { PortalBerandaExtras } from '../components/PortalBerandaExtras';
+import { JejaringPerpustakaanView } from '../components/JejaringPerpustakaanView';
+import { FasilitasLayananSection } from '../components/FasilitasLayananSection';
+import {
+  ExternalPortalMode,
+  INDONESIAN_LIBRARY_PORTALS,
+  WORLD_REPOSITORY_PORTALS,
+  JOURNAL_PORTALS,
+} from '../data/externalLibraries';
 import { VirtualEbookItem } from '../components/BukuTerbaruShelf';
 import { PRESET_SEJARAH_INDONESIA } from '../data/sejarahIndonesiaPresets';
 import { FloatingChatButton } from '../components/FloatingChatButton';
@@ -72,6 +86,7 @@ import pixarInfoAturanIcon from '../assets/images/pixar_info_aturan_179626959913
 import pixarAnggotaAktifIcon from '../assets/images/pixar_anggota_aktif_1796299911071.jpg';
 import pixarHeroFasilitasIcon from '../assets/images/pixar_hero_fasilitas_1796276102760.jpg';
 import pixarLayananDigitalIcon from '../assets/images/pixar_layanan_digital_1796301481717.jpg';
+import pixarJejaringPerpusIcon from '../assets/images/pixar_jejaring_perpus_1796403419174.jpg';
 import {
   resolveBookKategoriId,
   resolveBookKategoriName,
@@ -107,10 +122,142 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   } = dbState;
 
   // Active section in public portal
-  const [activeSection, setActiveSection] = useState<'beranda' | 'opac' | 'ruangbaca' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'info'>('beranda');
-  const prevSectionRef = useRef<'beranda' | 'opac' | 'ruangbaca' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'info'>('beranda');
+  const [activeSection, setActiveSection] = useState<'beranda' | 'opac' | 'ruangbaca' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'jejaring' | 'info'>('beranda');
+  const prevSectionRef = useRef<'beranda' | 'opac' | 'ruangbaca' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'jejaring' | 'info'>('beranda');
+  const [jejaringInitialMode, setJejaringInitialMode] = useState<ExternalPortalMode>('nasional');
+  const [publicBukuTamuTab, setPublicBukuTamuTab] = useState<'bawaan' | 'embed'>('bawaan');
+  const [isEmbedWarmed, setIsEmbedWarmed] = useState(false);
+  const [externalFeedVisits, setExternalFeedVisits] = useState<ExternalGuestVisit[]>([]);
+  const [livePostMessageVisits, setLivePostMessageVisits] = useState<ExternalGuestVisit[]>([]);
+  const [externalFeedRefreshNonce, setExternalFeedRefreshNonce] = useState(0);
+
+  const isEmbedModeConfigured =
+    settings.bukuTamuMode === 'embed' || settings.bukuTamuMode === 'keduanya';
+  const parsedBukuTamuEmbed = useMemo(
+    () => extractAndValidateEmbedUrl(settings.bukuTamuEmbedUrl),
+    [settings.bukuTamuEmbedUrl]
+  );
+  const parsedBukuTamuDataFeed = useMemo(
+    () => validateExternalDataFeedUrl(settings.bukuTamuEmbedDataUrl),
+    [settings.bukuTamuEmbedDataUrl]
+  );
+
+  // 1. Early DNS-Prefetch & Preconnect so TLS handshake to embedded Buku Tamu finishes before user clicks tab
+  useEffect(() => {
+    if (!isEmbedModeConfigured || !parsedBukuTamuEmbed.valid || !parsedBukuTamuEmbed.origin) return;
+    const origins = new Set<string>([parsedBukuTamuEmbed.origin]);
+    if (
+      parsedBukuTamuEmbed.hostname.includes('google.com') ||
+      parsedBukuTamuEmbed.hostname === 'forms.gle'
+    ) {
+      origins.add('https://docs.google.com');
+      origins.add('https://www.gstatic.com');
+      origins.add('https://fonts.gstatic.com');
+    }
+
+    const injectedLinks: HTMLLinkElement[] = [];
+    origins.forEach((origin) => {
+      const dnsLink = document.createElement('link');
+      dnsLink.rel = 'dns-prefetch';
+      dnsLink.href = origin;
+      dnsLink.dataset.siperpusEmbedHint = '1';
+      document.head.appendChild(dnsLink);
+      injectedLinks.push(dnsLink);
+
+      const preconnectLink = document.createElement('link');
+      preconnectLink.rel = 'preconnect';
+      preconnectLink.href = origin;
+      preconnectLink.crossOrigin = 'anonymous';
+      preconnectLink.dataset.siperpusEmbedHint = '1';
+      document.head.appendChild(preconnectLink);
+      injectedLinks.push(preconnectLink);
+    });
+
+    return () => {
+      injectedLinks.forEach((link) => link.remove());
+    };
+  }, [isEmbedModeConfigured, parsedBukuTamuEmbed.valid, parsedBukuTamuEmbed.origin, parsedBukuTamuEmbed.hostname]);
+
+  // 2. Background Idle Pre-Warm so opening Buku Tamu embed feels instantaneous (0ms)
+  useEffect(() => {
+    if (!isEmbedModeConfigured || !parsedBukuTamuEmbed.valid) {
+      setIsEmbedWarmed(false);
+      return;
+    }
+    if (activeSection === 'bukutamu') {
+      setIsEmbedWarmed(true);
+      return;
+    }
+    let cancelled = false;
+    const warmNow = () => {
+      if (!cancelled) setIsEmbedWarmed(true);
+    };
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const idleId = w.requestIdleCallback(warmNow, { timeout: 650 });
+      return () => {
+        cancelled = true;
+        w.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timer = window.setTimeout(warmNow, 450);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isEmbedModeConfigured, parsedBukuTamuEmbed.valid, activeSection]);
+
+  // 3. Fetch & cache external guestbook visits (Google Sheets / CSV / JSON) for Pemustaka Teraktif
+  useEffect(() => {
+    if (!parsedBukuTamuDataFeed.valid) {
+      setExternalFeedVisits([]);
+      return;
+    }
+    const cacheKey = `siperpus_embed_visits_v1:${parsedBukuTamuDataFeed.url}`;
+    try {
+      const cachedRaw = sessionStorage.getItem(cacheKey);
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw);
+        if (Array.isArray(cached?.items)) {
+          setExternalFeedVisits(cached.items);
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    let aborted = false;
+    const forceFlag = externalFeedRefreshNonce > 0 ? '&refresh=1' : '';
+    fetch(`/api/buku-tamu-embed-visits?url=${encodeURIComponent(parsedBukuTamuDataFeed.url)}${forceFlag}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (aborted || !data?.ok || !Array.isArray(data.items)) return;
+        setExternalFeedVisits(data.items);
+        try {
+          sessionStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), items: data.items }));
+        } catch {
+          // Ignore quota errors
+        }
+      })
+      .catch(() => {
+        // Silent fallback: built-in visits remain fully functional
+      });
+
+    return () => {
+      aborted = true;
+    };
+  }, [parsedBukuTamuDataFeed.valid, parsedBukuTamuDataFeed.url, externalFeedRefreshNonce]);
+
+  const combinedExternalVisits = useMemo(
+    () => [...externalFeedVisits, ...livePostMessageVisits],
+    [externalFeedVisits, livePostMessageVisits]
+  );
+
   const sectionTransitionClass = useMemo(() => {
-    const order = ['beranda', 'opac', 'ruangbaca', 'bukutamu', 'cekpinjam', 'requestbuku', 'info'] as const;
+    const order = ['beranda', 'opac', 'ruangbaca', 'bukutamu', 'cekpinjam', 'requestbuku', 'jejaring', 'info'] as const;
     const prev = prevSectionRef.current;
     if (prev === activeSection) return 'catalog-enter-fade';
     const prevIdx = order.indexOf(prev);
@@ -121,8 +268,16 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   }, [activeSection]);
 
   useEffect(() => {
+    // When returning from Buku Tamu to Beranda, refresh external visits in background so leaderboard stays current
+    if (
+      prevSectionRef.current === 'bukutamu' &&
+      activeSection === 'beranda' &&
+      parsedBukuTamuDataFeed.valid
+    ) {
+      setExternalFeedRefreshNonce((n) => n + 1);
+    }
     prevSectionRef.current = activeSection;
-  }, [activeSection]);
+  }, [activeSection, parsedBukuTamuDataFeed.valid]);
   const [searchScope, setSearchScope] = useState<'buku' | 'ebook' | 'cekpinjam'>('buku');
   const [ruangBacaInitialSource, setRuangBacaInitialSource] = useState<'ALL' | 'SMA_SMK' | 'NONTEKS'>('ALL');
   const [latestTab, setLatestTab] = useState<'semua' | 'fisik' | 'ebook'>('semua');
@@ -1022,6 +1177,21 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => {
+                setJejaringInitialMode('nasional');
+                setActiveSection('jejaring');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                activeSection === 'jejaring'
+                  ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                  : 'text-blue-50/90 hover:text-white hover:bg-white/12'
+              }`}
+            >
+              Jejaring Perpus
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveSection('info')}
               className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 activeSection === 'info'
@@ -1350,11 +1520,11 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             );
           })()}
 
-          {/* 4 OVERLAPPING FROSTED-GLASS FEATURE CARDS */}
+          {/* 5 OVERLAPPING FROSTED-GLASS FEATURE CARDS */}
           <div className="w-full max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 -mt-11 sm:-mt-14 relative z-20">
             <div
               aria-label="Ringkasan Layanan dan Statistik Perpustakaan"
-              className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4"
+              className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2.5 sm:gap-3.5"
             >
               {/* Card 1: Katalog OPAC */}
               <button
@@ -1363,9 +1533,9 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   setSearchScope('buku');
                   setActiveSection('opac');
                 }}
-                className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(37,99,235,0.26)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-4 text-left relative cursor-pointer group"
+                className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(37,99,235,0.26)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-3.5 text-left relative cursor-pointer group"
               >
-                <div className="w-12 h-12 sm:w-14 sm:h-14 lg:w-16 lg:h-16 rounded-2xl overflow-hidden bg-[#EEF5FF] ring-2 ring-white shadow-md shadow-blue-600/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden bg-[#EEF5FF] ring-2 ring-white shadow-md shadow-blue-600/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
                   <img
                     src={pixarOpacIcon}
                     alt="Ikon 3D Katalog OPAC"
@@ -1373,7 +1543,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     className="w-full h-full object-cover"
                   />
                 </div>
-                <div className="min-w-0 pr-4 sm:pr-5">
+                <div className="min-w-0 pr-4">
                   <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 group-hover:text-[#1D4ED8] transition-colors leading-snug">
                     Katalog OPAC
                   </div>
@@ -1381,7 +1551,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     {(buku.length + virtualEbooksForShelf.length).toLocaleString('id-ID')} judul &amp; {eksemplar.length.toLocaleString('id-ID')} eksemplar koleksi.
                   </p>
                 </div>
-                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#2563EB] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-4 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
+                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#2563EB] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-3.5 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
 
               {/* Card 2: Ruang Baca Virtual */}
@@ -1392,9 +1562,9 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   setRuangBacaInitialSource('ALL');
                   setActiveSection('ruangbaca');
                 }}
-                className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(16,185,129,0.24)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-4 text-left relative cursor-pointer group"
+                className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(16,185,129,0.24)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-3.5 text-left relative cursor-pointer group"
               >
-                <div className="w-12 h-12 sm:w-14 sm:h-14 lg:w-16 lg:h-16 rounded-2xl overflow-hidden bg-[#ECFDF5] ring-2 ring-white shadow-md shadow-emerald-600/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden bg-[#ECFDF5] ring-2 ring-white shadow-md shadow-emerald-600/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
                   <img
                     src={pixarRuangBacaIcon}
                     alt="Ikon 3D Ruang Baca Virtual"
@@ -1402,7 +1572,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     className="w-full h-full object-cover"
                   />
                 </div>
-                <div className="min-w-0 pr-4 sm:pr-5">
+                <div className="min-w-0 pr-4">
                   <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 group-hover:text-[#047857] transition-colors leading-snug">
                     Ruang Baca Virtual
                   </div>
@@ -1410,16 +1580,16 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     {virtualEbooksForShelf.length.toLocaleString('id-ID')} e-book digital resmi siap baca online.
                   </p>
                 </div>
-                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#059669] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-4 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
+                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#059669] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-3.5 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
 
               {/* Card 3: Anggota & Sirkulasi */}
               <button
                 type="button"
                 onClick={() => setActiveSection('cekpinjam')}
-                className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(245,158,11,0.24)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-4 text-left relative cursor-pointer group"
+                className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(245,158,11,0.24)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-3.5 text-left relative cursor-pointer group"
               >
-                <div className="w-12 h-12 sm:w-14 sm:h-14 lg:w-16 lg:h-16 rounded-2xl overflow-hidden bg-[#FFF6E0] ring-2 ring-white shadow-md shadow-amber-500/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden bg-[#FFF6E0] ring-2 ring-white shadow-md shadow-amber-500/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
                   <img
                     src={pixarAnggotaAktifIcon}
                     alt="Ikon 3D Anggota Aktif"
@@ -1427,7 +1597,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     className="w-full h-full object-cover"
                   />
                 </div>
-                <div className="min-w-0 pr-4 sm:pr-5">
+                <div className="min-w-0 pr-4">
                   <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 group-hover:text-[#B45309] transition-colors leading-snug">
                     Anggota Aktif
                   </div>
@@ -1435,16 +1605,16 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     {anggota.length.toLocaleString('id-ID')} siswa, guru &amp; tendik terlayani mandiri.
                   </p>
                 </div>
-                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#D97706] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-4 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
+                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#D97706] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-3.5 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
 
               {/* Card 4: Kunjungan & Fasilitas */}
               <button
                 type="button"
                 onClick={() => setActiveSection('bukutamu')}
-                className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(124,58,237,0.24)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-4 text-left relative cursor-pointer group"
+                className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(124,58,237,0.24)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-3.5 text-left relative cursor-pointer group"
               >
-                <div className="w-12 h-12 sm:w-14 sm:h-14 lg:w-16 lg:h-16 rounded-2xl overflow-hidden bg-[#C4B5FD]/35 ring-2 ring-white shadow-md shadow-violet-600/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden bg-[#C4B5FD]/35 ring-2 ring-white shadow-md shadow-violet-600/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
                   <img
                     src={pixarHeroFasilitasIcon}
                     alt="Ikon 3D Fasilitas dan Kunjungan"
@@ -1452,7 +1622,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     className="w-full h-full object-cover"
                   />
                 </div>
-                <div className="min-w-0 pr-4 sm:pr-5">
+                <div className="min-w-0 pr-4">
                   <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 group-hover:text-[#6D28D9] transition-colors leading-snug">
                     Fasilitas &amp; Kunjungan
                   </div>
@@ -1460,7 +1630,40 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     {kunjungan.length.toLocaleString('id-ID')} kunjungan tercatat di ekosistem literasi.
                   </p>
                 </div>
-                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#7C3AED] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-4 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
+                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#7C3AED] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-3.5 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
+              </button>
+
+              {/* Card 5: Jejaring Perpus */}
+              <button
+                type="button"
+                onClick={() => {
+                  setJejaringInitialMode('nasional');
+                  setActiveSection('jejaring');
+                }}
+                className="col-span-2 md:col-span-1 bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(2,132,199,0.26)] hover:-translate-y-1 transition-all duration-200 flex flex-row items-center gap-3 sm:gap-3.5 text-left relative cursor-pointer group"
+              >
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden bg-[#E0F2FE] ring-2 ring-white shadow-md shadow-sky-500/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
+                  <img
+                    src={pixarJejaringPerpusIcon}
+                    alt="Ikon 3D Jejaring Perpustakaan Nasional, Dunia, dan Jurnal"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="min-w-0 pr-4">
+                  <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 group-hover:text-[#0369A1] transition-colors leading-snug">
+                    Jejaring Perpus
+                  </div>
+                  <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug tabular-nums">
+                    {(
+                      INDONESIAN_LIBRARY_PORTALS.length +
+                      WORLD_REPOSITORY_PORTALS.length +
+                      JOURNAL_PORTALS.length
+                    ).toLocaleString('id-ID')}{' '}
+                    portal perpus nasional, dunia &amp; jurnal ilmiah.
+                  </p>
+                </div>
+                <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#0284C7] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-3.5 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
             </div>
           </div>
@@ -1569,6 +1772,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             { id: 'bukutamu' as const, label: 'Buku Tamu' },
             { id: 'cekpinjam' as const, label: 'Cek Pinjam' },
             { id: 'requestbuku' as const, label: 'Request Buku' },
+            { id: 'jejaring' as const, label: 'Jejaring Perpus' },
             { id: 'info' as const, label: 'Informasi' },
           ].map((tab) => (
             <button
@@ -1715,10 +1919,10 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   </div>
                 </div>
 
-                {/* Right: 4 Vertical Metric Rows with Pixar 3D Icon Tiles */}
-                <div className="lg:col-span-3 grid grid-cols-2 lg:grid-cols-1 gap-3.5 sm:gap-4">
+                {/* Right: 5 Vertical Metric Rows with Pixar 3D Icon Tiles */}
+                <div className="lg:col-span-3 grid grid-cols-2 lg:grid-cols-1 gap-3 sm:gap-3.5">
                   <div className="flex items-center gap-3.5 group">
-                    <div className="w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-2xl overflow-hidden bg-[#EEF5FF] ring-2 ring-white shadow-sm shadow-blue-500/15 shrink-0 group-hover:scale-105 transition-transform duration-200">
+                    <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl overflow-hidden bg-[#EEF5FF] ring-2 ring-white shadow-sm shadow-blue-500/15 shrink-0 group-hover:scale-105 transition-transform duration-200">
                       <img
                         src={pixarOpacIcon}
                         alt="Ikon 3D Judul Buku Cetak"
@@ -1735,7 +1939,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-3.5 group">
-                    <div className="w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-2xl overflow-hidden bg-[#ECFDF5] ring-2 ring-white shadow-sm shadow-emerald-500/15 shrink-0 group-hover:scale-105 transition-transform duration-200">
+                    <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl overflow-hidden bg-[#ECFDF5] ring-2 ring-white shadow-sm shadow-emerald-500/15 shrink-0 group-hover:scale-105 transition-transform duration-200">
                       <img
                         src={pixarRuangBacaIcon}
                         alt="Ikon 3D E-Book Digital"
@@ -1752,7 +1956,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-3.5 group">
-                    <div className="w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-2xl overflow-hidden bg-[#FFF6E0] ring-2 ring-white shadow-sm shadow-amber-500/15 shrink-0 group-hover:scale-105 transition-transform duration-200">
+                    <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl overflow-hidden bg-[#FFF6E0] ring-2 ring-white shadow-sm shadow-amber-500/15 shrink-0 group-hover:scale-105 transition-transform duration-200">
                       <img
                         src={pixarAnggotaAktifIcon}
                         alt="Ikon 3D Anggota Terdaftar"
@@ -1768,8 +1972,38 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3.5 group">
-                    <div className="w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-2xl overflow-hidden bg-[#F5F3FF] ring-2 ring-white shadow-sm shadow-violet-500/15 shrink-0 group-hover:scale-105 transition-transform duration-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setJejaringInitialMode('nasional');
+                      setActiveSection('jejaring');
+                    }}
+                    className="flex items-center gap-3.5 text-left group cursor-pointer rounded-xl transition-colors"
+                  >
+                    <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl overflow-hidden bg-[#E0F2FE] ring-2 ring-white shadow-sm shadow-sky-500/15 shrink-0 group-hover:scale-105 transition-transform duration-200">
+                      <img
+                        src={pixarJejaringPerpusIcon}
+                        alt="Ikon 3D Jejaring Perpustakaan dan Jurnal"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-lg sm:text-xl font-extrabold text-slate-900 group-hover:text-[#0369A1] transition-colors tabular-nums leading-tight">
+                        {(
+                          INDONESIAN_LIBRARY_PORTALS.length +
+                          WORLD_REPOSITORY_PORTALS.length +
+                          JOURNAL_PORTALS.length
+                        ).toLocaleString('id-ID')}+
+                      </div>
+                      <div className="text-xs text-slate-500 font-medium truncate">
+                        Jejaring Perpus &amp; Jurnal
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="col-span-2 lg:col-span-1 flex items-center gap-3.5 group">
+                    <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl overflow-hidden bg-[#F5F3FF] ring-2 ring-white shadow-sm shadow-violet-500/15 shrink-0 group-hover:scale-105 transition-transform duration-200">
                       <img
                         src={pixarLayananDigitalIcon}
                         alt="Ikon 3D Layanan Gratis dan Digital"
@@ -2196,6 +2430,8 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               kategori={kategori}
               peminjaman={peminjaman}
               kunjungan={kunjungan}
+              externalVisits={combinedExternalVisits}
+              hasExternalGuestbookSource={parsedBukuTamuDataFeed.valid || isEmbedModeConfigured}
               anggota={anggota}
               settings={settings}
               ebookCount={virtualEbooksForShelf.length}
@@ -2229,6 +2465,11 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 setActiveSection('info');
                 const el = document.getElementById('main-portal-content');
                 if (el) el.scrollIntoView({ behavior: 'smooth' });
+              }}
+              onGoToJejaring={(mode) => {
+                setJejaringInitialMode(mode);
+                setActiveSection('jejaring');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
             />
           </div>
@@ -2730,13 +2971,92 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
         )}
 
         {/* ============================================================ */}
-        {/* SECTION: BUKU TAMU DIGITAL (PRESENSI MANDIRI KIOSK)          */}
+        {/* SECTION: BUKU TAMU DIGITAL (BAWAAN WEB / SEMATAN EKSTERNAL)  */}
         {/* ============================================================ */}
-        {activeSection === 'bukutamu' && (
-          <div className="w-full space-y-6">
-            <BukuTamuKiosk dbState={dbState} isAdmin={false} isAdminOrPetugas={false} />
+        {activeSection === 'bukutamu' && settings.bukuTamuMode === 'keduanya' && (
+          <div className="w-full mb-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-2xs">
+              <div className="text-xs text-slate-600 font-medium px-1">
+                Pilih formulir Buku Tamu yang ingin digunakan:
+              </div>
+              <div
+                role="tablist"
+                aria-label="Pilihan Mode Buku Tamu"
+                className="inline-flex items-center gap-1 p-1 bg-[#F1F6FF] border border-blue-100 rounded-full self-start sm:self-auto"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={publicBukuTamuTab === 'bawaan'}
+                  onClick={() => setPublicBukuTamuTab('bawaan')}
+                  className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    publicBukuTamuTab === 'bawaan'
+                      ? 'bg-[#2563EB] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Buku Tamu Bawaan Web
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={publicBukuTamuTab === 'embed'}
+                  onClick={() => setPublicBukuTamuTab('embed')}
+                  className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    publicBukuTamuTab === 'embed'
+                      ? 'bg-[#2563EB] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {settings.bukuTamuEmbedJudul?.trim() || 'Buku Tamu Eksternal'}
+                </button>
+              </div>
+            </div>
           </div>
         )}
+
+        {/* Persistent Pre-Warmed Embedded Guestbook Panel (instant 0ms open & no reload when switching tabs) */}
+        {isEmbedModeConfigured &&
+          (isEmbedWarmed || activeSection === 'bukutamu') && (
+            <div
+              className={
+                activeSection === 'bukutamu' &&
+                (settings.bukuTamuMode === 'embed' ||
+                  (settings.bukuTamuMode === 'keduanya' && publicBukuTamuTab === 'embed'))
+                  ? 'w-full'
+                  : 'hidden'
+              }
+            >
+              <BukuTamuEmbedPanel
+                embedUrl={settings.bukuTamuEmbedUrl}
+                title={settings.bukuTamuEmbedJudul}
+                description={settings.bukuTamuEmbedDeskripsi}
+                heightPx={settings.bukuTamuEmbedTinggi}
+                onFallbackToBuiltIn={
+                  settings.bukuTamuMode === 'keduanya'
+                    ? () => setPublicBukuTamuTab('bawaan')
+                    : undefined
+                }
+                onExternalVisitRecorded={(visit) =>
+                  setLivePostMessageVisits((prev) => [...prev, visit])
+                }
+                onEmbedActivity={() => {
+                  if (parsedBukuTamuDataFeed.valid) {
+                    setExternalFeedRefreshNonce((n) => n + 1);
+                  }
+                }}
+              />
+            </div>
+          )}
+
+        {activeSection === 'bukutamu' &&
+          (settings.bukuTamuMode === 'bawaan' ||
+            !settings.bukuTamuMode ||
+            (settings.bukuTamuMode === 'keduanya' && publicBukuTamuTab === 'bawaan')) && (
+            <div className="w-full">
+              <BukuTamuKiosk dbState={dbState} isAdmin={false} isAdminOrPetugas={false} />
+            </div>
+          )}
 
         {/* ============================================================ */}
         {/* SECTION: CEK STATUS PEMINJAMAN MANDIRI                       */}
@@ -3286,7 +3606,52 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Fasilitas & Layanan Unggulan, Sarana Penunjang, dan Program Literasi Lengkap */}
+            <FasilitasLayananSection
+              schoolName={settings.namaSekolah || 'SMA Negeri 1 Kudus'}
+              maxLoanBooks={settings.maksimalBukuPinjam || 3}
+              loanDays={settings.lamaPeminjamanHari || 7}
+              variant="full"
+              onGoToOpac={() => {
+                setSearchScope('buku');
+                setActiveSection('opac');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onGoToRuangBaca={() => {
+                setSearchScope('ebook');
+                setRuangBacaInitialSource('ALL');
+                setActiveSection('ruangbaca');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onGoToBukuTamu={() => {
+                setActiveSection('bukutamu');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onGoToRequestBuku={() => {
+                setActiveSection('requestbuku');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onGoToJejaring={() => {
+                setJejaringInitialMode('nasional');
+                setActiveSection('jejaring');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
           </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* SECTION: HALAMAN JEJARING PERPUSTAKAAN & REPOSITORI DUNIA    */}
+        {/* ============================================================ */}
+        {activeSection === 'jejaring' && (
+          <JejaringPerpustakaanView
+            initialMode={jejaringInitialMode}
+            onBackToBeranda={() => {
+              setActiveSection('beranda');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
         )}
         </div>
       </main>

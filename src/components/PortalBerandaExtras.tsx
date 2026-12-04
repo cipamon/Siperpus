@@ -8,11 +8,63 @@ import {
   Phone,
   Megaphone,
   Trophy,
+  ExternalLink,
 } from 'lucide-react';
 import { Anggota, Buku, Eksemplar, Kategori, Kunjungan, Peminjaman, Pengarang, Settings } from '../types';
 import { BookCover, hasRealBookCover } from './BookCover';
 import { MemberPhoto } from './MemberPhoto';
 import { resolveBookKategoriName } from '../utils/kategoriHelper';
+import {
+  ExternalPortalItem,
+  ExternalPortalMode,
+  INDONESIAN_LIBRARY_PORTALS,
+  JOURNAL_PORTALS,
+  WORLD_REPOSITORY_PORTALS,
+} from '../data/externalLibraries';
+import { Portal3DLogo } from './JejaringPerpustakaanView';
+import { FasilitasLayananSection } from './FasilitasLayananSection';
+import { ExternalGuestVisit } from '../utils/embedUrlHelper';
+import pixarJamOperasional from '../assets/images/pixar_jam_operasional_1796398476532.jpg';
+import pixarKetentuanSirkulasi from '../assets/images/pixar_ketentuan_sirkulasi_1796398478119.jpg';
+import pixarHelpdeskKontak from '../assets/images/pixar_helpdesk_kontak_1796398477373.jpg';
+
+const ALL_VERIFIED_PORTALS: ExternalPortalItem[] = [
+  ...INDONESIAN_LIBRARY_PORTALS,
+  ...WORLD_REPOSITORY_PORTALS,
+  ...JOURNAL_PORTALS,
+];
+
+const pickVerifiedPortals = (ids: string[]): ExternalPortalItem[] =>
+  ids
+    .map((id) => ALL_VERIFIED_PORTALS.find((p) => p.id === id))
+    .filter((p): p is ExternalPortalItem => Boolean(p));
+
+const FEATURED_EXTERNAL_LIBRARIES: ExternalPortalItem[] = pickVerifiedPortals([
+  'perpusnas',
+  'perpusda-jateng',
+  'perpusda-kudus',
+  'ipusnas',
+  'bintangpusnas',
+  'sibi',
+]);
+
+const ADDITIONAL_EXTERNAL_LIBRARIES: ExternalPortalItem[] = pickVerifiedPortals([
+  'opac-jateng',
+  'kbbi-daring',
+  'google-books',
+  'openlibrary',
+  'internet-archive',
+  'wikisource-id',
+]);
+
+const FEATURED_JOURNAL_PORTALS: ExternalPortalItem[] = pickVerifiedPortals([
+  'j-garuda',
+  'j-sinta',
+  'j-brin',
+  'j-nature-comms',
+  'j-plos-one',
+  'j-doaj-dir',
+]);
 
 interface PortalBerandaExtrasProps {
   buku: Buku[];
@@ -21,6 +73,8 @@ interface PortalBerandaExtrasProps {
   kategori: Kategori[];
   peminjaman: Peminjaman[];
   kunjungan: Kunjungan[];
+  externalVisits?: ExternalGuestVisit[];
+  hasExternalGuestbookSource?: boolean;
   anggota: Anggota[];
   settings: Settings;
   ebookCount: number;
@@ -32,6 +86,7 @@ interface PortalBerandaExtrasProps {
   onGoToBukuTamu: () => void;
   onGoToRequestBuku: () => void;
   onGoToInfo: () => void;
+  onGoToJejaring?: (mode: ExternalPortalMode) => void;
 }
 
 interface ReaderRankItem {
@@ -53,6 +108,8 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
   kategori,
   peminjaman,
   kunjungan,
+  externalVisits = [],
+  hasExternalGuestbookSource = false,
   anggota,
   settings,
   ebookCount,
@@ -64,6 +121,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
   onGoToBukuTamu,
   onGoToRequestBuku,
   onGoToInfo,
+  onGoToJejaring,
 }) => {
   const popularShelfRef = useRef<HTMLDivElement | null>(null);
   const [leaderboardTab, setLeaderboardTab] = useState<'semua' | 'peminjam' | 'pengunjung'>('semua');
@@ -136,15 +194,19 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
     }));
   }, [buku, peminjaman, eksemplar, pengarang, kategori, failedCoverIds]);
 
-  // 2. Papan Pemustaka Teraktif (Duta Literasi: bulan ini, fallback ke rekap keseluruhan jika bulan ini < 3)
+  // 2. Papan Pemustaka Teraktif (Duta Literasi: gabungan Buku Tamu Web + Sematan Eksternal + Sirkulasi)
   const { activeReaders, periodLabel } = useMemo(() => {
     const now = new Date();
     const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const memberById = new Map<string, Anggota>();
+    const memberByCode = new Map<string, Anggota>();
     const memberByName = new Map<string, Anggota>();
 
     for (const a of anggota) {
       memberById.set(a.id, a);
+      if (a.nomorAnggota) memberByCode.set(a.nomorAnggota.trim().toLowerCase(), a);
+      if (a.nisNip) memberByCode.set(a.nisNip.trim().toLowerCase(), a);
+      if (a.nisn) memberByCode.set(a.nisn.trim().toLowerCase(), a);
       memberByName.set(a.nama.trim().toLowerCase(), a);
     }
 
@@ -160,7 +222,10 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
         fallbackJk?: string
       ): ReaderRankItem => {
         const existing = map.get(key);
-        if (existing) return existing;
+        if (existing) {
+          if (!existing.kelas && fallbackKelas) existing.kelas = fallbackKelas;
+          return existing;
+        }
         const created: ReaderRankItem = {
           key,
           nama: member?.nama || nama,
@@ -176,6 +241,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
         return created;
       };
 
+      // A. Kunjungan dari Buku Tamu Bawaan Web
       for (const k of kunjungan) {
         if (onlyCurrentMonth && !(k.tanggal || '').startsWith(currentMonthPrefix)) continue;
         const member =
@@ -194,6 +260,30 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
         entry.totalScore += 1;
       }
 
+      // B. Kunjungan dari Buku Tamu Sematan Eksternal (Google Forms/Sheets, CSV, JSON, atau postMessage)
+      for (const ev of externalVisits) {
+        const cleanName = (ev.nama || '').trim();
+        if (!cleanName) continue;
+        if (onlyCurrentMonth) {
+          if (!ev.tanggal || !ev.tanggal.startsWith(currentMonthPrefix)) continue;
+        }
+        const codeKey = (ev.nomorAnggota || '').trim().toLowerCase();
+        const member =
+          (codeKey ? memberByCode.get(codeKey) : undefined) ||
+          memberByName.get(cleanName.toLowerCase());
+        const key = member ? `m:${member.id}` : `n:${cleanName.toLowerCase()}`;
+        const entry = upsert(
+          key,
+          cleanName,
+          member,
+          ev.jenisPengunjung || 'Siswa',
+          ev.kelas
+        );
+        entry.visitCount += 1;
+        entry.totalScore += 1;
+      }
+
+      // C. Transaksi Peminjaman Sirkulasi
       for (const pj of peminjaman) {
         if (onlyCurrentMonth && !(pj.tanggalPinjam || '').startsWith(currentMonthPrefix)) continue;
         const member =
@@ -236,7 +326,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
       activeReaders: sorted.slice(0, 5),
       periodLabel: useMonthly ? 'Bulan Ini' : 'Rekap Terkini',
     };
-  }, [kunjungan, peminjaman, anggota, leaderboardTab]);
+  }, [kunjungan, externalVisits, peminjaman, anggota, leaderboardTab]);
 
   // 3. Pengumuman & Info Layanan Terkini
   const notices = useMemo(() => {
@@ -541,7 +631,9 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
 
           <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between gap-2">
             <span className="text-[11px] text-slate-400">
-              Otomatis tercatat dari Buku Tamu &amp; Sirkulasi
+              {hasExternalGuestbookSource || externalVisits.length > 0
+                ? 'Otomatis tercatat dari Buku Tamu Web, Sematan & Sirkulasi'
+                : 'Otomatis tercatat dari Buku Tamu & Sirkulasi'}
             </span>
             <button
               type="button"
@@ -582,13 +674,24 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
               </div>
             </div>
 
-            {/* Operational Utility Cards (Clean soft pastel rows) */}
+            {/* Operational Utility Cards (Clean soft pastel rows with Pixar 3D icons) */}
             <div className={hideNoticePanel ? 'space-y-3' : 'grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 bg-[#F8FAFC] rounded-2xl border border-slate-200/70'}>
-              <div className={hideNoticePanel ? 'p-4 rounded-2xl bg-[#EEF5FF] border border-blue-100 flex items-center gap-3.5' : 'p-3.5 space-y-0.5'}>
-                <div className={hideNoticePanel ? 'w-10 h-10 rounded-xl bg-white text-[#2563EB] flex items-center justify-center shrink-0 shadow-2xs' : 'flex items-center gap-1.5 text-[11px] font-semibold text-slate-500'}>
-                  <Clock className={hideNoticePanel ? 'w-5 h-5' : 'w-3.5 h-3.5 text-[#2563EB] shrink-0'} />
-                  {!hideNoticePanel && <span>Jam Layanan</span>}
-                </div>
+              <div className={hideNoticePanel ? 'group p-4 rounded-2xl bg-[#EEF5FF] border border-blue-100 flex items-center gap-3.5 hover:border-blue-200 transition-colors' : 'p-3.5 space-y-0.5'}>
+                {hideNoticePanel ? (
+                  <div className="w-14 h-14 rounded-2xl overflow-hidden shrink-0 ring-1 ring-blue-200/70 shadow-[0_8px_18px_-6px_rgba(37,99,235,0.25)] bg-[#EEF5FF]">
+                    <img
+                      src={pixarJamOperasional}
+                      alt="Ikon 3D Jam Operasional"
+                      loading="lazy"
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                    <Clock className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+                    <span>Jam Layanan</span>
+                  </div>
+                )}
                 <div className="min-w-0">
                   {hideNoticePanel && <div className="text-[11px] font-bold text-[#2563EB]">Jam Operasional</div>}
                   <div className="text-sm font-extrabold text-slate-900">
@@ -600,11 +703,22 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                 </div>
               </div>
 
-              <div className={hideNoticePanel ? 'p-4 rounded-2xl bg-[#ECFDF5] border border-emerald-100 flex items-center gap-3.5' : 'p-3.5 space-y-0.5'}>
-                <div className={hideNoticePanel ? 'w-10 h-10 rounded-xl bg-white text-[#059669] flex items-center justify-center shrink-0 shadow-2xs' : 'flex items-center gap-1.5 text-[11px] font-semibold text-slate-500'}>
-                  <BookOpen className={hideNoticePanel ? 'w-5 h-5' : 'w-3.5 h-3.5 text-[#2563EB] shrink-0'} />
-                  {!hideNoticePanel && <span>Batas Pinjam</span>}
-                </div>
+              <div className={hideNoticePanel ? 'group p-4 rounded-2xl bg-[#ECFDF5] border border-emerald-100 flex items-center gap-3.5 hover:border-emerald-200 transition-colors' : 'p-3.5 space-y-0.5'}>
+                {hideNoticePanel ? (
+                  <div className="w-14 h-14 rounded-2xl overflow-hidden shrink-0 ring-1 ring-emerald-200/70 shadow-[0_8px_18px_-6px_rgba(5,150,105,0.22)] bg-[#ECFDF5]">
+                    <img
+                      src={pixarKetentuanSirkulasi}
+                      alt="Ikon 3D Ketentuan Sirkulasi"
+                      loading="lazy"
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                    <BookOpen className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+                    <span>Batas Pinjam</span>
+                  </div>
+                )}
                 <div className="min-w-0">
                   {hideNoticePanel && <div className="text-[11px] font-bold text-[#059669]">Ketentuan Sirkulasi</div>}
                   <div className="text-sm font-extrabold text-slate-900 tabular-nums">
@@ -616,11 +730,22 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                 </div>
               </div>
 
-              <div className={hideNoticePanel ? 'p-4 rounded-2xl bg-[#F5F3FF] border border-violet-100 flex items-center gap-3.5' : 'p-3.5 space-y-0.5'}>
-                <div className={hideNoticePanel ? 'w-10 h-10 rounded-xl bg-white text-[#7C3AED] flex items-center justify-center shrink-0 shadow-2xs' : 'flex items-center gap-1.5 text-[11px] font-semibold text-slate-500'}>
-                  <Phone className={hideNoticePanel ? 'w-5 h-5' : 'w-3.5 h-3.5 text-[#2563EB] shrink-0'} />
-                  {!hideNoticePanel && <span>Kontak Layanan</span>}
-                </div>
+              <div className={hideNoticePanel ? 'group p-4 rounded-2xl bg-[#F5F3FF] border border-violet-100 flex items-center gap-3.5 hover:border-violet-200 transition-colors' : 'p-3.5 space-y-0.5'}>
+                {hideNoticePanel ? (
+                  <div className="w-14 h-14 rounded-2xl overflow-hidden shrink-0 ring-1 ring-violet-200/70 shadow-[0_8px_18px_-6px_rgba(124,58,237,0.22)] bg-[#F5F3FF]">
+                    <img
+                      src={pixarHelpdeskKontak}
+                      alt="Ikon 3D Helpdesk dan Kontak"
+                      loading="lazy"
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                    <Phone className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+                    <span>Kontak Layanan</span>
+                  </div>
+                )}
                 <div className="min-w-0">
                   {hideNoticePanel && <div className="text-[11px] font-bold text-[#7C3AED]">Helpdesk &amp; Kontak</div>}
                   <div className="text-sm font-extrabold text-slate-900 truncate">
@@ -686,6 +811,190 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
               <span>Tata Tertib &amp; Profil</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
+          </div>
+        </div>
+      </section>
+
+      {/* ===================================================================== */}
+      {/* F. FASILITAS, LAYANAN UNGGULAN & SARANA PENUNJANG PERPUSTAKAAN        */}
+      {/* ===================================================================== */}
+      <FasilitasLayananSection
+        schoolName={settings.namaSekolah || 'SMA Negeri 1 Kudus'}
+        maxLoanBooks={settings.maksimalBukuPinjam || 3}
+        loanDays={settings.lamaPeminjamanHari || 7}
+        variant="tabbed"
+        onGoToOpac={onGoToOpac}
+        onGoToRuangBaca={onGoToRuangBaca}
+        onGoToBukuTamu={onGoToBukuTamu}
+        onGoToRequestBuku={onGoToRequestBuku}
+        onGoToJejaring={onGoToJejaring ? () => onGoToJejaring('nasional') : undefined}
+        onGoToInfo={onGoToInfo}
+      />
+
+      {/* ===================================================================== */}
+      {/* G. JEJARING PERPUSTAKAAN MITRA (LOGO ASLI RESMI DALAM BINGKAI 3D)     */}
+      {/* ===================================================================== */}
+      <section aria-label="Jejaring Perpustakaan Mitra" className="pt-2 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div className="space-y-1">
+            <div className="text-xs font-bold text-[#2563EB]">
+              Jejaring Perpustakaan &amp; Literasi Terbuka
+            </div>
+            <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
+              Akses Perpustakaan <span className="text-[#2563EB]">Nasional, Daerah &amp; Digital</span>
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-500 max-w-2xl">
+              Perluas referensi belajar langsung ke portal resmi Perpusnas RI, Perpusda Jawa Tengah, Perpusda Kabupaten Kudus, dan jaringan perpustakaan digital Indonesia.
+            </p>
+          </div>
+          {onGoToJejaring ? (
+            <button
+              type="button"
+              onClick={() => onGoToJejaring('nasional')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold shadow-xs transition-all whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+            >
+              <span>Lihat Semua {INDONESIAN_LIBRARY_PORTALS.length} Perpustakaan</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          ) : (
+            <div className="text-xs font-medium text-slate-400 whitespace-nowrap shrink-0 tabular-nums">
+              {INDONESIAN_LIBRARY_PORTALS.length + WORLD_REPOSITORY_PORTALS.length} portal resmi dapat diakses
+            </div>
+          )}
+        </div>
+
+        {/* 6 Featured Partner Library Cards with Authentic Official Logos in 3D Medallions */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {FEATURED_EXTERNAL_LIBRARIES.map((lib) => (
+            <a
+              key={lib.id}
+              href={lib.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group flex items-start gap-3.5 p-4 rounded-3xl bg-white border border-slate-200/75 shadow-[0_8px_24px_-12px_rgba(14,52,126,0.08)] hover:border-blue-300 hover:shadow-[0_14px_30px_-14px_rgba(37,99,235,0.22)] hover:-translate-y-0.5 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+            >
+              <Portal3DLogo item={lib} size="lg" />
+
+              <div className="min-w-0 flex-1 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-extrabold text-slate-900 group-hover:text-[#2563EB] transition-colors truncate">
+                      {lib.name}
+                    </h3>
+                    <ExternalLink className="w-3.5 h-3.5 text-slate-400 group-hover:text-[#2563EB] shrink-0 transition-colors" />
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500 flex items-center gap-1.5 truncate">
+                    <span className="truncate">{lib.institution}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0 font-semibold text-slate-600">{lib.scope}</span>
+                  </div>
+                  <p className="mt-1.5 text-xs text-slate-600 leading-relaxed line-clamp-2">
+                    {lib.description}
+                  </p>
+                </div>
+                <div className="mt-2 text-[11px] font-bold text-[#2563EB] truncate">
+                  {lib.domain}
+                </div>
+              </div>
+            </a>
+          ))}
+        </div>
+
+        {/* Secondary Curated Indonesian & Global Digital Libraries with Authentic Official Logos */}
+        <div className="pt-2 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h3 className="text-xs font-extrabold text-slate-700 tracking-tight">
+              Perpustakaan Digital &amp; Repositori Dunia Pilihan
+            </h3>
+            {onGoToJejaring ? (
+              <button
+                type="button"
+                onClick={() => onGoToJejaring('dunia')}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#2563EB] hover:text-[#1D4ED8] transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+              >
+                <span>Lihat Semua {WORLD_REPOSITORY_PORTALS.length} Repositori Dunia</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <span className="text-[11px] text-slate-400 hidden sm:inline">
+                Klik untuk membuka portal resmi di tab baru
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {ADDITIONAL_EXTERNAL_LIBRARIES.map((extra) => (
+              <a
+                key={extra.id}
+                href={extra.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="group flex items-center gap-3.5 p-3.5 rounded-2xl bg-white/95 border border-slate-200/75 hover:bg-white hover:border-blue-300 hover:shadow-[0_10px_24px_-14px_rgba(37,99,235,0.22)] hover:-translate-y-0.5 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+              >
+                <Portal3DLogo item={extra} size="md" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs sm:text-sm font-bold text-slate-900 group-hover:text-[#2563EB] transition-colors truncate">
+                      {extra.name}
+                    </span>
+                    <ExternalLink className="w-3.5 h-3.5 text-slate-400 group-hover:text-[#2563EB] shrink-0 transition-colors" />
+                  </div>
+                  <div className="text-[11px] text-slate-500 flex items-center gap-1.5 truncate">
+                    <span className="shrink-0 font-semibold text-slate-600">{extra.scope}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate">{extra.description}</span>
+                  </div>
+                </div>
+              </a>
+            ))}
+          </div>
+        </div>
+
+        {/* Curated National & International Open-Access Journals Preview */}
+        <div className="pt-2 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h3 className="text-xs font-extrabold text-slate-700 tracking-tight">
+              Akses Jurnal Ilmiah Nasional &amp; Internasional Pilihan
+            </h3>
+            {onGoToJejaring ? (
+              <button
+                type="button"
+                onClick={() => onGoToJejaring('jurnal')}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#2563EB] hover:text-[#1D4ED8] transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+              >
+                <span>Lihat Semua {JOURNAL_PORTALS.length} Jurnal Ilmiah</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <span className="text-[11px] text-slate-400 hidden sm:inline">
+                {JOURNAL_PORTALS.length} portal jurnal ilmiah dapat diakses
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {FEATURED_JOURNAL_PORTALS.map((journal) => (
+              <a
+                key={journal.id}
+                href={journal.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="group flex items-center gap-3.5 p-3.5 rounded-2xl bg-white/95 border border-slate-200/75 hover:bg-white hover:border-blue-300 hover:shadow-[0_10px_24px_-14px_rgba(37,99,235,0.22)] hover:-translate-y-0.5 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+              >
+                <Portal3DLogo item={journal} size="md" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs sm:text-sm font-bold text-slate-900 group-hover:text-[#2563EB] transition-colors truncate">
+                      {journal.name}
+                    </span>
+                    <ExternalLink className="w-3.5 h-3.5 text-slate-400 group-hover:text-[#2563EB] shrink-0 transition-colors" />
+                  </div>
+                  <div className="text-[11px] text-slate-500 flex items-center gap-1.5 truncate">
+                    <span className="shrink-0 font-semibold text-slate-600">{journal.scope}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate">{journal.description}</span>
+                  </div>
+                </div>
+              </a>
+            ))}
           </div>
         </div>
       </section>

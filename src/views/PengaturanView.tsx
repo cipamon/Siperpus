@@ -42,6 +42,7 @@ import { KopSurat, LogoJawaTengah, LogoSmasaKudus, LogoKabupatenKudus, LogoPerpu
 import { KartuAnggota, KTA_TEMPLATES, KTA_COLOR_THEMES } from '../components/KartuAnggota';
 import { exportToExcel, SheetExportData } from '../utils/exportImport';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { BukuTamuModeConfigCard } from '../components/BukuTamuModeConfigCard';
 import heroStudentsSmasaImg from '../assets/images/hero_students_smasa_1796262562417.jpg';
 import heroPerpusSmasaImg from '../assets/images/hero_perpus_smasa_1795142537982.jpg';
 
@@ -92,7 +93,10 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
       dbState.settings.googleAppsScriptUrl ||
       'https://script.google.com/macros/s/AKfycbxVjdd_qGqoBFtUz4LoDO0RkS3_9TBtNP68SEYB3zbPK1-bTxh-Tgc4ongVfJHrWcu4SQ/exec',
     webLogoUrl: dbState.settings.webLogoUrl ?? '',
-    siteIconUrl: dbState.settings.siteIconUrl || dbState.settings.logoUrl || '/icon.svg',
+    siteIconUrl:
+      dbState.settings.siteIconUrl ||
+      dbState.settings.logoUrl ||
+      '/assets/aistudio/image_0dc2c5e9.png',
     publikPengumumanRunning: dbState.settings.publikPengumumanRunning ?? 'Selamat Datang di Perpustakaan SMA Negeri 1 Kudus • Layanan Sirkulasi & Presensi Mandiri Tersedia • Harap Membawa Kartu Tanda Anggota (KTA)',
     publikTampilkanRunningText: dbState.settings.publikTampilkanRunningText ?? true,
     publikHeroBadge: dbState.settings.publikHeroBadge ?? '',
@@ -118,6 +122,14 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
       'Wajib menjaga ketertiban, kebersihan, dan kesopanan saat berkunjung ke ruangan perpustakaan.',
       'Keterlambatan pengembalian buku dikenakan denda sesuai ketentuan sekolah. Buku rusak atau hilang wajib diperbaiki atau diganti judul yang sama.',
     ],
+    bukuTamuMode: dbState.settings.bukuTamuMode ?? 'bawaan',
+    bukuTamuEmbedUrl: dbState.settings.bukuTamuEmbedUrl ?? '',
+    bukuTamuEmbedDataUrl: dbState.settings.bukuTamuEmbedDataUrl ?? '',
+    bukuTamuEmbedJudul: dbState.settings.bukuTamuEmbedJudul ?? 'Buku Tamu Digital Perpustakaan',
+    bukuTamuEmbedDeskripsi:
+      dbState.settings.bukuTamuEmbedDeskripsi ??
+      'Silakan isi formulir buku tamu perpustakaan di bawah ini untuk mencatat kehadiran Anda.',
+    bukuTamuEmbedTinggi: dbState.settings.bukuTamuEmbedTinggi ?? 780,
     jabatanKepalaSekolah: dbState.settings.jabatanKepalaSekolah || 'Kepala SMA Negeri 1 Kudus',
     ttdKepalaSekolahUrl: dbState.settings.ttdKepalaSekolahUrl ?? '',
     stempelKepalaSekolahUrl: dbState.settings.stempelKepalaSekolahUrl ?? '',
@@ -372,9 +384,9 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
   const handleResetSiteIcon = () => {
     setFormSettings((prev) => ({
       ...prev,
-      siteIconUrl: '/icon.svg',
+      siteIconUrl: '/assets/aistudio/image_0dc2c5e9.png',
     }));
-    applyDynamicFavicon('/icon.svg');
+    applyDynamicFavicon('/assets/aistudio/image_0dc2c5e9.png');
   };
 
   // File Upload Handler for KTA Logo
@@ -1006,7 +1018,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
               type="button"
               onClick={handleResetSiteIcon}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-semibold transition-colors cursor-pointer shrink-0"
-              title="Kembalikan icon ke standar bawaan SIPERPUS (/icon.svg)"
+              title="Kembalikan icon ke logo resmi Perpustakaan SMA Negeri 1 Kudus"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Reset ke Standar</span>
@@ -1040,11 +1052,11 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                 <div className="bg-slate-800/90 rounded-xl p-1 flex items-center">
                   <div className="bg-white rounded-lg px-3 py-1.5 flex items-center gap-2 max-w-[280px] shadow-xs">
                     <img
-                      src={formSettings.siteIconUrl || '/icon.svg'}
+                      src={formSettings.siteIconUrl || '/assets/aistudio/image_0dc2c5e9.png'}
                       alt="Favicon"
                       className="w-4 h-4 object-contain rounded-xs shrink-0"
                       onError={(e) => {
-                        (e.target as HTMLImageElement).src = '/icon.svg';
+                        (e.target as HTMLImageElement).src = '/assets/aistudio/image_0dc2c5e9.png';
                       }}
                     />
                     <span className="text-[11px] font-bold text-slate-800 truncate">
@@ -1074,11 +1086,11 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                   </div>
                   <div className="inline-block p-1 bg-white rounded-2xl shadow-lg ring-1 ring-slate-300">
                     <img
-                      src={formSettings.siteIconUrl || '/icon.svg'}
+                      src={formSettings.siteIconUrl || '/assets/aistudio/image_0dc2c5e9.png'}
                       alt="PWA Icon"
                       className="w-14 h-14 object-contain rounded-xl"
                       onError={(e) => {
-                        (e.target as HTMLImageElement).src = '/icon.svg';
+                        (e.target as HTMLImageElement).src = '/assets/aistudio/image_0dc2c5e9.png';
                       }}
                     />
                   </div>
@@ -1114,11 +1126,11 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                     }}
                   >
                     <img
-                      src={formSettings.siteIconUrl || '/icon.svg'}
+                      src={formSettings.siteIconUrl || '/assets/aistudio/image_0dc2c5e9.png'}
                       alt="Site Icon Preview"
                       className="w-full h-full object-contain"
                       onError={(e) => {
-                        (e.target as HTMLImageElement).src = '/icon.svg';
+                        (e.target as HTMLImageElement).src = '/assets/aistudio/image_0dc2c5e9.png';
                       }}
                     />
                   </div>
@@ -1173,7 +1185,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                       setFormSettings({ ...formSettings, siteIconUrl: val });
                       applyDynamicFavicon(val);
                     }}
-                    placeholder="/icon.svg atau https://domain.sch.id/favicon.png"
+                    placeholder="/assets/aistudio/image_0dc2c5e9.png atau https://domain.sch.id/favicon.png"
                     className="flex-1 px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono text-slate-800 focus:outline-indigo-500 shadow-2xs"
                   />
                   {(formSettings.webLogoUrl || formSettings.kopLogoKananUrl || formSettings.logoUrl) && (
@@ -1205,17 +1217,22 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <button
                     type="button"
-                    onClick={() => handleSelectSiteIconPreset('/icon.svg')}
+                    onClick={() => handleSelectSiteIconPreset('/assets/aistudio/image_0dc2c5e9.png')}
                     className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5 ${
+                      formSettings.siteIconUrl === '/assets/aistudio/image_0dc2c5e9.png' ||
                       formSettings.siteIconUrl === '/icon.svg'
                         ? 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-200'
                         : 'bg-white border-slate-200 hover:border-slate-300'
                     }`}
                   >
-                    <img src="/icon.svg" alt="Preset SVG" className="w-7 h-7 object-contain rounded-md shrink-0" />
+                    <img
+                      src="/assets/aistudio/image_0dc2c5e9.png"
+                      alt="Logo Resmi Perpustakaan"
+                      className="w-7 h-7 object-contain rounded-md shrink-0"
+                    />
                     <div className="overflow-hidden">
-                      <p className="font-bold text-[11px] text-slate-800 truncate">Standar SVG</p>
-                      <p className="text-[9px] text-slate-500 truncate">Vektor Bintang</p>
+                      <p className="font-bold text-[11px] text-slate-800 truncate">Logo Resmi</p>
+                      <p className="text-[9px] text-slate-500 truncate">PNG Transparan</p>
                     </div>
                   </button>
 
@@ -2759,6 +2776,12 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                 </div>
               </div>
             </div>
+
+            {/* PENGATURAN MODE TAMPIL BUKU TAMU PUBLIK (BAWAAN WEB VS SEMATAN EKSTERNAL) */}
+            <BukuTamuModeConfigCard
+              settings={formSettings}
+              onChange={(patch) => setFormSettings((prev) => ({ ...prev, ...patch }))}
+            />
           </div>
 
         {/* ================================================================= */}

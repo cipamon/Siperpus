@@ -549,6 +549,13 @@ export interface Settings {
   ruangBacaReadLogs?: RuangBacaReadLog[];
   // Pengaturan Voice Over Buku Tamu & Presensi Kunjungan
   bukuTamuVoiceConfig?: BukuTamuVoiceConfig;
+  // Pengaturan Tampilan Buku Tamu Publik (Bawaan Web vs Sematan Eksternal)
+  bukuTamuMode?: 'bawaan' | 'embed' | 'keduanya';
+  bukuTamuEmbedUrl?: string;
+  bukuTamuEmbedDataUrl?: string;
+  bukuTamuEmbedJudul?: string;
+  bukuTamuEmbedDeskripsi?: string;
+  bukuTamuEmbedTinggi?: number;
   _settingsUpdatedAt?: number;
 }
 

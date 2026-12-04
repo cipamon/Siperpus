@@ -2,6 +2,8 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import fs from 'fs';
 import path from 'path';
+import dns from 'dns';
+import net from 'net';
 import { Readable } from 'stream';
 import { GoogleGenAI } from '@google/genai';
 import * as XLSX from 'xlsx';
@@ -6826,6 +6828,494 @@ app.get('/api/templates/download', (req, res) => {
   } catch (err: any) {
     console.error('Error generating template download:', err);
     return res.status(500).send('Gagal membuat template unduhan: ' + (err.message || 'Error'));
+  }
+});
+
+// -------------------------------------------------------------
+// BUKU TAMU EKSTERNAL (SEMATAN) -> SINKRONISASI PEMUSTAKA TERAKTIF
+// -------------------------------------------------------------
+interface NormalizedExternalVisit {
+  nama: string;
+  kelas?: string;
+  jenisPengunjung?: string;
+  tanggal?: string;
+  nomorAnggota?: string;
+}
+
+const embedVisitsCache = new Map<
+  string,
+  { ts: number; sourceHost: string; items: NormalizedExternalVisit[] }
+>();
+const EMBED_VISITS_CACHE_TTL_MS = 60_000;
+const EMBED_VISITS_MAX_BYTES = 3 * 1024 * 1024;
+const EMBED_VISITS_TIMEOUT_MS = 6500;
+
+function isPrivateOrReservedIpv4(ip: string): boolean {
+  const parts = ip.split('.').map((n) => Number(n));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local & cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (a >= 224) return true; // multicast & reserved
+  return false;
+}
+
+function isPrivateOrReservedIp(rawIp: string): boolean {
+  const ip = (rawIp || '').trim().toLowerCase();
+  if (!ip) return true;
+  const ipType = net.isIP(ip);
+  if (ipType === 4) {
+    return isPrivateOrReservedIpv4(ip);
+  }
+  if (ipType === 6) {
+    if (ip === '::' || ip === '::1') return true;
+    // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1)
+    if (ip.startsWith('::ffff:')) {
+      const suffix = ip.slice(7);
+      if (net.isIP(suffix) === 4) return isPrivateOrReservedIpv4(suffix);
+      const hexParts = suffix.split(':');
+      if (hexParts.length === 2) {
+        const hi = parseInt(hexParts[0], 16);
+        const lo = parseInt(hexParts[1], 16);
+        if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
+          const v4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+          return isPrivateOrReservedIpv4(v4);
+        }
+      }
+      return true;
+    }
+    const firstHextet = parseInt(ip.split(':')[0] || '0', 16);
+    if ((firstHextet & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+    if ((firstHextet & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((firstHextet & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    return false;
+  }
+  return true;
+}
+
+async function assertSafePublicHttpsUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Format tautan sumber data tidak valid.');
+  }
+
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Sumber data rekap eksternal wajib menggunakan protokol https://');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Tautan tidak boleh mengandung kredensial.');
+  }
+  if (parsed.port && parsed.port !== '443') {
+    throw new Error('Hanya port standar HTTPS (443) yang diizinkan.');
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    !host.includes('.')
+  ) {
+    throw new Error('Domain sumber data tidak diizinkan.');
+  }
+
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) {
+      throw new Error('Alamat jaringan lokal/privat tidak diizinkan.');
+    }
+    return parsed;
+  }
+
+  let resolved: dns.LookupAddress[];
+  try {
+    resolved = await dns.promises.lookup(host, { all: true });
+  } catch {
+    throw new Error(`Domain ${host} tidak dapat dijangkau.`);
+  }
+
+  if (!Array.isArray(resolved) || resolved.length === 0) {
+    throw new Error(`Domain ${host} tidak memiliki alamat IP publik.`);
+  }
+  for (const addr of resolved) {
+    if (isPrivateOrReservedIp(addr.address)) {
+      throw new Error('Alamat jaringan internal/privat diblokir demi keamanan.');
+    }
+  }
+  return parsed;
+}
+
+function normalizeExternalGuestbookSourceUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return trimmed;
+  }
+
+  // Convert standard Google Sheets link to direct CSV export
+  if (parsed.hostname === 'docs.google.com') {
+    const pubMatch = parsed.pathname.match(/^\/spreadsheets\/d\/e\/([^/]+)\/pubhtml\/?$/i);
+    if (pubMatch) {
+      const out = new URL(`https://docs.google.com/spreadsheets/d/e/${pubMatch[1]}/pub`);
+      out.searchParams.set('output', 'csv');
+      const gid = parsed.searchParams.get('gid');
+      if (gid) out.searchParams.set('gid', gid);
+      return out.toString();
+    }
+
+    const sheetMatch = parsed.pathname.match(/^\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+    if (sheetMatch && !parsed.pathname.includes('/export') && !parsed.pathname.includes('/gviz/')) {
+      const sheetId = sheetMatch[1];
+      let gid = parsed.searchParams.get('gid') || '';
+      if (!gid && parsed.hash) {
+        const hashGid = parsed.hash.match(/gid=([0-9]+)/);
+        if (hashGid) gid = hashGid[1];
+      }
+      const out = new URL(`https://docs.google.com/spreadsheets/d/${sheetId}/export`);
+      out.searchParams.set('format', 'csv');
+      if (gid) out.searchParams.set('gid', gid);
+      return out.toString();
+    }
+  }
+
+  return parsed.toString();
+}
+
+async function fetchExternalTextSafely(initialUrl: string): Promise<{ text: string; contentType: string; finalHost: string }> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= 4; hop++) {
+    const validated = await assertSafePublicHttpsUrl(currentUrl);
+    const resp = await fetch(validated.toString(), {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(EMBED_VISITS_TIMEOUT_MS),
+      headers: {
+        Accept: 'application/json, text/csv, text/plain;q=0.9, */*;q=0.5',
+        'User-Agent': 'SIPERPUS-SMASA-GuestbookSync/1.0',
+      },
+    });
+
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get('location');
+      if (!location) {
+        throw new Error('Pengalihan tautan tidak valid.');
+      }
+      currentUrl = new URL(location, validated.toString()).toString();
+      continue;
+    }
+
+    if (!resp.ok) {
+      if (resp.status === 401 || resp.status === 403) {
+        throw new Error(
+          'Akses ditolak (401/403). Pastikan Google Sheets sudah dibagikan "Siapa saja yang memiliki link dapat melihat" atau dipublikasikan ke web.'
+        );
+      }
+      throw new Error(`Sumber data mengembalikan status HTTP ${resp.status}.`);
+    }
+
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    const reader = resp.body?.getReader();
+    if (!reader) {
+      const text = await resp.text();
+      if (Buffer.byteLength(text, 'utf8') > EMBED_VISITS_MAX_BYTES) {
+        throw new Error('Ukuran data melebihi batas maksimal 3 MB.');
+      }
+      return { text, contentType, finalHost: validated.hostname };
+    }
+
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > EMBED_VISITS_MAX_BYTES) {
+          await reader.cancel();
+          throw new Error('Ukuran data melebihi batas maksimal 3 MB.');
+        }
+        chunks.push(value);
+      }
+    }
+
+    const merged = Buffer.concat(chunks.map((c) => Buffer.from(c)));
+    return { text: merged.toString('utf8'), contentType, finalHost: validated.hostname };
+  }
+
+  throw new Error('Terlalu banyak pengalihan (redirect) pada tautan sumber data.');
+}
+
+function parseCsvOrTsvRows(rawText: string): string[][] {
+  const clean = rawText.replace(/^\uFEFF/, '').trim();
+  if (!clean) return [];
+  const firstLine = clean.split(/\r?\n/, 1)[0] || '';
+  const tabCount = (firstLine.match(/\t/g) || []).length;
+  const commaCount = (firstLine.match(/,/g) || []).length;
+  const semiCount = (firstLine.match(/;/g) || []).length;
+  const delimiter = tabCount > commaCount && tabCount > semiCount ? '\t' : semiCount > commaCount ? ';' : ',';
+
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (clean[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && clean[i + 1] === '\n') i++;
+      row.push(field.trim());
+      if (row.some((cell) => cell !== '')) {
+        rows.push(row);
+      }
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  row.push(field.trim());
+  if (row.some((cell) => cell !== '')) {
+    rows.push(row);
+  }
+  return rows;
+}
+
+function cleanExternalField(value: unknown, maxLen = 120): string {
+  if (value === null || value === undefined) return '';
+  return String(value)
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function normalizeExternalVisitDate(raw: unknown): string | undefined {
+  const str = cleanExternalField(raw, 40);
+  if (!str) return undefined;
+
+  // YYYY-MM-DD or ISO timestamp
+  const isoMatch = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+  }
+
+  // Slash or dash date (DD/MM/YYYY or MM/DD/YYYY from Google Forms)
+  const dmyMatch = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+  if (dmyMatch) {
+    const p1 = Number(dmyMatch[1]);
+    const p2 = Number(dmyMatch[2]);
+    const year = dmyMatch[3];
+    // If p1 > 12 -> definitely DD/MM/YYYY; if p2 > 12 -> MM/DD/YYYY; default Indonesian DD/MM/YYYY
+    const month = p1 > 12 ? p2 : p2 > 12 ? p1 : p2;
+    const day = p1 > 12 ? p1 : p2 > 12 ? p2 : p1;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+
+  const parsedDate = new Date(str);
+  if (!Number.isNaN(parsedDate.getTime())) {
+    const y = parsedDate.getFullYear();
+    const m = String(parsedDate.getMonth() + 1).padStart(2, '0');
+    const d = String(parsedDate.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  return undefined;
+}
+
+function normalizeJenisPengunjung(raw: string): string | undefined {
+  const lower = raw.toLowerCase();
+  if (!lower) return undefined;
+  if (lower.includes('guru') || lower.includes('pendidik') || lower.includes('teacher')) return 'Guru';
+  if (lower.includes('tendik') || lower.includes('staff') || lower.includes('staf') || lower.includes('karyawan') || lower.includes('pegawai')) return 'Tendik';
+  if (lower.includes('umum') || lower.includes('tamu')) return 'Umum';
+  if (lower.includes('siswa') || lower.includes('pelajar') || lower.includes('murid') || lower.includes('student')) return 'Siswa';
+  return raw;
+}
+
+function mapObjectRecordsToVisits(records: Array<Record<string, unknown>>): NormalizedExternalVisit[] {
+  const visits: NormalizedExternalVisit[] = [];
+  for (const rec of records) {
+    if (!rec || typeof rec !== 'object') continue;
+    const entries = Object.entries(rec).map(([k, v]) => [k.toLowerCase().trim(), v] as const);
+
+    const pickByPatterns = (patterns: RegExp[]): unknown => {
+      for (const pattern of patterns) {
+        const found = entries.find(([k]) => pattern.test(k));
+        if (found && cleanExternalField(found[1])) return found[1];
+      }
+      return undefined;
+    };
+
+    const nama = cleanExternalField(
+      pickByPatterns([
+        /^nama\s*(lengkap|siswa|pengunjung|pemustaka|anggota)?$/,
+        /nama/,
+        /^full\s*name$/,
+        /^name$/,
+        /^pengunjung$/,
+      ]),
+      100
+    );
+    if (!nama || nama.length < 2) continue;
+
+    const kelas = cleanExternalField(
+      pickByPatterns([/^kelas/, /rombel/, /kelas.*jabatan/, /^unit$/, /^class$/, /jabatan/]),
+      60
+    );
+    const jenisRaw = cleanExternalField(
+      pickByPatterns([/^jenis/, /kategori/, /^status$/, /^peran$/, /^role$/, /^type$/]),
+      40
+    );
+    const nomorAnggota = cleanExternalField(
+      pickByPatterns([/^nisn?$/, /nomor\s*anggota/, /no\.?\s*anggota/, /id\s*anggota/, /kode\s*anggota/, /member\s*id/]),
+      50
+    );
+    const tanggal = normalizeExternalVisitDate(
+      pickByPatterns([/^timestamp$/, /^tanggal/, /^waktu/, /^tgl/, /^date$/, /created/])
+    );
+
+    visits.push({
+      nama,
+      kelas: kelas || undefined,
+      jenisPengunjung: normalizeJenisPengunjung(jenisRaw),
+      tanggal,
+      nomorAnggota: nomorAnggota || undefined,
+    });
+
+    if (visits.length >= 5000) break;
+  }
+  return visits;
+}
+
+function parseExternalGuestbookPayload(text: string, contentType: string): NormalizedExternalVisit[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+
+  if (trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html')) {
+    throw new Error(
+      'Tautan mengembalikan halaman HTML, bukan data tabel. Jika memakai Google Sheets, bagikan sheet agar publik lalu tempel link spreadsheet-nya.'
+    );
+  }
+
+  // Try JSON first
+  if (contentType.includes('json') || trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      const arr = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.items)
+        ? parsed.items
+        : Array.isArray(parsed?.data)
+        ? parsed.data
+        : Array.isArray(parsed?.records)
+        ? parsed.records
+        : Array.isArray(parsed?.rows)
+        ? parsed.rows
+        : Array.isArray(parsed?.kunjungan)
+        ? parsed.kunjungan
+        : Array.isArray(parsed?.visits)
+        ? parsed.visits
+        : null;
+      if (arr) {
+        return mapObjectRecordsToVisits(arr);
+      }
+    } catch {
+      // Fallback to CSV parser below
+    }
+  }
+
+  // Parse CSV / TSV
+  const rows = parseCsvOrTsvRows(trimmed);
+  if (rows.length < 2) return [];
+
+  const headers = rows[0].map((h, i) => cleanExternalField(h, 80) || `col_${i}`);
+  const records: Array<Record<string, unknown>> = [];
+  for (let r = 1; r < rows.length && records.length < 5000; r++) {
+    const cells = rows[r];
+    const obj: Record<string, unknown> = {};
+    for (let c = 0; c < headers.length; c++) {
+      obj[headers[c]] = cells[c] ?? '';
+    }
+    records.push(obj);
+  }
+  return mapObjectRecordsToVisits(records);
+}
+
+app.get('/api/buku-tamu-embed-visits', async (req, res) => {
+  try {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+
+    if (!rawUrl) {
+      return res.status(400).json({ ok: false, error: 'Parameter url wajib diisi.', items: [] });
+    }
+
+    const normalizedUrl = normalizeExternalGuestbookSourceUrl(rawUrl);
+    const cached = embedVisitsCache.get(normalizedUrl);
+    if (!forceRefresh && cached && Date.now() - cached.ts < EMBED_VISITS_CACHE_TTL_MS) {
+      res.setHeader('Cache-Control', 'public, max-age=30');
+      return res.json({
+        ok: true,
+        cached: true,
+        sourceHost: cached.sourceHost,
+        count: cached.items.length,
+        items: cached.items,
+      });
+    }
+
+    const { text, contentType, finalHost } = await fetchExternalTextSafely(normalizedUrl);
+    const items = parseExternalGuestbookPayload(text, contentType);
+
+    if (embedVisitsCache.size >= 30) {
+      const oldestKey = embedVisitsCache.keys().next().value;
+      if (oldestKey) embedVisitsCache.delete(oldestKey);
+    }
+    embedVisitsCache.set(normalizedUrl, { ts: Date.now(), sourceHost: finalHost, items });
+
+    res.setHeader('Cache-Control', 'public, max-age=30');
+    return res.json({
+      ok: true,
+      cached: false,
+      sourceHost: finalHost,
+      count: items.length,
+      items,
+    });
+  } catch (err: any) {
+    return res.status(400).json({
+      ok: false,
+      error: err?.message || 'Gagal membaca data buku tamu eksternal.',
+      items: [],
+    });
   }
 });
 
