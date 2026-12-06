@@ -21,6 +21,7 @@ export interface VirtualEbookItem {
   publisher?: string;
   published_year?: string;
   category?: string;
+  subject?: string;
   image?: string;
   attachment?: string;
   description?: string;
@@ -28,6 +29,12 @@ export interface VirtualEbookItem {
   sibiUrl?: string;
   level?: string;
   class?: string;
+  isbn?: string;
+  curriculum?: string;
+  book_type?: string;
+  source?: 'SIBI' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'ROWLAND' | 'SMADA' | 'UIMEDAN' | 'KEMENDIKDASMEN' | 'SEKOLAH' | 'EBOOK_SUNNAH' | 'CBT_UGM';
+  ddc?: string;
+  isCustom?: boolean;
 }
 
 export interface ShelfUnifiedItem {

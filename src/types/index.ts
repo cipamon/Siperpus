@@ -313,6 +313,9 @@ export interface ReservasiBuku {
   updatedAt: string;
 }
 
+export type SignatureAlignMode = 'left' | 'center' | 'right' | 'justify' | 'around';
+export type SignatureTextAlign = 'left' | 'center' | 'right';
+
 export interface PejabatPenandatangan {
   id: string; // 'petugas_1' | 'petugas_2' | 'petugas_3'
   jabatan: string;
@@ -323,12 +326,40 @@ export interface PejabatPenandatangan {
   aktifDiSurat?: boolean;
   tampilkanTtd?: boolean;
   tampilkanStempel?: boolean;
-  ttdUkuran?: number; // px height default 64 (range 30 - 130)
-  ttdOffsetX?: number; // px horizontal offset default 0 (range -80 to 80)
-  ttdOffsetY?: number; // px vertical offset default 0 (range -50 to 50)
-  stempelUkuran?: number; // px height default 72 (range 35 - 140)
-  stempelOffsetX?: number; // px horizontal offset default -28 (range -90 to 90)
-  stempelOffsetY?: number; // px vertical offset default 0 (range -50 to 50)
+  ttdUkuran?: number; // px height default 64 (range 24 - 240)
+  ttdOffsetX?: number; // px horizontal offset default 0
+  ttdOffsetY?: number; // px vertical offset default 0
+  stempelUkuran?: number; // px height default 72 (range 24 - 240)
+  stempelOffsetX?: number; // px horizontal offset default -28
+  stempelOffsetY?: number; // px vertical offset default 0
+  blockOffsetX?: number; // px free drag X for entire signature block
+  blockOffsetY?: number; // px free drag Y for entire signature block
+}
+
+export type SocialMediaPlatform =
+  | 'whatsapp'
+  | 'telepon'
+  | 'instagram'
+  | 'facebook'
+  | 'youtube'
+  | 'tiktok'
+  | 'twitter'
+  | 'telegram'
+  | 'threads'
+  | 'website'
+  | 'email';
+
+export interface PublikSocialMediaItem {
+  id: string;
+  platform: SocialMediaPlatform;
+  label: string;
+  url?: string;
+}
+
+export interface PublikInfoItem {
+  id: string;
+  judul: string;
+  isi: string;
 }
 
 export interface Settings {
@@ -356,6 +387,8 @@ export interface Settings {
   kepsekStempelUkuran?: number;
   kepsekStempelOffsetX?: number;
   kepsekStempelOffsetY?: number;
+  kepsekBlockOffsetX?: number;
+  kepsekBlockOffsetY?: number;
   kepalaPerpustakaan: string;
   nipKepalaPerpustakaan: string;
   jabatanKepalaPerpustakaan?: string;
@@ -370,11 +403,15 @@ export interface Settings {
   kepalaPerpusStempelUkuran?: number;
   kepalaPerpusStempelOffsetX?: number;
   kepalaPerpusStempelOffsetY?: number;
+  kepalaPerpusBlockOffsetX?: number;
+  kepalaPerpusBlockOffsetY?: number;
   pustakawan: string;
   nipPustakawan: string;
   petugasPenandatangan?: PejabatPenandatangan[];
   suratTampilkanTtdDigital?: boolean;
   suratTampilkanStempelDigital?: boolean;
+  suratTtdAlign?: SignatureAlignMode;
+  suratTtdTextAlign?: SignatureTextAlign;
   lamaPeminjamanHari: number;
   maksimalBukuPinjam: number;
   tarifDendaPerHari: number;
@@ -518,8 +555,17 @@ export interface Settings {
   publikJamLayananDetail?: string;
   publikSambutan?: string;
   publikWhatsappHelpdesk?: string;
+  publikTelepon?: string;
   publikInstagram?: string;
+  publikFacebook?: string;
+  publikYoutube?: string;
+  publikTiktok?: string;
+  publikTwitter?: string;
+  publikTelegram?: string;
+  publikMedsosList?: PublikSocialMediaItem[];
   publikTataTertib?: string[];
+  publikTataTertibItems?: PublikInfoItem[];
+  publikInformasiTambahan?: PublikInfoItem[];
   // Pengaturan Ruang Baca Virtual (SIBI Kemendikdasmen, SMAN 2 PPU, UI Medan, Rowland Pasaribu & E-Book Sekolah)
   ruangBacaAktif?: boolean;
   ruangBacaWajibLogin?: boolean;
@@ -556,6 +602,9 @@ export interface Settings {
   bukuTamuEmbedJudul?: string;
   bukuTamuEmbedDeskripsi?: string;
   bukuTamuEmbedTinggi?: number;
+  // Sinkronisasi 2 Arah Buku Tamu Bawaan Web (Tarik & Kirim ke Google Apps Script)
+  bukuTamuGasUrl?: string;
+  bukuTamuGasAutoSync?: boolean;
   _settingsUpdatedAt?: number;
 }
 

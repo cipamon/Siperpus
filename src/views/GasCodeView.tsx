@@ -35,6 +35,7 @@ import {
   FirestoreShardInspection,
 } from '../services/firebaseClient';
 import { exportToExcel, exportToCSV, exportMultiSheetToCSV } from '../utils/exportImport';
+import { HorizontalSubmenuBar } from '../components/HorizontalSubmenuBar';
 
 interface GasCodeViewProps {
   dbState?: DatabaseState;
@@ -1212,51 +1213,54 @@ export const GasCodeView: React.FC<GasCodeViewProps> = ({ dbState }) => {
               </div>
             </div>
 
-            {/* Table Selector Pills */}
-            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap gap-1.5 text-xs">
-              {(
-                [
-                  { key: 'PENGATURAN_INFO', label: 'PENGATURAN & INFO', count: Object.keys(settings || {}).length },
-                  { key: 'BUKU', label: 'BUKU', count: buku.length },
-                  { key: 'EKSEMPLAR', label: 'EKSEMPLAR', count: eksemplar.length },
-                  { key: 'ANGGOTA', label: 'ANGGOTA', count: anggota.length },
-                  { key: 'USERS', label: 'USERS', count: users.length },
-                  { key: 'PEMINJAMAN', label: 'PEMINJAMAN', count: peminjaman.length },
-                  { key: 'PENGEMBALIAN', label: 'PENGEMBALIAN', count: pengembalian.length },
-                  { key: 'DENDA', label: 'DENDA', count: denda.length },
-                  { key: 'KUNJUNGAN', label: 'KUNJUNGAN', count: kunjungan.length },
-                  { key: 'REQUEST_BUKU', label: 'REQUEST BUKU', count: requestBuku.length },
-                  { key: 'RESERVASI_BUKU', label: 'RESERVASI OPAC', count: reservasiBuku.length },
-                  { key: 'PENGARANG', label: 'PENGARANG', count: pengarang.length },
-                  { key: 'PENERBIT', label: 'PENERBIT', count: penerbit.length },
-                  { key: 'KATEGORI', label: 'KATEGORI', count: kategori.length },
-                  { key: 'SUBJEK', label: 'SUBJEK', count: subjek.length },
-                  { key: 'RAK', label: 'RAK', count: rak.length },
-                  { key: 'KELAS', label: 'KELAS', count: kelas.length },
-                  { key: 'LOGS', label: 'LOG AKTIVITAS', count: logs.length },
-                ] as { key: TableKey; label: string; count: number }[]
-              ).map((tab) => (
-                <button
-                  key={tab.key}
-                  onClick={() => setSelectedTable(tab.key)}
-                  className={`px-3 py-1.5 rounded-lg font-bold text-[11px] transition-all flex items-center gap-1.5 cursor-pointer ${
-                    selectedTable === tab.key
-                      ? 'bg-blue-600 text-white shadow-2xs'
-                      : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+            {/* Table Selector Submenu (Horizontal Single-Row) */}
+            <div className="px-4 py-2 bg-white border-b border-slate-200 text-xs">
+              <HorizontalSubmenuBar ariaLabel="Submenu Tabel Database">
+                {(
+                  [
+                    { key: 'PENGATURAN_INFO', label: 'PENGATURAN & INFO', count: Object.keys(settings || {}).length },
+                    { key: 'BUKU', label: 'BUKU', count: buku.length },
+                    { key: 'EKSEMPLAR', label: 'EKSEMPLAR', count: eksemplar.length },
+                    { key: 'ANGGOTA', label: 'ANGGOTA', count: anggota.length },
+                    { key: 'USERS', label: 'USERS', count: users.length },
+                    { key: 'PEMINJAMAN', label: 'PEMINJAMAN', count: peminjaman.length },
+                    { key: 'PENGEMBALIAN', label: 'PENGEMBALIAN', count: pengembalian.length },
+                    { key: 'DENDA', label: 'DENDA', count: denda.length },
+                    { key: 'KUNJUNGAN', label: 'KUNJUNGAN', count: kunjungan.length },
+                    { key: 'REQUEST_BUKU', label: 'REQUEST BUKU', count: requestBuku.length },
+                    { key: 'RESERVASI_BUKU', label: 'RESERVASI OPAC', count: reservasiBuku.length },
+                    { key: 'PENGARANG', label: 'PENGARANG', count: pengarang.length },
+                    { key: 'PENERBIT', label: 'PENERBIT', count: penerbit.length },
+                    { key: 'KATEGORI', label: 'KATEGORI', count: kategori.length },
+                    { key: 'SUBJEK', label: 'SUBJEK', count: subjek.length },
+                    { key: 'RAK', label: 'RAK', count: rak.length },
+                    { key: 'KELAS', label: 'KELAS', count: kelas.length },
+                    { key: 'LOGS', label: 'LOG AKTIVITAS', count: logs.length },
+                  ] as { key: TableKey; label: string; count: number }[]
+                ).map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setSelectedTable(tab.key)}
+                    className={`px-3 py-1.5 rounded-lg font-bold text-[11px] transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                       selectedTable === tab.key
-                        ? 'bg-blue-800 text-white'
-                        : 'bg-slate-100 text-slate-600'
+                        ? 'bg-blue-600 text-white shadow-2xs'
+                        : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
                     }`}
                   >
-                    {tab.count}
-                  </span>
-                </button>
-              ))}
+                    <span>{tab.label}</span>
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                        selectedTable === tab.key
+                          ? 'bg-blue-800 text-white'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                ))}
+              </HorizontalSubmenuBar>
             </div>
 
             {/* Table Rows */}

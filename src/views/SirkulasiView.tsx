@@ -41,6 +41,7 @@ import {
 } from '../utils/printAndDownload';
 import { voiceNotifier } from '../utils/voiceNotifier';
 import { MemberPhoto } from '../components/MemberPhoto';
+import { HorizontalSubmenuBar } from '../components/HorizontalSubmenuBar';
 
 interface SirkulasiViewProps {
   dbState: DatabaseState;
@@ -874,95 +875,103 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
         </div>
       )}
 
-      {/* Tabs Switcher */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
-        <button
-          onClick={() => setActiveTab('pinjam')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
-            activeTab === 'pinjam'
-              ? 'bg-blue-600 text-white shadow-xs'
-              : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
-          }`}
-        >
-          <BookDown className="w-4 h-4" />
-          <span>1. Peminjaman Buku</span>
-        </button>
-        <button
-          onClick={() => setActiveTab('kembali')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
-            activeTab === 'kembali'
-              ? 'bg-emerald-600 text-white shadow-xs'
-              : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
-          }`}
-        >
-          <BookUp className="w-4 h-4" />
-          <span>2. Pengembalian Buku</span>
-        </button>
-        <button
-          onClick={() => setActiveTab('perpanjang')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
-            activeTab === 'perpanjang'
-              ? 'bg-indigo-600 text-white shadow-xs'
-              : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
-          }`}
-        >
-          <RotateCw className="w-4 h-4" />
-          <span>3. Perpanjangan Pinjaman ({activeLoansList.length})</span>
-        </button>
-        <button
-          onClick={() => setActiveTab('denda')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
-            activeTab === 'denda'
-              ? 'bg-amber-600 text-white shadow-xs'
-              : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
-          }`}
-        >
-          <Coins className="w-4 h-4" />
-          <span>4. Denda & Pembayaran ({denda.filter((d) => d.status !== 'LUNAS').length})</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('reservasi')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
-            activeTab === 'reservasi'
-              ? 'bg-violet-600 text-white shadow-xs'
-              : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
-          }`}
-        >
-          <CalendarClock className="w-4 h-4" />
-          <span>
-            5. Pemesanan / Reservasi OPAC (
-            {
-              reservasiBuku.filter(
-                (r) => r.status === 'MENUNGGU_ANTREAN' || r.status === 'SIAP_DIAMBIL'
-              ).length
-            }
-            )
-          </span>
-        </button>
-
-        {isAdminOrPetugas && (
+      {/* Tabs Switcher (Horizontal Single-Row) */}
+      <div className="bg-white p-2 rounded-2xl border border-slate-200/90 shadow-2xs">
+        <HorizontalSubmenuBar ariaLabel="Submenu Sirkulasi">
           <button
-            onClick={() => setActiveTab('kelola_koreksi')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
-              activeTab === 'kelola_koreksi'
-                ? 'bg-rose-600 text-white shadow-xs'
-                : 'bg-rose-50/70 text-rose-800 hover:bg-rose-100 border border-rose-200'
+            type="button"
+            onClick={() => setActiveTab('pinjam')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'pinjam'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-700 hover:bg-slate-100'
             }`}
           >
-            <CalendarClock className="w-4 h-4" />
-            <span>6. Pembatalan & Edit Perpanjangan</span>
-            <span
-              className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider ${
-                activeTab === 'kelola_koreksi'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-rose-200/80 text-rose-900'
-              }`}
-            >
-              Admin/Petugas
+            <BookDown className="w-4 h-4 shrink-0" />
+            <span>1. Peminjaman Buku</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('kembali')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'kembali'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <BookUp className="w-4 h-4 shrink-0" />
+            <span>2. Pengembalian Buku</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('perpanjang')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'perpanjang'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <RotateCw className="w-4 h-4 shrink-0" />
+            <span>3. Perpanjangan Pinjaman ({activeLoansList.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('denda')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'denda'
+                ? 'bg-amber-600 text-white shadow-xs'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <Coins className="w-4 h-4 shrink-0" />
+            <span>4. Denda &amp; Pembayaran ({denda.filter((d) => d.status !== 'LUNAS').length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('reservasi')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'reservasi'
+                ? 'bg-violet-600 text-white shadow-xs'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <CalendarClock className="w-4 h-4 shrink-0" />
+            <span>
+              5. Pemesanan / Reservasi OPAC (
+              {
+                reservasiBuku.filter(
+                  (r) => r.status === 'MENUNGGU_ANTREAN' || r.status === 'SIAP_DIAMBIL'
+                ).length
+              }
+              )
             </span>
           </button>
-        )}
+
+          {isAdminOrPetugas && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('kelola_koreksi')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'kelola_koreksi'
+                  ? 'bg-rose-600 text-white shadow-xs'
+                  : 'bg-rose-50/70 text-rose-800 hover:bg-rose-100 border border-rose-200'
+              }`}
+            >
+              <CalendarClock className="w-4 h-4 shrink-0" />
+              <span>6. Pembatalan &amp; Edit Perpanjangan</span>
+              <span
+                className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider ${
+                  activeTab === 'kelola_koreksi'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-rose-200/80 text-rose-900'
+                }`}
+              >
+                Admin/Petugas
+              </span>
+            </button>
+          )}
+        </HorizontalSubmenuBar>
       </div>
 
       {/* ------------------------------------------------------------- */}

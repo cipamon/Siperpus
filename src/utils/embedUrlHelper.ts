@@ -16,6 +16,8 @@ export interface ExternalGuestVisit {
   kelas?: string;
   jenisPengunjung?: string;
   tanggal?: string;
+  waktuMasuk?: string;
+  keperluan?: string;
   nomorAnggota?: string;
 }
 

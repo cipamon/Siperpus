@@ -1,7 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDownToLine,
+  ArrowLeftRight,
+  ArrowUpFromLine,
   Check,
+  Code2,
+  Copy,
   Database,
   Eye,
   EyeOff,
@@ -14,6 +19,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { Settings } from '../types';
+import { DEFAULT_BUKU_TAMU_GAS_URL, db } from '../services/db';
 import {
   clampEmbedHeight,
   extractAndValidateEmbedUrl,
@@ -22,6 +28,66 @@ import {
 import { BukuTamuEmbedPanel } from './BukuTamuEmbedPanel';
 
 type BukuTamuMode = 'bawaan' | 'embed' | 'keduanya';
+
+const GAS_BUKU_TAMU_TEMPLATE = `function doGet(e) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName('KUNJUNGAN') || ss.getSheets()[0];
+  var values = sheet.getDataRange().getValues();
+  if (values.length < 2) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, kunjungan: [] }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+  var headers = values[0];
+  var rows = [];
+  for (var i = 1; i < values.length; i++) {
+    var obj = {};
+    for (var j = 0; j < headers.length; j++) {
+      obj[String(headers[j]).trim()] = values[i][j];
+    }
+    rows.push(obj);
+  }
+  return ContentService.createTextOutput(JSON.stringify({ ok: true, kunjungan: rows }))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName('KUNJUNGAN') || ss.getSheets()[0];
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(['id', 'tanggal', 'waktuMasuk', 'nomorAnggota', 'nama', 'jenisKelamin', 'kelas', 'jenisPengunjung', 'keperluan', 'asalInstansi', 'noHp']);
+  }
+  var payload = JSON.parse(e.postData.contents || '{}');
+  var list = Array.isArray(payload.visits) ? payload.visits : (payload.nama ? [payload] : []);
+  var existingIds = {};
+  var data = sheet.getDataRange().getValues();
+  for (var r = 1; r < data.length; r++) {
+    if (data[r][0]) existingIds[String(data[r][0])] = true;
+  }
+  var added = 0;
+  for (var i = 0; i < list.length; i++) {
+    var v = list[i];
+    if (!v || !v.nama) continue;
+    var id = String(v.id || v.nomorKunjungan || ('KJ-' + Date.now() + '-' + i));
+    if (existingIds[id]) continue;
+    sheet.appendRow([
+      id,
+      v.tanggal || '',
+      v.waktuMasuk || v.jam || '',
+      v.nomorAnggota || v.nisNip || '',
+      v.nama || '',
+      v.jenisKelamin || '',
+      v.kelas || '-',
+      v.jenisPengunjung || 'Siswa',
+      v.keperluan || 'Membaca Buku / Referensi',
+      v.asalInstansi || 'SMA Negeri 1 Kudus',
+      v.noHp || ''
+    ]);
+    existingIds[id] = true;
+    added++;
+  }
+  return ContentService.createTextOutput(JSON.stringify({ ok: true, added: added }))
+    .setMimeType(ContentService.MimeType.JSON);
+}`;
 
 interface BukuTamuModeConfigCardProps {
   settings: Settings;
@@ -72,6 +138,16 @@ export const BukuTamuModeConfigCard: React.FC<BukuTamuModeConfigCardProps> = ({
     message: string;
   } | null>(null);
 
+  // Two-way Buku Tamu Apps Script Sync UI state
+  const [gasSyncBusy, setGasSyncBusy] = useState<'pull' | 'push' | 'sync' | null>(null);
+  const [gasSyncResult, setGasSyncResult] = useState<{
+    ok: boolean;
+    needsPublicAccess?: boolean;
+    message: string;
+  } | null>(null);
+  const [showGasTemplate, setShowGasTemplate] = useState(false);
+  const [copiedGasTemplate, setCopiedGasTemplate] = useState(false);
+
   const mode: BukuTamuMode = settings.bukuTamuMode || 'bawaan';
   const embedUrl = settings.bukuTamuEmbedUrl || '';
   const embedDataUrl = settings.bukuTamuEmbedDataUrl || '';
@@ -80,10 +156,78 @@ export const BukuTamuModeConfigCard: React.FC<BukuTamuModeConfigCardProps> = ({
     settings.bukuTamuEmbedDeskripsi ??
     'Silakan isi formulir buku tamu perpustakaan di bawah ini untuk mencatat kehadiran Anda.';
   const embedHeight = clampEmbedHeight(settings.bukuTamuEmbedTinggi);
+  const gasSyncUrl =
+    typeof settings.bukuTamuGasUrl === 'string'
+      ? settings.bukuTamuGasUrl
+      : DEFAULT_BUKU_TAMU_GAS_URL;
+  const gasAutoSync = settings.bukuTamuGasAutoSync !== false;
 
   const parsedUrl = useMemo(() => extractAndValidateEmbedUrl(embedUrl), [embedUrl]);
   const parsedDataUrl = useMemo(() => validateExternalDataFeedUrl(embedDataUrl), [embedDataUrl]);
+  const parsedGasUrl = useMemo(() => {
+    const trimmed = gasSyncUrl.trim();
+    if (!trimmed) return { valid: false, error: '', hostname: '' };
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== 'https:') {
+        return { valid: false, error: 'Tautan Apps Script harus menggunakan https://', hostname: '' };
+      }
+      const host = u.hostname.toLowerCase();
+      if (host !== 'script.google.com' && host !== 'script.googleusercontent.com' && host !== 'docs.google.com') {
+        return {
+          valid: false,
+          error: 'Gunakan tautan resmi Google Apps Script (script.google.com) atau Google Sheets.',
+          hostname: host,
+        };
+      }
+      return { valid: true, error: '', hostname: host };
+    } catch {
+      return { valid: false, error: 'Format tautan Google Apps Script tidak valid.', hostname: '' };
+    }
+  }, [gasSyncUrl]);
   const needsEmbedFields = mode === 'embed' || mode === 'keduanya';
+
+  const handleRunBukuTamuGasAction = async (action: 'pull' | 'push' | 'sync') => {
+    if (!parsedGasUrl.valid) return;
+    setGasSyncBusy(action);
+    setGasSyncResult(null);
+    try {
+      if (action === 'pull') {
+        const res = await db.pullVisitsFromBukuTamuGas({ customUrl: gasSyncUrl.trim(), force: true });
+        setGasSyncResult({
+          ok: res.ok,
+          needsPublicAccess: res.needsPublicAccess,
+          message: res.message,
+        });
+      } else if (action === 'push') {
+        const res = await db.pushVisitsToBukuTamuGas(undefined, gasSyncUrl.trim());
+        setGasSyncResult({
+          ok: res.ok,
+          needsPublicAccess: res.needsPublicAccess,
+          message: res.message,
+        });
+      } else {
+        const res = await db.syncBukuTamuGasBidirectional(gasSyncUrl.trim());
+        setGasSyncResult({
+          ok: res.ok,
+          needsPublicAccess: res.needsPublicAccess,
+          message: res.message,
+        });
+      }
+    } finally {
+      setGasSyncBusy(null);
+    }
+  };
+
+  const handleCopyGasTemplate = async () => {
+    try {
+      await navigator.clipboard.writeText(GAS_BUKU_TAMU_TEMPLATE);
+      setCopiedGasTemplate(true);
+      setTimeout(() => setCopiedGasTemplate(false), 2500);
+    } catch {
+      // ignore clipboard error
+    }
+  };
 
   const handleTestExternalDataFeed = async () => {
     if (!parsedDataUrl.valid) return;
@@ -120,9 +264,10 @@ export const BukuTamuModeConfigCard: React.FC<BukuTamuModeConfigCardProps> = ({
   };
 
   const hasValidationError =
-    needsEmbedFields &&
-    ((Boolean(embedUrl.trim()) && !parsedUrl.valid) ||
-      (Boolean(embedDataUrl.trim()) && !parsedDataUrl.valid));
+    (Boolean(gasSyncUrl.trim()) && !parsedGasUrl.valid) ||
+    (needsEmbedFields &&
+      ((Boolean(embedUrl.trim()) && !parsedUrl.valid) ||
+        (Boolean(embedDataUrl.trim()) && !parsedDataUrl.valid)));
 
   return (
     <div className="p-5 bg-blue-50/55 border border-blue-200/90 rounded-2xl space-y-4">
@@ -195,6 +340,183 @@ export const BukuTamuModeConfigCard: React.FC<BukuTamuModeConfigCardProps> = ({
             </button>
           );
         })}
+      </div>
+
+      {/* Two-Way Sync for Built-in Web Guestbook (Tarik & Kirim Google Apps Script) */}
+      <div className="p-4 bg-white rounded-2xl border border-slate-200/90 space-y-3.5 text-xs">
+        <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-1.5 font-extrabold text-slate-900">
+              <ArrowLeftRight className="w-4 h-4 text-[#2563EB] shrink-0" />
+              <span>Sinkronisasi 2 Arah Buku Tamu Bawaan Web (Tarik &amp; Kirim Apps Script)</span>
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Hubungkan Buku Tamu bawaan web ke tautan Google Apps Script agar data kunjungan yang tampil di web dan spreadsheet tujuan selalu sama (otomatis menarik isi dan mengirim setiap presensi baru).
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={gasAutoSync}
+              onChange={(e) => onChange({ bukuTamuGasAutoSync: e.target.checked })}
+              className="w-3.5 h-3.5 rounded accent-[#2563EB]"
+            />
+            <span className="text-[11px] font-bold text-slate-700">Sinkron Otomatis</span>
+          </label>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="block font-bold text-slate-800">
+            URL Google Apps Script Buku Tamu (Tarik &amp; Kirim Data)
+          </label>
+          <div className="flex flex-col lg:flex-row gap-2">
+            <div className="relative flex-1">
+              <Database className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={gasSyncUrl}
+                onChange={(e) => {
+                  onChange({ bukuTamuGasUrl: e.target.value });
+                  setGasSyncResult(null);
+                }}
+                placeholder="https://script.google.com/macros/s/.../exec"
+                className="w-full pl-9 pr-3.5 py-2.5 bg-slate-50 focus:bg-white border border-slate-300 focus:border-[#2563EB] rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-100"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={gasSyncBusy !== null || !parsedGasUrl.valid}
+                onClick={() => handleRunBukuTamuGasAction('pull')}
+                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-45 text-slate-800 text-xs font-bold transition-colors cursor-pointer"
+                title="Tarik data kunjungan dari Apps Script ke Buku Tamu web"
+              >
+                {gasSyncBusy === 'pull' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ArrowDownToLine className="w-3.5 h-3.5 text-[#2563EB]" />
+                )}
+                <span>Tarik Isi</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={gasSyncBusy !== null || !parsedGasUrl.valid}
+                onClick={() => handleRunBukuTamuGasAction('push')}
+                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-45 text-slate-800 text-xs font-bold transition-colors cursor-pointer"
+                title="Kirim data kunjungan dari Buku Tamu web ke Apps Script"
+              >
+                {gasSyncBusy === 'push' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ArrowUpFromLine className="w-3.5 h-3.5 text-emerald-600" />
+                )}
+                <span>Kirim Data</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={gasSyncBusy !== null || !parsedGasUrl.valid}
+                onClick={() => handleRunBukuTamuGasAction('sync')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-45 text-white text-xs font-bold transition-colors cursor-pointer"
+                title="Tarik data dari Apps Script sekaligus kirim data web agar kedua sisi identik"
+              >
+                {gasSyncBusy === 'sync' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                <span>Samakan 2 Arah</span>
+              </button>
+            </div>
+          </div>
+
+          {gasSyncUrl.trim() && !parsedGasUrl.valid && (
+            <div className="flex items-center gap-1.5 text-[11px] text-rose-600 font-semibold">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{parsedGasUrl.error}</span>
+            </div>
+          )}
+        </div>
+
+        {gasSyncResult && (
+          <div
+            className={`px-3.5 py-2.5 rounded-xl border text-[11px] font-semibold flex items-start gap-2 ${
+              gasSyncResult.ok
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : gasSyncResult.needsPublicAccess
+                ? 'bg-amber-50 border-amber-300 text-amber-950'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            {gasSyncResult.ok ? (
+              <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <AlertCircle
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  gasSyncResult.needsPublicAccess ? 'text-amber-600' : 'text-rose-600'
+                }`}
+              />
+            )}
+            <div className="space-y-1 leading-relaxed">
+              <div>{gasSyncResult.message}</div>
+              {gasSyncResult.needsPublicAccess && (
+                <div className="text-[11px] font-normal text-amber-900">
+                  Setelah pengaturan akses Apps Script diubah ke <strong>Siapa saja (Anyone)</strong>, klik tombol <strong>Samakan 2 Arah</strong> di atas dan data akan otomatis menyatu.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setShowGasTemplate((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#2563EB] hover:underline cursor-pointer"
+          >
+            <Code2 className="w-3.5 h-3.5" />
+            <span>
+              {showGasTemplate
+                ? 'Sembunyikan Contoh Script doGet & doPost'
+                : 'Lihat Contoh Script Apps Script (doGet & doPost) jika perlu'}
+            </span>
+          </button>
+          <span className="text-[11px] text-slate-500">
+            Mendukung format JSON array, objek, maupun CSV
+          </span>
+        </div>
+
+        {showGasTemplate && (
+          <div className="p-3 bg-slate-900 text-slate-100 rounded-xl space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-blue-300">
+                Kode Google Apps Script (doGet untuk Tarik Isi + doPost untuk Kirim Data)
+              </span>
+              <button
+                type="button"
+                onClick={handleCopyGasTemplate}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold cursor-pointer"
+              >
+                {copiedGasTemplate ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-400" />
+                    <span>Tersalin</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    <span>Salin Kode</span>
+                  </>
+                )}
+              </button>
+            </div>
+            <pre className="text-[10px] leading-relaxed overflow-x-auto max-h-56 font-mono text-slate-200 whitespace-pre">
+              {GAS_BUKU_TAMU_TEMPLATE}
+            </pre>
+          </div>
+        )}
       </div>
 
       {/* External Embed Fields */}

@@ -44,6 +44,7 @@ import {
   Play,
   Pause,
   Megaphone,
+  Edit3,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { Buku, JenisAnggota } from '../types';
@@ -65,6 +66,11 @@ import { OpacHeroBanner } from '../components/OpacHeroBanner';
 import { PortalBerandaExtras } from '../components/PortalBerandaExtras';
 import { JejaringPerpustakaanView } from '../components/JejaringPerpustakaanView';
 import { FasilitasLayananSection } from '../components/FasilitasLayananSection';
+import {
+  KontakMedsosDisplay,
+  InformasiKontakEditorModal,
+  resolveTataTertibItems,
+} from '../components/KontakMedsosLinks';
 import {
   ExternalPortalMode,
   INDONESIAN_LIBRARY_PORTALS,
@@ -216,7 +222,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       setExternalFeedVisits([]);
       return;
     }
-    const cacheKey = `siperpus_embed_visits_v1:${parsedBukuTamuDataFeed.url}`;
+    const cacheKey = `siperpus_embed_visits_v2:${parsedBukuTamuDataFeed.url}`;
     try {
       const cachedRaw = sessionStorage.getItem(cacheKey);
       if (cachedRaw) {
@@ -283,6 +289,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   const [latestTab, setLatestTab] = useState<'semua' | 'fisik' | 'ebook'>('semua');
   const latestShelfRef = useRef<HTMLDivElement | null>(null);
   const heroSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const opacSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [isLatestAutoPlay, setIsLatestAutoPlay] = useState<boolean>(() => {
     if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       return false;
@@ -294,9 +301,17 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   const [isDaftarModalOpen, setIsDaftarModalOpen] = useState(false);
 
   const handleFocusPortalSearch = () => {
+    if (activeSection !== 'beranda' && activeSection !== 'opac') {
+      setSearchScope('buku');
+      setActiveSection('opac');
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
     setTimeout(() => {
-      heroSearchInputRef.current?.focus();
+      if (heroSearchInputRef.current) {
+        heroSearchInputRef.current.focus();
+      } else {
+        opacSearchInputRef.current?.focus();
+      }
     }, 220);
   };
 
@@ -398,6 +413,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   const [detailBuku, setDetailBuku] = useState<Buku | null>(null);
   const [selectedVirtualEbook, setSelectedVirtualEbook] = useState<VirtualEbookItem | null>(null);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [isInfoEditorOpen, setIsInfoEditorOpen] = useState(false);
   const [syncSuccessMsg, setSyncSuccessMsg] = useState('');
   const [isImportingPublicCovers, setIsImportingPublicCovers] = useState(false);
 
@@ -408,9 +424,30 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
     setFailedLatestCoverKeys((prev) => (prev[itemKey] ? prev : { ...prev, [itemKey]: true }));
   }, []);
 
+  // Reset failed-cover cache whenever catalog or e-book settings change (so edited/added covers show immediately)
+  useEffect(() => {
+    setFailedLatestCoverKeys({});
+  }, [
+    buku,
+    settings?.ruangBacaCustomBooks,
+    settings?.ruangBacaHiddenBookIds,
+    settings?.ruangBacaBookOverrides,
+    settings?.ruangBacaCoverOverrides,
+    settings?._settingsUpdatedAt,
+  ]);
+
+  // Fetch & re-sync remote e-books whenever Ruang Baca settings or external sources change
+  const externalSourcesSignature = useMemo(
+    () =>
+      JSON.stringify(
+        (settings?.ruangBacaExternalSources || []).map((s) => `${s.id}:${s.url}:${s.lastSync || 0}`)
+      ),
+    [settings?.ruangBacaExternalSources]
+  );
+
   useEffect(() => {
     let active = true;
-    fetch('/api/sibi/books')
+    fetch('/api/sibi/books', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data || !Array.isArray(data.books)) return;
@@ -419,14 +456,23 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
           .map((b: any) => ({
             id: String(b.id),
             title: String(b.title),
-            writer: String(b.writer || 'Penulis Digital'),
-            publisher: String(b.publisher || 'Ruang Baca Virtual'),
+            writer: String(b.writer || '-'),
+            publisher: String(b.publisher || '-'),
             published_year: String(b.published_year || '2025'),
-            category: String(b.subject || b.category || 'Ruang Baca Virtual'),
+            category: String(b.category || b.subject || 'Ruang Baca Virtual'),
+            subject: String(b.subject || b.category || 'Ruang Baca Virtual'),
             image: String(b.image || ''),
             attachment: String(b.attachment || b.sibiUrl || ''),
             description: String(b.description || ''),
             sourceUrl: String(b.sibiUrl || b.attachment || ''),
+            sibiUrl: String(b.sibiUrl || b.attachment || ''),
+            level: b.level ? String(b.level) : undefined,
+            class: b.class ? String(b.class) : undefined,
+            isbn: b.isbn ? String(b.isbn) : undefined,
+            curriculum: b.curriculum ? String(b.curriculum) : undefined,
+            book_type: b.book_type ? String(b.book_type) : undefined,
+            source: b.source,
+            ddc: b.ddc ? String(b.ddc) : undefined,
           }));
         setRemoteLatestEbooks(mapped);
       })
@@ -434,13 +480,45 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
     return () => {
       active = false;
     };
-  }, []);
+  }, [externalSourcesSignature, settings?._settingsUpdatedAt]);
 
-  // Memoized virtual e-books from Ruang Baca Virtual for the shelf display (newest first)
+  // Memoized virtual e-books from Ruang Baca Virtual for the shelf display (live-synced with additions, edits, cover overrides & deletions)
   const virtualEbooksForShelf = useMemo<VirtualEbookItem[]>(() => {
     const list: VirtualEbookItem[] = [];
     const seenIds = new Set<string>();
     const olderCustomList: VirtualEbookItem[] = [];
+
+    const hiddenSet = new Set<string>(
+      Array.isArray(settings?.ruangBacaHiddenBookIds) ? settings.ruangBacaHiddenBookIds : []
+    );
+    const bookOverrides = settings?.ruangBacaBookOverrides || {};
+    const coverOverrides = settings?.ruangBacaCoverOverrides || {};
+
+    const applyEbookOverrides = (base: VirtualEbookItem): VirtualEbookItem => {
+      const ov = bookOverrides[base.id];
+      const resolvedImage =
+        (coverOverrides[base.id] && coverOverrides[base.id].trim()) ||
+        (ov?.image && ov.image.trim()) ||
+        base.image ||
+        '';
+      return {
+        ...base,
+        title: (ov?.title && ov.title.trim()) || base.title,
+        writer: (ov?.writer && ov.writer.trim()) || base.writer,
+        publisher: (ov?.publisher && ov.publisher.trim()) || base.publisher,
+        published_year: (ov?.published_year && String(ov.published_year).trim()) || base.published_year,
+        category: (ov?.category && ov.category.trim()) || base.category,
+        subject: (ov?.category && ov.category.trim()) || base.subject || base.category,
+        description: ov?.description !== undefined ? ov.description : base.description,
+        attachment: (ov?.attachment && ov.attachment.trim()) || base.attachment,
+        sourceUrl: (ov?.sourceUrl && ov.sourceUrl.trim()) || base.sourceUrl,
+        sibiUrl: (ov?.sourceUrl && ov.sourceUrl.trim()) || base.sibiUrl || base.sourceUrl,
+        isbn: (ov?.isbn && ov.isbn.trim()) || base.isbn,
+        class: ov?.class !== undefined ? ov.class : base.class,
+        level: (ov?.level && ov.level.trim()) || base.level,
+        image: resolvedImage,
+      };
+    };
 
     const isRemovedSourceCustom = (c: any) => {
       const id = String(c?.id || '');
@@ -471,23 +549,35 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       String(c?.externalWebSource || '').toLowerCase().includes('ebooksunnah') ||
       String(c?.sourceUrl || '').includes('ebooksunnah.com');
 
-    // 1. E-book manual/impor baru yang ditambahkan langsung oleh Admin Sekolah (paling depan)
+    // 1. E-book manual/impor baru yang ditambahkan langsung oleh Admin Sekolah (terbaru di paling depan)
     if (Array.isArray(settings?.ruangBacaCustomBooks)) {
-      for (const c of settings.ruangBacaCustomBooks) {
-        if (c && c.id && !seenIds.has(c.id) && !isRemovedSourceCustom(c)) {
+      const customSorted = [...settings.ruangBacaCustomBooks].sort((a: any, b: any) => {
+        const ta = new Date(a?.updatedAt || a?.createdAt || 0).getTime();
+        const tb = new Date(b?.updatedAt || b?.createdAt || 0).getTime();
+        return tb - ta;
+      });
+      for (const c of customSorted) {
+        if (c && c.id && !hiddenSet.has(c.id) && !seenIds.has(c.id) && !isRemovedSourceCustom(c)) {
           seenIds.add(c.id);
-          const item: VirtualEbookItem = {
+          const item = applyEbookOverrides({
             id: c.id,
             title: c.title,
-            writer: c.writer || 'Penulis Mandiri',
-            publisher: c.publisher || 'Perpustakaan SMASA',
+            writer: c.writer || '-',
+            publisher: c.publisher || '-',
             published_year: c.published_year || '2025',
             category: c.category || 'Ruang Baca Virtual',
+            subject: c.category || 'Ruang Baca Virtual',
             image: c.image || '',
             attachment: c.attachment || c.sourceUrl || '',
             description: c.description || '',
             sourceUrl: c.sourceUrl || c.attachment,
-          };
+            sibiUrl: c.sourceUrl || c.attachment || c.sibiUrl,
+            level: c.level,
+            class: c.class,
+            isbn: c.isbn,
+            book_type: c.book_type,
+            isCustom: true,
+          });
           if (isOlderPresetCustom(c)) {
             olderCustomList.push(item);
           } else {
@@ -497,43 +587,59 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       }
     }
 
-    // 2. Koleksi Sejarah Indonesia (terbaru ditambahkan: 5 Jilid Dinamika Kebangsaan + 6 Jilid SNI)
+    // 2. Koleksi Sejarah Indonesia (hanya yang tidak dihapus/disembunyikan)
     for (const sej of PRESET_SEJARAH_INDONESIA) {
-      if (sej && sej.id && !seenIds.has(sej.id)) {
+      if (sej && sej.id && !hiddenSet.has(sej.id) && !seenIds.has(sej.id)) {
         seenIds.add(sej.id);
-        list.push({
-          id: sej.id,
-          title: sej.title,
-          writer: sej.writer,
-          publisher: sej.publisher,
-          published_year: sej.published_year,
-          category: sej.category,
-          image: sej.image || '',
-          attachment: sej.attachment,
-          description: sej.description || '',
-          sourceUrl: sej.sourceUrl || sej.sibiUrl || sej.attachment,
-        });
+        list.push(
+          applyEbookOverrides({
+            id: sej.id,
+            title: sej.title,
+            writer: sej.writer,
+            publisher: sej.publisher,
+            published_year: sej.published_year,
+            category: sej.category,
+            subject: 'Sejarah Indonesia',
+            image: sej.image || '',
+            attachment: sej.attachment,
+            description: sej.description || '',
+            sourceUrl: sej.sourceUrl || sej.sibiUrl || sej.attachment,
+            sibiUrl: sej.sibiUrl || sej.sourceUrl || sej.attachment,
+            level: sej.level,
+            class: sej.class,
+            isbn: sej.isbn,
+            curriculum: 'Referensi Sejarah',
+            source: 'SEJARAH_INDONESIA',
+            ddc: sej.ddc || '959.8',
+          })
+        );
       }
     }
 
-    // 3. Koleksi terbaru dari server (/api/sibi/books: D-Buku Isparmo 2026/2025 & SIBI terbaru)
+    // 3. Koleksi terbaru dari server (/api/sibi/books: hanya yang tidak dihapus/disembunyikan)
     for (const rem of remoteLatestEbooks) {
-      if (rem && rem.id && !seenIds.has(rem.id)) {
+      if (rem && rem.id && !hiddenSet.has(rem.id) && !seenIds.has(rem.id)) {
         seenIds.add(rem.id);
-        list.push(rem);
+        list.push(applyEbookOverrides(rem));
       }
     }
 
-    // 4. Preset Ebook Sunnah (jika ada)
+    // 4. Preset Ebook Sunnah (jika masih aktif & tidak disembunyikan)
     for (const oldItem of olderCustomList) {
       list.push(oldItem);
     }
 
     return list;
-  }, [settings?.ruangBacaCustomBooks, remoteLatestEbooks]);
+  }, [
+    settings?.ruangBacaCustomBooks,
+    settings?.ruangBacaHiddenBookIds,
+    settings?.ruangBacaBookOverrides,
+    settings?.ruangBacaCoverOverrides,
+    remoteLatestEbooks,
+  ]);
 
   // Curated latest books for the "Koleksi Terbaru" horizontal showcase:
-  // Strictly requires visible real covers (auto-swapping any failed image) and prevents duplicate titles/covers
+  // Always synced with live additions, edits, cover updates, and deletions across physical & virtual catalogs
   const latestShowcaseItems = useMemo(() => {
     const normalizeTitleKey = (raw: string) =>
       (raw || '')
@@ -544,14 +650,24 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
 
     const normalizeUrlKey = (raw?: string | null) => (raw || '').trim().toLowerCase();
 
+    // Sort newest created physical books first; break ties by displayable cover, publication year, then updatedAt
     const sortedPhysical = [...buku].sort((a, b) => {
+      const createdDiff = new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+      if (Math.abs(createdDiff) > 60_000) return createdDiff;
       const covA = hasDisplayableBookCover(a.coverUrl, a.judul, a.isbn) ? 1 : 0;
       const covB = hasDisplayableBookCover(b.coverUrl, b.judul, b.isbn) ? 1 : 0;
       if (covA !== covB) return covB - covA;
-      const timeDiff = new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
-      if (timeDiff !== 0) return timeDiff;
-      return (Number(b.tahunTerbit) || 0) - (Number(a.tahunTerbit) || 0);
+      const yearDiff = (Number(b.tahunTerbit) || 0) - (Number(a.tahunTerbit) || 0);
+      if (yearDiff !== 0) return yearDiff;
+      const updatedDiff = new Date((b as any).updatedAt || 0).getTime() - new Date((a as any).updatedAt || 0).getTime();
+      if (updatedDiff !== 0) return updatedDiff;
+      return String(b.id || '').localeCompare(String(a.id || ''));
     });
+
+    const newestCreatedAtMs = sortedPhysical.reduce(
+      (max, b) => Math.max(max, new Date(b.createdAt || 0).getTime()),
+      0
+    );
 
     const physicalItems: Array<{
       kind: 'fisik';
@@ -572,7 +688,12 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       if (physicalItems.length >= 20) break;
       const itemKey = `fisik-${book.id}`;
       if (failedLatestCoverKeys[itemKey]) continue;
-      if (!hasDisplayableBookCover(book.coverUrl, book.judul, book.isbn)) continue;
+
+      const bookCreatedMs = new Date(book.createdAt || 0).getTime();
+      const isFreshAddition = newestCreatedAtMs > 0 && newestCreatedAtMs - bookCreatedMs < 86_400_000;
+      const hasCover = hasDisplayableBookCover(book.coverUrl, book.judul, book.isbn);
+      // Always include newly added books even before cover is uploaded; prefer real covers for older bulk records
+      if (!hasCover && !isFreshAddition) continue;
 
       const titleKey = normalizeTitleKey(book.judul);
       const coverKey = normalizeUrlKey(book.coverUrl);
@@ -669,6 +790,15 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
     }
     return merged;
   }, [buku, pengarang, kategori, virtualEbooksForShelf, latestTab, failedLatestCoverKeys]);
+
+  // Clamp/reset horizontal scroll offset when items are added or removed so the showcase never drifts
+  useEffect(() => {
+    const el = latestShelfRef.current;
+    if (!el) return;
+    if (el.scrollLeft > Math.max(0, el.scrollWidth - el.clientWidth)) {
+      el.scrollLeft = 0;
+    }
+  }, [latestShowcaseItems]);
 
   // Only enable seamless looped track when there are enough unique books so the same book is never visible twice on screen
   const useSeamlessLatestLoop = latestShowcaseItems.length >= 10;
@@ -1256,8 +1386,8 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
         </div>
       </header>
 
-      {/* 2. SPLIT ROYAL-BLUE HERO (Full Editorial Split on Beranda, Compact Search Ribbon on Sub-Pages) */}
-      {activeSection === 'beranda' ? (
+      {/* 2. SPLIT ROYAL-BLUE HERO (Displayed on Beranda only) */}
+      {activeSection === 'beranda' && (
         <section className="relative w-full">
           {/* Full-Bleed Split Hero Backdrop */}
           {(() => {
@@ -1668,98 +1798,6 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             </div>
           </div>
         </section>
-      ) : (
-        /* COMPACT ROYAL-BLUE SEARCH RIBBON ON SUB-PAGES (Keeps 7x6 Catalogs Above the Fold) */
-        <section className="w-full bg-gradient-to-r from-[#09327D] via-[#134BB2] to-[#1D5FD6] py-3.5 px-3.5 sm:px-6 lg:px-8 border-b border-blue-800/40">
-          <div className="w-full max-w-[1600px] mx-auto">
-            <form
-              onSubmit={handleHeroSearchSubmit}
-              className="bg-white rounded-2xl p-1.5 shadow-md flex flex-col sm:flex-row sm:items-center gap-1.5 max-w-3xl mx-auto"
-            >
-              <div className="flex items-center gap-1 px-1 shrink-0 overflow-x-auto">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchScope('buku');
-                    setActiveSection('opac');
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                    searchScope === 'buku'
-                      ? 'bg-[#2563EB] text-white shadow-xs'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <BookOpen className="w-3.5 h-3.5" />
-                  <span>Katalog OPAC</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchScope('ebook');
-                    setRuangBacaInitialSource('ALL');
-                    setActiveSection('ruangbaca');
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                    searchScope === 'ebook'
-                      ? 'bg-[#2563EB] text-white shadow-xs'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <BookMarked className="w-3.5 h-3.5" />
-                  <span>Ruang Baca</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchScope('cekpinjam');
-                    setActiveSection('cekpinjam');
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                    searchScope === 'cekpinjam'
-                      ? 'bg-[#2563EB] text-white shadow-xs'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <Clock className="w-3.5 h-3.5" />
-                  <span>Cek Pinjam</span>
-                </button>
-              </div>
-              <div className="flex items-center gap-2 flex-1 px-2 min-w-0">
-                <Search className="w-4 h-4 text-slate-400 shrink-0" />
-                <input
-                  ref={heroSearchInputRef}
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => handleSearchChange(e.target.value)}
-                  placeholder={
-                    searchScope === 'cekpinjam'
-                      ? 'Masukkan Nomor Anggota, NIS / NIP, atau Nama...'
-                      : searchScope === 'ebook'
-                      ? 'Cari e-book, mata pelajaran, atau penulis...'
-                      : 'Cari judul buku, penulis, atau ISBN...'
-                  }
-                  className="w-full py-1 text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 bg-transparent focus:outline-none font-medium"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => handleSearchChange('')}
-                    className="p-1 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
-                    title="Hapus kata kunci"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                )}
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {searchScope === 'cekpinjam' ? 'Cek Status' : 'Cari'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </section>
       )}
 
       {/* 3. MOBILE SECTION TABS (Only visible on < lg) */}
@@ -1793,65 +1831,6 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
 
       {/* 4. MAIN CONTENT AREA */}
       <main id="main-portal-content" className="w-full max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-5 sm:pt-7 pb-10 sm:pb-12 flex-1 min-w-0 overflow-x-clip">
-        {/* Smooth Sliding Quick Switcher between Katalog Fisik (OPAC) & Ruang Baca Virtual */}
-        {(activeSection === 'opac' || activeSection === 'ruangbaca') && settings.ruangBacaAktif !== false && (
-          <div className="mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div
-              role="tablist"
-              aria-label="Beralih antara Katalog Fisik dan Ruang Baca Virtual"
-              className="relative inline-grid grid-cols-2 p-1 bg-white border border-slate-200/90 rounded-full shadow-xs w-full sm:w-auto sm:min-w-[360px]"
-            >
-              {/* Smooth sliding indicator */}
-              <span
-                aria-hidden="true"
-                className={`pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-full bg-[#2563EB] shadow-xs transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-                  activeSection === 'ruangbaca' ? 'translate-x-full' : 'translate-x-0'
-                }`}
-              />
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeSection === 'opac'}
-                onClick={() => {
-                  setSearchScope('buku');
-                  setActiveSection('opac');
-                }}
-                className={`relative z-10 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full text-xs font-bold transition-colors duration-200 whitespace-nowrap cursor-pointer ${
-                  activeSection === 'opac' ? 'text-white' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                <span>Katalog Fisik (OPAC)</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeSection === 'ruangbaca'}
-                onClick={() => {
-                  setSearchScope('ebook');
-                  setRuangBacaInitialSource('ALL');
-                  setActiveSection('ruangbaca');
-                }}
-                className={`relative z-10 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full text-xs font-bold transition-colors duration-200 whitespace-nowrap cursor-pointer ${
-                  activeSection === 'ruangbaca' ? 'text-white' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <BookMarked className="w-3.5 h-3.5 shrink-0" />
-                <span>Ruang Baca Virtual</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setActiveSection('beranda')}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-[#2563EB] transition-colors self-start sm:self-auto whitespace-nowrap cursor-pointer"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-              <span>Kembali ke Beranda</span>
-            </button>
-          </div>
-        )}
-
         <div key={activeSection} className={sectionTransitionClass}>
         {/* ============================================================ */}
         {/* SECTION: BERANDA (HALAMAN UTAMA)                             */}
@@ -2502,6 +2481,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
+                  ref={opacSearchInputRef}
                   type="text"
                   value={searchQuery}
                   onChange={(e) => handleSearchChange(e.target.value)}
@@ -3490,29 +3470,42 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
           <div className="w-full max-w-6xl mx-auto space-y-6">
             <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-6">
               {/* Profile Card Header */}
-              <div className="flex items-center gap-4 pb-6 border-b border-slate-100">
-                {settings.webLogoUrl ? (
-                  <img
-                    src={settings.webLogoUrl}
-                    alt="Logo Sekolah"
-                    className="w-16 h-16 object-contain rounded-2xl bg-white p-1 border border-slate-200 shadow-md shrink-0"
-                  />
-                ) : (
-                  <div className="w-14 h-14 rounded-2xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-md">
-                    <Library className="w-7 h-7" />
+              <div className="flex items-center justify-between flex-wrap gap-4 pb-6 border-b border-slate-100">
+                <div className="flex items-center gap-4 min-w-0">
+                  {settings.webLogoUrl ? (
+                    <img
+                      src={settings.webLogoUrl}
+                      alt="Logo Sekolah"
+                      className="w-16 h-16 object-contain rounded-2xl bg-white p-1 border border-slate-200 shadow-md shrink-0"
+                    />
+                  ) : (
+                    <div className="w-14 h-14 rounded-2xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-md">
+                      <Library className="w-7 h-7" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <h3 className="font-black text-xl text-slate-950">
+                      {settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      {settings.namaSekolah || 'SMA Negeri 1 Kudus'} • NPSN: {settings.npsn || '20317540'}
+                    </p>
+                    <p className="text-[11px] text-blue-700 font-bold italic mt-0.5">
+                      "{settings.tagline || 'Bersinergi • Berinovasi • Berprestasi'}"
+                    </p>
                   </div>
-                )}
-                <div>
-                  <h3 className="font-black text-xl text-slate-950">
-                    {settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}
-                  </h3>
-                  <p className="text-xs text-slate-600 mt-0.5">
-                    {settings.namaSekolah || 'SMA Negeri 1 Kudus'} • NPSN: {settings.npsn || '20317540'}
-                  </p>
-                  <p className="text-[11px] text-blue-700 font-bold italic mt-0.5">
-                    "{settings.tagline || 'Bersinergi • Berinovasi • Berprestasi'}"
-                  </p>
                 </div>
+
+                {(dbState.currentUser?.role === 'ADMIN' || dbState.currentUser?.role === 'PETUGAS') && (
+                  <button
+                    type="button"
+                    onClick={() => setIsInfoEditorOpen(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer shrink-0"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Kelola Informasi &amp; Kontak</span>
+                  </button>
+                )}
               </div>
 
               {/* Sambutan Kepala Perpustakaan */}
@@ -3552,49 +3545,89 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 </div>
 
                 <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200">
-                  <div className="font-bold text-slate-500 uppercase text-[10px]">Bantuan & Kontak</div>
-                  <div className="font-extrabold text-slate-900 text-sm mt-1 flex items-center gap-1.5">
-                    {settings.publikWhatsappHelpdesk ? (
-                      <a
-                        href={`https://wa.me/${settings.publikWhatsappHelpdesk.replace(/[^0-9]/g, '')}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-emerald-700 hover:underline flex items-center gap-1"
-                      >
-                        <span>WA: {settings.publikWhatsappHelpdesk}</span>
-                      </a>
-                    ) : (
-                      <span>{settings.telepon}</span>
-                    )}
-                  </div>
-                  <div className="text-slate-600 mt-0.5">{settings.publikInstagram || settings.email}</div>
+                  <div className="font-bold text-slate-500 uppercase text-[10px]">Bantuan, Telepon &amp; Media Sosial</div>
+                  <KontakMedsosDisplay settings={settings} variant="profil" />
                 </div>
               </div>
 
-              {/* Library Rules */}
-              <div className="space-y-3 pt-2">
-                <h4 className="font-black text-sm text-slate-900 uppercase tracking-wide">
-                  Tata Tertib & Peraturan Perpustakaan {settings.namaSekolah || 'SMASA Kudus'}
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-700">
-                  {(settings.publikTataTertib && settings.publikTataTertib.length > 0
-                    ? settings.publikTataTertib
-                    : [
-                        'Semua siswa, guru, dan tenaga kependidikan SMASA Kudus secara otomatis memiliki hak akses peminjaman koleksi.',
-                        'Peminjaman mandiri maksimal 3 eksemplar buku selama 7 hari kalender dan dapat diperpanjang 1 kali secara mandiri.',
-                        'Wajib menjaga ketertiban, kebersihan, dan kesopanan saat berkunjung ke ruangan perpustakaan.',
-                        'Keterlambatan pengembalian buku dikenakan denda sesuai ketentuan sekolah. Buku rusak atau hilang wajib diperbaiki atau diganti judul yang sama.',
-                      ]
-                  ).map((rule, idx) => (
-                    <div key={idx} className="p-3.5 bg-slate-50/70 rounded-xl border border-slate-200 space-y-1">
-                      <div className="font-bold text-slate-900">{idx + 1}. Ketentuan Layanan</div>
-                      <p className="text-[11px] text-slate-600 leading-relaxed">
-                        {rule}
-                      </p>
+              {/* Library Rules (Dynamic — Can Add, Edit, Reorder, or Remove) */}
+              {(() => {
+                const tataTertibList = resolveTataTertibItems(settings);
+                const isStaff = dbState.currentUser?.role === 'ADMIN' || dbState.currentUser?.role === 'PETUGAS';
+                if (tataTertibList.length === 0 && !isStaff) return null;
+                return (
+                  <div className="space-y-3 pt-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <h4 className="font-black text-sm text-slate-900 uppercase tracking-wide">
+                        Tata Tertib &amp; Peraturan Perpustakaan {settings.namaSekolah || 'SMASA Kudus'}
+                      </h4>
+                      {isStaff && (
+                        <button
+                          type="button"
+                          onClick={() => setIsInfoEditorOpen(true)}
+                          className="text-[11px] font-bold text-blue-600 hover:text-blue-700 hover:underline cursor-pointer"
+                        >
+                          + Tambah / Kurangi Poin
+                        </button>
+                      )}
                     </div>
-                  ))}
+                    {tataTertibList.length > 0 ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-700">
+                        {tataTertibList.map((rule, idx) => (
+                          <div
+                            key={rule.id || idx}
+                            className="p-3.5 bg-slate-50/70 rounded-xl border border-slate-200 space-y-1"
+                          >
+                            <div className="font-bold text-slate-900">
+                              {idx + 1}. {rule.judul || 'Ketentuan Layanan'}
+                            </div>
+                            <p className="text-[11px] text-slate-600 leading-relaxed whitespace-pre-line">
+                              {rule.isi}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="p-4 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 text-xs text-slate-500 text-center">
+                        Semua poin tata tertib telah dihapus. Klik &ldquo;Kelola Informasi &amp; Kontak&rdquo; untuk menambah kembali.
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Informasi Tambahan (Dynamic Cards Added by Admin/Petugas) */}
+              {Array.isArray(settings.publikInformasiTambahan) && settings.publikInformasiTambahan.length > 0 && (
+                <div className="space-y-3 pt-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <h4 className="font-black text-sm text-slate-900 uppercase tracking-wide">
+                      Informasi Tambahan &amp; Layanan Lainnya
+                    </h4>
+                    {(dbState.currentUser?.role === 'ADMIN' || dbState.currentUser?.role === 'PETUGAS') && (
+                      <button
+                        type="button"
+                        onClick={() => setIsInfoEditorOpen(true)}
+                        className="text-[11px] font-bold text-blue-600 hover:text-blue-700 hover:underline cursor-pointer"
+                      >
+                        Ubah / Kurangi Informasi
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-700">
+                    {settings.publikInformasiTambahan.map((info, idx) => (
+                      <div
+                        key={info.id || idx}
+                        className="p-4 bg-blue-50/40 rounded-xl border border-blue-100 space-y-1"
+                      >
+                        <div className="font-bold text-slate-900">{info.judul || `Informasi ${idx + 1}`}</div>
+                        <p className="text-[11px] text-slate-600 leading-relaxed whitespace-pre-line">
+                          {info.isi}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Leadership info */}
               <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500">
@@ -3669,112 +3702,44 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
         }}
       />
 
-      {/* 6. VIRTUAL E-BOOK DETAIL MODAL (RUANG BACA VIRTUAL PREVIEW) */}
+      {/* MODAL KELOLA INFORMASI, TELEPON & MEDIA SOSIAL (ADMIN/PETUGAS) */}
+      <InformasiKontakEditorModal
+        isOpen={isInfoEditorOpen}
+        onClose={() => setIsInfoEditorOpen(false)}
+        settings={settings}
+      />
+
+      {/* 6. VIRTUAL E-BOOK DETAIL MODAL (IDENTIK DENGAN KATALOG RUANG BACA VIRTUAL) */}
       {selectedVirtualEbook && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-slate-900 border border-slate-700/80 rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl text-white relative">
-            {/* Header with gradient */}
-            <div className="bg-gradient-to-r from-teal-900 via-blue-900 to-indigo-900 p-5 sm:p-6 border-b border-white/10 relative">
-              <button
-                type="button"
-                onClick={() => setSelectedVirtualEbook(null)}
-                className="absolute top-4 right-4 p-2 rounded-xl bg-black/40 hover:bg-black/60 text-white/80 hover:text-white transition-colors cursor-pointer"
-                title="Tutup Modal"
-              >
-                <X className="w-5 h-5" />
-              </button>
-              <div className="flex items-center gap-2 mb-2">
-                <span className="px-2.5 py-0.5 rounded-full bg-teal-500/20 text-teal-300 border border-teal-500/30 text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-amber-400" />
-                  <span>Ruang Baca Virtual • E-Book Digital</span>
-                </span>
-                <span className="text-xs text-slate-300">
-                  {selectedVirtualEbook.published_year || '2024'}
-                </span>
-              </div>
-              <h3 className="text-base sm:text-lg font-black leading-snug text-white pr-6">
-                {selectedVirtualEbook.title}
-              </h3>
-              <p className="text-xs text-teal-200 mt-1">
-                {selectedVirtualEbook.writer || 'Penulis Literasi'} • {selectedVirtualEbook.publisher || 'Perpustakaan'}
-              </p>
-            </div>
-
-            {/* Modal Body */}
-            <div className="p-5 sm:p-6 space-y-4 max-h-[60vh] overflow-y-auto">
-              <div className="flex gap-4">
-                <div className="w-24 sm:w-28 h-34 sm:h-40 rounded-xl overflow-hidden shrink-0 shadow-lg border border-white/15 bg-slate-800">
-                  <BookCover
-                    coverUrl={selectedVirtualEbook.image}
-                    pdfUrl={selectedVirtualEbook.attachment}
-                    title={selectedVirtualEbook.title}
-                    author={selectedVirtualEbook.writer}
-                    category={selectedVirtualEbook.category}
-                    size="md"
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="flex-1 space-y-2.5 text-xs">
-                  <div>
-                    <span className="text-slate-400 font-semibold block text-[11px]">Kategori / Subjek:</span>
-                    <p className="text-slate-200 font-bold">{selectedVirtualEbook.category || 'Literasi Umum'}</p>
-                  </div>
-                  {selectedVirtualEbook.description && (
-                    <div>
-                      <span className="text-slate-400 font-semibold block text-[11px]">Ringkasan / Sinopsis:</span>
-                      <p className="text-slate-300 text-[11px] leading-relaxed line-clamp-4 mt-0.5">
-                        {selectedVirtualEbook.description}
-                      </p>
-                    </div>
-                  )}
-                  <div className="pt-1">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] text-emerald-400 font-bold bg-emerald-500/10 px-2.5 py-1 rounded-lg border border-emerald-500/20">
-                      <Check className="w-3.5 h-3.5" />
-                      <span>E-Book Resmi • Siap Baca & Unduh</span>
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Modal Footer Actions */}
-            <div className="p-4 sm:p-5 bg-slate-950/90 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedVirtualEbook(null)}
-                className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-slate-700 hover:bg-slate-800 text-slate-300 text-xs font-bold transition-all cursor-pointer"
-              >
-                Tutup
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedVirtualEbook(null);
-                  setActiveSection('ruangbaca');
-                  const el = document.getElementById('ruangbaca-section');
-                  if (el) el.scrollIntoView({ behavior: 'smooth' });
-                }}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-teal-600 to-blue-600 hover:from-teal-500 hover:to-blue-500 text-white text-xs font-black shadow-lg shadow-teal-600/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <BookOpen className="w-4 h-4" />
-                <span>Buka di Ruang Baca Virtual</span>
-              </button>
-
-              {(selectedVirtualEbook.attachment || selectedVirtualEbook.sourceUrl) && (
-                <a
-                  href={selectedVirtualEbook.attachment || selectedVirtualEbook.sourceUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Buka Dokumen PDF</span>
-                </a>
-              )}
-            </div>
-          </div>
-        </div>
+        <RuangBacaVirtualSibi
+          settings={settings}
+          currentUser={dbState.currentUser || undefined}
+          userRole={dbState.currentUser?.role}
+          isStudent={dbState.currentUser?.role === 'SISWA'}
+          modalOnly
+          initialSelectedBook={{
+            id: selectedVirtualEbook.id,
+            title: selectedVirtualEbook.title,
+            writer: selectedVirtualEbook.writer || '-',
+            publisher: selectedVirtualEbook.publisher || '-',
+            published_year: selectedVirtualEbook.published_year || '2025',
+            category: selectedVirtualEbook.category || 'Umum',
+            subject: selectedVirtualEbook.subject || selectedVirtualEbook.category || 'Umum',
+            level: selectedVirtualEbook.level || 'SMA / Umum',
+            class: selectedVirtualEbook.class || '',
+            isbn: selectedVirtualEbook.isbn || '-',
+            curriculum: selectedVirtualEbook.curriculum || 'Kurikulum Merdeka',
+            book_type: selectedVirtualEbook.book_type || 'umum',
+            source: selectedVirtualEbook.source,
+            ddc: selectedVirtualEbook.ddc,
+            isCustom: selectedVirtualEbook.isCustom,
+            image: selectedVirtualEbook.image || '',
+            attachment: selectedVirtualEbook.attachment || selectedVirtualEbook.sourceUrl || '',
+            sibiUrl: selectedVirtualEbook.sibiUrl || selectedVirtualEbook.sourceUrl || selectedVirtualEbook.attachment || '',
+            description: selectedVirtualEbook.description || '',
+          }}
+          onCloseModalOnly={() => setSelectedVirtualEbook(null)}
+        />
       )}
 
       {/* Sync Katalog Modal */}

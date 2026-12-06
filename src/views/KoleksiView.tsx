@@ -39,6 +39,7 @@ import { formatDriveCoverUrl } from '../services/pdfThumbnailService';
 import { BookDetailModal } from '../components/BookDetailModal';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { resolveBookKategoriId, resolveBookKategoriName } from '../utils/kategoriHelper';
+import { HorizontalSubmenuBar } from '../components/HorizontalSubmenuBar';
 
 interface KoleksiViewProps {
   dbState: DatabaseState;
@@ -1245,49 +1246,54 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
       )}
 
       {/* Tabs Switcher & Global Export */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setActiveTab('buku')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
-              activeTab === 'buku'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
-            }`}
-          >
-            <BookOpen className="w-4 h-4" />
-            <span>Katalog Bibliografi ({buku.length})</span>
-          </button>
-          <button
-            onClick={() => {
-              setActiveTab('eksemplar');
-              setSelectedBukuId(null);
-            }}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
-              activeTab === 'eksemplar'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
-            }`}
-          >
-            <Copy className="w-4 h-4" />
-            <span>Eksemplar Fisik ({eksemplar.length})</span>
-          </button>
-          <button
-            onClick={() => {
-              setActiveTab('cover_search');
-              if (!coverMenuBookId && buku.length > 0) {
-                setCoverMenuBookId(buku[0].id);
-              }
-            }}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
-              activeTab === 'cover_search'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'bg-white text-emerald-800 hover:bg-emerald-50 border border-emerald-200'
-            }`}
-          >
-            <Search className="w-4 h-4" />
-            <span>Pencarian Cover Otomatis</span>
-          </button>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200 pb-3">
+        <div className="bg-white p-1.5 rounded-2xl border border-slate-200/90 shadow-2xs min-w-0">
+          <HorizontalSubmenuBar ariaLabel="Submenu Koleksi & Eksemplar">
+            <button
+              type="button"
+              onClick={() => setActiveTab('buku')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'buku'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <BookOpen className="w-4 h-4 shrink-0" />
+              <span>Katalog Bibliografi ({buku.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('eksemplar');
+                setSelectedBukuId(null);
+              }}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'eksemplar'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Copy className="w-4 h-4 shrink-0" />
+              <span>Eksemplar Fisik ({eksemplar.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('cover_search');
+                if (!coverMenuBookId && buku.length > 0) {
+                  setCoverMenuBookId(buku[0].id);
+                }
+              }}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'cover_search'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-emerald-800 hover:bg-emerald-50'
+              }`}
+            >
+              <Search className="w-4 h-4 shrink-0" />
+              <span>Pencarian Cover Otomatis</span>
+            </button>
+          </HorizontalSubmenuBar>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

@@ -23,6 +23,7 @@ import {
 } from '../data/externalLibraries';
 import { Portal3DLogo } from './JejaringPerpustakaanView';
 import { FasilitasLayananSection } from './FasilitasLayananSection';
+import { KontakMedsosDisplay } from './KontakMedsosLinks';
 import { ExternalGuestVisit } from '../utils/embedUrlHelper';
 import pixarJamOperasional from '../assets/images/pixar_jam_operasional_1796398476532.jpg';
 import pixarKetentuanSirkulasi from '../assets/images/pixar_ketentuan_sirkulasi_1796398478119.jpg';
@@ -299,9 +300,17 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
       return Array.from(map.values());
     };
 
-    const monthly = buildLeaderboard(true);
-    const useMonthly = monthly.length >= 3;
-    const base = useMonthly ? monthly : buildLeaderboard(false);
+    const base = buildLeaderboard(false).filter((item) => {
+      const jenisLower = (item.jenisAnggota || '').trim().toLowerCase();
+      if (jenisLower !== 'siswa' && jenisLower !== 'pelajar' && jenisLower !== 'murid') {
+        return false;
+      }
+      const kelasLower = (item.kelas || '').trim().toLowerCase();
+      if (/\b(guru|tendik|tenaga kependidikan|staff|staf|karyawan|pegawai|tata usaha|kepala sekolah|pustakawan|umum)\b/i.test(kelasLower)) {
+        return false;
+      }
+      return true;
+    });
 
     const filtered = base.filter((item) => {
       if (leaderboardTab === 'peminjam') return item.loanCount > 0;
@@ -324,7 +333,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
 
     return {
       activeReaders: sorted.slice(0, 5),
-      periodLabel: useMonthly ? 'Bulan Ini' : 'Rekap Terkini',
+      periodLabel: 'Akumulasi All-Time',
     };
   }, [kunjungan, externalVisits, peminjaman, anggota, leaderboardTab]);
 
@@ -392,8 +401,6 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
     onGoToRuangBaca,
     onGoToRequestBuku,
   ]);
-
-  const cleanWaDigits = (settings.publikWhatsappHelpdesk || '').replace(/[^0-9]/g, '');
 
   return (
     <div className="space-y-6 sm:space-y-7">
@@ -517,7 +524,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                   </h2>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Duta Literasi Perpustakaan · {periodLabel}
+                  Duta Literasi Siswa · {periodLabel}
                 </p>
               </div>
 
@@ -730,7 +737,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                 </div>
               </div>
 
-              <div className={hideNoticePanel ? 'group p-4 rounded-2xl bg-[#F5F3FF] border border-violet-100 flex items-center gap-3.5 hover:border-violet-200 transition-colors' : 'p-3.5 space-y-0.5'}>
+              <div className={hideNoticePanel ? 'group p-4 rounded-2xl bg-[#F5F3FF] border border-violet-100 flex items-start gap-3.5 hover:border-violet-200 transition-colors' : 'p-3.5 space-y-1'}>
                 {hideNoticePanel ? (
                   <div className="w-14 h-14 rounded-2xl overflow-hidden shrink-0 ring-1 ring-violet-200/70 shadow-[0_8px_18px_-6px_rgba(124,58,237,0.22)] bg-[#F5F3FF]">
                     <img
@@ -743,29 +750,10 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                 ) : (
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
                     <Phone className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
-                    <span>Kontak Layanan</span>
+                    <span>Kontak &amp; Media Sosial</span>
                   </div>
                 )}
-                <div className="min-w-0">
-                  {hideNoticePanel && <div className="text-[11px] font-bold text-[#7C3AED]">Helpdesk &amp; Kontak</div>}
-                  <div className="text-sm font-extrabold text-slate-900 truncate">
-                    {cleanWaDigits ? (
-                      <a
-                        href={`https://wa.me/${cleanWaDigits}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-[#2563EB] hover:underline"
-                      >
-                        {settings.publikWhatsappHelpdesk}
-                      </a>
-                    ) : (
-                      settings.telepon || '-'
-                    )}
-                  </div>
-                  <div className="text-xs text-slate-600 truncate">
-                    {settings.publikInstagram || settings.email || 'Helpdesk Perpustakaan'}
-                  </div>
-                </div>
+                <KontakMedsosDisplay settings={settings} variant={hideNoticePanel ? 'beranda' : 'profil'} />
               </div>
             </div>
 

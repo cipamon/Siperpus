@@ -563,7 +563,14 @@ const DEFAULT_SETTINGS: Settings = {
   bukuTamuEmbedDeskripsi:
     'Silakan isi formulir buku tamu perpustakaan di bawah ini untuk mencatat kehadiran Anda.',
   bukuTamuEmbedTinggi: 780,
+  // Sinkronisasi 2 Arah Buku Tamu Bawaan Web (Tarik & Kirim ke Google Apps Script)
+  bukuTamuGasUrl:
+    'https://script.google.com/macros/s/AKfycbwJRbAzl9cQ0sRUqr4Cezg8joRZorydEtJFYL5EPaOIG5jjvJHMUXBRgdXMD97ccsZE/exec',
+  bukuTamuGasAutoSync: true,
 };
+
+export const DEFAULT_BUKU_TAMU_GAS_URL =
+  'https://script.google.com/macros/s/AKfycbwJRbAzl9cQ0sRUqr4Cezg8joRZorydEtJFYL5EPaOIG5jjvJHMUXBRgdXMD97ccsZE/exec';
 
 const INITIAL_USERS: User[] = [
   {
@@ -5927,7 +5934,7 @@ class DatabaseService {
     this.state.kunjungan.unshift(visit);
     this.log('PRESENSI_KUNJUNGAN', 'KUNJUNGAN', `Presensi kunjungan perpustakaan: ${visit.nama} (${visit.jenisPengunjung} - ${visit.kelas})`, visit.id);
 
-    // Optional background sync to Google Apps Script if URL configured
+    // Optional background sync to general Google Apps Script if configured
     if (this.state.settings.googleAppsScriptUrl) {
       try {
         fetch(this.state.settings.googleAppsScriptUrl, {
@@ -5937,6 +5944,11 @@ class DatabaseService {
           body: JSON.stringify({ action: 'RECORD_VISIT', ...visit }),
         }).catch(() => {});
       } catch (e) {}
+    }
+
+    // Two-way Buku Tamu Apps Script auto-push (server-proxied)
+    if (this.state.settings.bukuTamuGasUrl && this.state.settings.bukuTamuGasAutoSync !== false) {
+      void this.pushVisitsToBukuTamuGas([visit]).catch(() => {});
     }
 
     this.saveToStorage();
@@ -5987,6 +5999,9 @@ class DatabaseService {
         'KUNJUNGAN',
         `Presensi Rombel Kelas ${kelasName} berhasil dicatat (${createdVisits.length} siswa) untuk aktivitas: ${keperluan}.`
       );
+      if (this.state.settings.bukuTamuGasUrl && this.state.settings.bukuTamuGasAutoSync !== false) {
+        void this.pushVisitsToBukuTamuGas(createdVisits).catch(() => {});
+      }
       this.saveToStorage();
     }
 
@@ -6002,6 +6017,9 @@ class DatabaseService {
       ...( { updatedAt: new Date().toISOString() } as any ),
     };
     this.log('UPDATE_KUNJUNGAN', 'KUNJUNGAN', `Memperbarui rekaman kunjungan: ${this.state.kunjungan[idx].nama}`, id);
+    if (this.state.settings.bukuTamuGasUrl && this.state.settings.bukuTamuGasAutoSync !== false) {
+      void this.pushVisitsToBukuTamuGas([this.state.kunjungan[idx]]).catch(() => {});
+    }
     this.saveToStorage();
     return this.state.kunjungan[idx];
   }
@@ -6026,6 +6044,352 @@ class DatabaseService {
     this.log('BATCH_HAPUS_KUNJUNGAN', 'KUNJUNGAN', `Hapus massal kunjungan: ${deleted} rekaman.`);
     this.saveToStorage();
     return { deleted };
+  }
+
+  // --- SINKRONISASI 2 ARAH BUKU TAMU BAWAAN WEB <-> GOOGLE APPS SCRIPT ---
+  private lastBukuTamuGasPullAt = 0;
+
+  private getVisitSyncFingerprint(v: Partial<Kunjungan>): string {
+    const tgl = String(v.tanggal || '').trim();
+    const hhmm = String(v.waktuMasuk || '').trim().slice(0, 5);
+    const nama = String(v.nama || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    return `${tgl}|${hhmm}|${nama}`;
+  }
+
+  public mergeExternalGasVisitsIntoState(incomingVisits: Partial<Kunjungan>[]): {
+    added: number;
+    updated: number;
+    total: number;
+  } {
+    if (!Array.isArray(incomingVisits) || incomingVisits.length === 0) {
+      return { added: 0, updated: 0, total: this.state.kunjungan.length };
+    }
+
+    const deletedMap = this.state.deletedRecords?.kunjungan || {};
+    const list = [...this.state.kunjungan];
+    const byId = new Map<string, number>();
+    const byFingerprint = new Map<string, number>();
+
+    list.forEach((item, idx) => {
+      if (item.id) byId.set(item.id.toLowerCase(), idx);
+      if (item.nomorKunjungan) byId.set(item.nomorKunjungan.toLowerCase(), idx);
+      byFingerprint.set(this.getVisitSyncFingerprint(item), idx);
+    });
+
+    let added = 0;
+    let updated = 0;
+
+    for (const raw of incomingVisits) {
+      const nama = String(raw.nama || '').trim();
+      if (!nama) continue;
+
+      const rawId = String(raw.id || raw.nomorKunjungan || '').trim();
+      const rawNo = String(raw.nomorKunjungan || rawId).trim();
+
+      if ((rawId && deletedMap[rawId]) || (rawNo && deletedMap[rawNo])) {
+        continue;
+      }
+
+      const tanggal = String(raw.tanggal || new Date().toISOString().split('T')[0]).trim();
+      const waktuMasuk = String(raw.waktuMasuk || '08:00:00').trim();
+      const noAnggotaSearch = String(raw.nomorAnggota || '').trim().toLowerCase();
+      const namaLower = nama.toLowerCase();
+
+      const matchedMember = this.state.anggota.find(
+        (m) =>
+          (noAnggotaSearch &&
+            (m.nomorAnggota.toLowerCase() === noAnggotaSearch ||
+              m.nisNip.toLowerCase() === noAnggotaSearch ||
+              (m.nisn && m.nisn.toLowerCase() === noAnggotaSearch))) ||
+          m.nama.trim().toLowerCase() === namaLower
+      );
+
+      const normalized: Kunjungan = {
+        id: rawId || `KJ-GAS-${tanggal.replace(/-/g, '')}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
+        nomorKunjungan: rawNo || rawId || `KJ-GAS-${tanggal.replace(/-/g, '')}`,
+        tanggal,
+        waktuMasuk,
+        ...(raw.anggotaId || matchedMember?.id ? { anggotaId: raw.anggotaId || matchedMember?.id } : {}),
+        ...(raw.nomorAnggota || matchedMember?.nomorAnggota
+          ? { nomorAnggota: raw.nomorAnggota || matchedMember?.nomorAnggota }
+          : {}),
+        nama,
+        ...(raw.jenisKelamin || matchedMember?.jenisKelamin
+          ? { jenisKelamin: raw.jenisKelamin || matchedMember?.jenisKelamin }
+          : {}),
+        kelas:
+          (raw.kelas && raw.kelas !== '-' ? raw.kelas : matchedMember?.kelas || raw.asalInstansi || '-') || '-',
+        asalInstansi: raw.asalInstansi || 'SMA Negeri 1 Kudus',
+        ...(raw.noHp || matchedMember?.noHp ? { noHp: raw.noHp || matchedMember?.noHp } : {}),
+        jenisPengunjung:
+          raw.jenisPengunjung === 'Guru' ||
+          raw.jenisPengunjung === 'Tenaga Kependidikan' ||
+          raw.jenisPengunjung === 'Umum' ||
+          raw.jenisPengunjung === 'Siswa'
+            ? raw.jenisPengunjung
+            : matchedMember?.jenisAnggota || 'Siswa',
+        keperluan: String(raw.keperluan || 'Membaca Buku / Referensi').trim(),
+        createdAt: raw.createdAt || `${tanggal}T${waktuMasuk}`,
+      };
+
+      const idLower = normalized.id.toLowerCase();
+      const noLower = normalized.nomorKunjungan.toLowerCase();
+      const fp = this.getVisitSyncFingerprint(normalized);
+
+      const existingIdx =
+        (byId.has(idLower) ? byId.get(idLower) : undefined) ??
+        (byId.has(noLower) ? byId.get(noLower) : undefined) ??
+        (byFingerprint.has(fp) ? byFingerprint.get(fp) : undefined);
+
+      if (existingIdx !== undefined) {
+        const cur = list[existingIdx];
+        const patched = { ...cur };
+        let changed = false;
+        if ((!patched.kelas || patched.kelas === '-') && normalized.kelas && normalized.kelas !== '-') {
+          patched.kelas = normalized.kelas;
+          changed = true;
+        }
+        if (!patched.nomorAnggota && normalized.nomorAnggota) {
+          patched.nomorAnggota = normalized.nomorAnggota;
+          changed = true;
+        }
+        if (!patched.jenisKelamin && normalized.jenisKelamin) {
+          patched.jenisKelamin = normalized.jenisKelamin;
+          changed = true;
+        }
+        if (!patched.noHp && normalized.noHp) {
+          patched.noHp = normalized.noHp;
+          changed = true;
+        }
+        if (changed) {
+          list[existingIdx] = patched;
+          updated++;
+        }
+        continue;
+      }
+
+      list.push(normalized);
+      const newIdx = list.length - 1;
+      byId.set(idLower, newIdx);
+      byId.set(noLower, newIdx);
+      byFingerprint.set(fp, newIdx);
+      added++;
+    }
+
+    if (added > 0 || updated > 0) {
+      list.sort((a, b) => {
+        const aKey = `${a.tanggal || ''}T${a.waktuMasuk || '00:00:00'}`;
+        const bKey = `${b.tanggal || ''}T${b.waktuMasuk || '00:00:00'}`;
+        return bKey.localeCompare(aKey);
+      });
+      this.state.kunjungan = list;
+      this.saveToStorage();
+    }
+
+    return { added, updated, total: this.state.kunjungan.length };
+  }
+
+  public async pullVisitsFromBukuTamuGas(options?: {
+    customUrl?: string;
+    force?: boolean;
+  }): Promise<{
+    ok: boolean;
+    count: number;
+    added: number;
+    updated: number;
+    needsPublicAccess?: boolean;
+    message: string;
+    syncedAt?: string;
+  }> {
+    const targetUrl = (options?.customUrl ?? this.state.settings.bukuTamuGasUrl ?? '').trim();
+    if (!targetUrl) {
+      return {
+        ok: false,
+        count: 0,
+        added: 0,
+        updated: 0,
+        message: 'URL Google Apps Script Buku Tamu belum diatur.',
+      };
+    }
+
+    const now = Date.now();
+    if (!options?.force && now - this.lastBukuTamuGasPullAt < 45000) {
+      return {
+        ok: true,
+        count: this.state.kunjungan.length,
+        added: 0,
+        updated: 0,
+        message: 'Data buku tamu sudah tersinkron baru-baru ini.',
+      };
+    }
+    this.lastBukuTamuGasPullAt = now;
+
+    try {
+      const resp = await fetch(
+        `/api/buku-tamu-gas/pull?url=${encodeURIComponent(targetUrl)}&merge=1`,
+        { cache: 'no-store' }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok) {
+        return {
+          ok: false,
+          count: 0,
+          added: 0,
+          updated: 0,
+          needsPublicAccess: Boolean(data?.needsPublicAccess),
+          message: data?.error || 'Gagal menarik data Buku Tamu dari Google Apps Script.',
+        };
+      }
+
+      const incoming = Array.isArray(data.items) ? data.items : [];
+      const merged = this.mergeExternalGasVisitsIntoState(incoming);
+      return {
+        ok: true,
+        count: incoming.length,
+        added: merged.added,
+        updated: merged.updated,
+        syncedAt: data.syncedAt || new Date().toISOString(),
+        message:
+          incoming.length > 0
+            ? `Berhasil menarik ${incoming.length} data dari Apps Script (${merged.added} data baru digabungkan).`
+            : data.message || 'Terhubung ke Apps Script, belum ada data kunjungan.',
+      };
+    } catch {
+      return {
+        ok: false,
+        count: 0,
+        added: 0,
+        updated: 0,
+        message: 'Koneksi ke layanan sinkronisasi Buku Tamu gagal.',
+      };
+    }
+  }
+
+  public async pushVisitsToBukuTamuGas(
+    visits?: Kunjungan[],
+    customUrl?: string
+  ): Promise<{
+    ok: boolean;
+    sentCount: number;
+    needsPublicAccess?: boolean;
+    message: string;
+    syncedAt?: string;
+  }> {
+    const targetUrl = (customUrl ?? this.state.settings.bukuTamuGasUrl ?? '').trim();
+    if (!targetUrl) {
+      return {
+        ok: false,
+        sentCount: 0,
+        message: 'URL Google Apps Script Buku Tamu belum diatur.',
+      };
+    }
+
+    const listToSend = Array.isArray(visits) ? visits : this.state.kunjungan.slice(0, 500);
+    if (listToSend.length === 0) {
+      return {
+        ok: true,
+        sentCount: 0,
+        message: 'Belum ada data kunjungan untuk dikirim.',
+      };
+    }
+
+    try {
+      const resp = await fetch('/api/buku-tamu-gas/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: targetUrl,
+          visits: listToSend,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok) {
+        return {
+          ok: false,
+          sentCount: 0,
+          needsPublicAccess: Boolean(data?.needsPublicAccess),
+          message: data?.error || 'Gagal mengirim data Buku Tamu ke Google Apps Script.',
+        };
+      }
+      return {
+        ok: true,
+        sentCount: Number(data.sentCount || listToSend.length),
+        syncedAt: data.syncedAt || new Date().toISOString(),
+        message: data.message || `Berhasil mengirim ${listToSend.length} data kunjungan.`,
+      };
+    } catch {
+      return {
+        ok: false,
+        sentCount: 0,
+        message: 'Koneksi ke layanan kirim Buku Tamu gagal.',
+      };
+    }
+  }
+
+  public async syncBukuTamuGasBidirectional(customUrl?: string): Promise<{
+    ok: boolean;
+    pulled: number;
+    added: number;
+    pushed: number;
+    needsPublicAccess?: boolean;
+    message: string;
+    syncedAt?: string;
+  }> {
+    const targetUrl = (customUrl ?? this.state.settings.bukuTamuGasUrl ?? '').trim();
+    if (!targetUrl) {
+      return {
+        ok: false,
+        pulled: 0,
+        added: 0,
+        pushed: 0,
+        message: 'URL Google Apps Script Buku Tamu belum diatur.',
+      };
+    }
+
+    try {
+      const resp = await fetch('/api/buku-tamu-gas/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: targetUrl,
+          localVisits: this.state.kunjungan.slice(0, 500),
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok) {
+        return {
+          ok: false,
+          pulled: 0,
+          added: 0,
+          pushed: 0,
+          needsPublicAccess: Boolean(data?.needsPublicAccess),
+          message: data?.error || 'Gagal sinkronisasi 2 arah Buku Tamu.',
+        };
+      }
+
+      const incoming = Array.isArray(data.items) ? data.items : [];
+      const merged = this.mergeExternalGasVisitsIntoState(incoming);
+      this.lastBukuTamuGasPullAt = Date.now();
+
+      return {
+        ok: true,
+        pulled: Number(data.pulledCount ?? incoming.length),
+        added: Math.max(Number(data.addedCount || 0), merged.added),
+        pushed: Number(data.pushedCount || 0),
+        syncedAt: data.syncedAt || new Date().toISOString(),
+        message:
+          data.message ||
+          `Sinkronisasi 2 arah berhasil: ${incoming.length} data ditarik dan ${Number(data.pushedCount || 0)} data dikirim.`,
+      };
+    } catch {
+      return {
+        ok: false,
+        pulled: 0,
+        added: 0,
+        pushed: 0,
+        message: 'Koneksi ke server sinkronisasi 2 arah Buku Tamu gagal.',
+      };
+    }
   }
 
   public importVisits(visits: Omit<Kunjungan, 'id' | 'createdAt'>[]): { success: number } {

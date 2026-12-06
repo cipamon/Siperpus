@@ -20,19 +20,38 @@ import {
   Flame,
   PieChart,
   Sliders,
+  Globe,
+  RefreshCw,
+  Loader2,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { PejabatPenandatangan } from '../types';
 import { exportToExcel, exportToCSV } from '../utils/exportImport';
 import { exportReportToPDF } from '../utils/pdfExport';
+import { executeReliablePrint } from '../utils/printAndDownload';
 import { KopSurat } from '../components/KopSurat';
+import {
+  InteractiveSignatureBlock,
+  InteractiveSignatoryItem,
+  SignatoryTransformPatch,
+  buildSignatorySettingsPatch,
+  buildResetAllSignatoriesPatch,
+} from '../components/InteractiveSignatureBlock';
 import { resolveBookKategoriId, resolveBookKategoriName } from '../utils/kategoriHelper';
+import { HorizontalSubmenuBar } from '../components/HorizontalSubmenuBar';
+import {
+  useEmbeddedGuestVisits,
+  mergeKunjunganBySource,
+  getDefaultVisitSourceMode,
+  getVisitSourceLabel,
+  VisitSourceMode,
+} from '../hooks/useEmbeddedGuestVisits';
 
 interface LaporanViewProps {
   dbState: DatabaseState;
 }
 
-type PeriodPreset = 'harian' | 'mingguan' | 'bulanan' | 'semester' | 'tahunan' | 'kustom';
+type PeriodPreset = 'harian' | 'mingguan' | 'bulanan' | 'semester' | 'tahunan' | 'semua' | 'kustom';
 
 type ReportType =
   | 'peminjaman'
@@ -63,6 +82,35 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
   const [selectedYear, setSelectedYear] = useState(today.getFullYear());
   const [subFilter, setSubFilter] = useState('ALL');
   const [showSizePositionPanel, setShowSizePositionPanel] = useState(false);
+
+  // Embedded guestbook visits integration
+  const embedded = useEmbeddedGuestVisits(settings, anggota);
+  const [visitSourceMode, setVisitSourceMode] = useState<VisitSourceMode>(() => getDefaultVisitSourceMode(settings));
+  const userChoseSourceRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!userChoseSourceRef.current) {
+      setVisitSourceMode(getDefaultVisitSourceMode(settings));
+    }
+  }, [settings.bukuTamuMode, settings.bukuTamuEmbedDataUrl]);
+
+  const handleSelectVisitSource = (mode: VisitSourceMode) => {
+    userChoseSourceRef.current = true;
+    setVisitSourceMode(mode);
+  };
+
+  const allMergedKunjungan = React.useMemo(
+    () => mergeKunjunganBySource(kunjungan, embedded.embedVisits, 'semua'),
+    [kunjungan, embedded.embedVisits]
+  );
+
+  const activeKunjungan = React.useMemo(
+    () =>
+      visitSourceMode === 'semua'
+        ? allMergedKunjungan
+        : mergeKunjunganBySource(kunjungan, embedded.embedVisits, visitSourceMode),
+    [allMergedKunjungan, kunjungan, embedded.embedVisits, visitSourceMode]
+  );
 
   const globalShowTtd = settings.suratTampilkanTtdDigital !== false;
   const globalShowStempel = settings.suratTampilkanStempelDigital !== false;
@@ -147,59 +195,26 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
     }
   };
 
+  const handleUpdateSignatoryPatch = (
+    sigKey: string,
+    patch: Partial<SignatoryTransformPatch>
+  ) => {
+    const nextPatch = buildSignatorySettingsPatch(settings, defaultPetugasList, sigKey, patch);
+    if (Object.keys(nextPatch).length > 0) {
+      db.updateSettings({ ...settings, ...nextPatch });
+    }
+  };
+
   const handleUpdateSignatoryTransform = (
     sigKey: string,
     field: 'ttdUkuran' | 'ttdOffsetX' | 'ttdOffsetY' | 'stempelUkuran' | 'stempelOffsetX' | 'stempelOffsetY',
     value: number
   ) => {
-    if (sigKey === 'kepsek') {
-      const mapField: Record<typeof field, keyof typeof settings> = {
-        ttdUkuran: 'kepsekTtdUkuran',
-        ttdOffsetX: 'kepsekTtdOffsetX',
-        ttdOffsetY: 'kepsekTtdOffsetY',
-        stempelUkuran: 'kepsekStempelUkuran',
-        stempelOffsetX: 'kepsekStempelOffsetX',
-        stempelOffsetY: 'kepsekStempelOffsetY',
-      };
-      db.updateSettings({ ...settings, [mapField[field]]: value });
-    } else if (sigKey === 'kepala_perpus' || sigKey === 'default_perpus') {
-      const mapField: Record<typeof field, keyof typeof settings> = {
-        ttdUkuran: 'kepalaPerpusTtdUkuran',
-        ttdOffsetX: 'kepalaPerpusTtdOffsetX',
-        ttdOffsetY: 'kepalaPerpusTtdOffsetY',
-        stempelUkuran: 'kepalaPerpusStempelUkuran',
-        stempelOffsetX: 'kepalaPerpusStempelOffsetX',
-        stempelOffsetY: 'kepalaPerpusStempelOffsetY',
-      };
-      db.updateSettings({ ...settings, [mapField[field]]: value });
-    } else if (sigKey.startsWith('petugas_')) {
-      const idx = Number(sigKey.replace('petugas_', ''));
-      const nextList = defaultPetugasList.map((p, i) =>
-        i === idx ? { ...p, [field]: value } : p
-      );
-      db.updateSettings({ ...settings, petugasPenandatangan: nextList });
-    }
+    handleUpdateSignatoryPatch(sigKey, { [field]: value });
   };
 
-  const activeSignatories = React.useMemo(() => {
-    const signList: Array<{
-      key: string;
-      roleLabel: string;
-      prefixLine: string;
-      jabatan: string;
-      nama: string;
-      nip: string;
-      ttdUrl?: string;
-      stempelUrl?: string;
-      showTtd: boolean;
-      showStempel: boolean;
-      ttdUkuran: number;
-      ttdOffsetX: number;
-      ttdOffsetY: number;
-      stempelUkuran: number;
-      stempelOffsetX: number;
-      stempelOffsetY: number;
-    }> = [];
+  const activeSignatories: InteractiveSignatoryItem[] = React.useMemo(() => {
+    const signList: InteractiveSignatoryItem[] = [];
 
     const todayFormatted = new Date().toLocaleDateString('id-ID', { dateStyle: 'long' });
     const kotaTitimangsa = settings.ktaKotaTitimangsa || 'Kudus';
@@ -222,6 +237,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
         stempelUkuran: settings.kepsekStempelUkuran ?? 72,
         stempelOffsetX: settings.kepsekStempelOffsetX ?? -28,
         stempelOffsetY: settings.kepsekStempelOffsetY ?? 0,
+        blockOffsetX: settings.kepsekBlockOffsetX ?? 0,
+        blockOffsetY: settings.kepsekBlockOffsetY ?? 0,
       });
     }
 
@@ -243,6 +260,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
         stempelUkuran: settings.kepalaPerpusStempelUkuran ?? 72,
         stempelOffsetX: settings.kepalaPerpusStempelOffsetX ?? -28,
         stempelOffsetY: settings.kepalaPerpusStempelOffsetY ?? 0,
+        blockOffsetX: settings.kepalaPerpusBlockOffsetX ?? 0,
+        blockOffsetY: settings.kepalaPerpusBlockOffsetY ?? 0,
       });
     }
 
@@ -265,6 +284,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
           stempelUkuran: ptg.stempelUkuran ?? 72,
           stempelOffsetX: ptg.stempelOffsetX ?? -28,
           stempelOffsetY: ptg.stempelOffsetY ?? 0,
+          blockOffsetX: ptg.blockOffsetX ?? 0,
+          blockOffsetY: ptg.blockOffsetY ?? 0,
         });
       }
     });
@@ -287,6 +308,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
         stempelUkuran: settings.kepalaPerpusStempelUkuran ?? 72,
         stempelOffsetX: settings.kepalaPerpusStempelOffsetX ?? -28,
         stempelOffsetY: settings.kepalaPerpusStempelOffsetY ?? 0,
+        blockOffsetX: settings.kepalaPerpusBlockOffsetX ?? 0,
+        blockOffsetY: settings.kepalaPerpusBlockOffsetY ?? 0,
       });
     }
 
@@ -321,6 +344,9 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
     } else if (preset === 'tahunan') {
       setStartDate(`${selectedYear}-01-01`);
       setEndDate(`${selectedYear}-12-31`);
+    } else if (preset === 'semua') {
+      setStartDate('');
+      setEndDate('');
     }
   };
 
@@ -450,14 +476,29 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
     ]);
   } else if (reportType === 'kunjungan') {
     reportTitle = 'Laporan Rekapitulasi Presensi Kunjungan Pemustaka';
-    reportColumns = ['No. Presensi', 'Waktu Masuk', 'Tanggal', 'Nama Pengunjung', 'Kategori', 'Kelas / Rombel', 'Keperluan'];
+    reportColumns = [
+      'No. Presensi',
+      'Waktu Masuk',
+      'Tanggal',
+      'Nama Pengunjung',
+      'Kategori',
+      'Kelas / Rombel',
+      'Keperluan',
+      'Sumber',
+    ];
 
-    const filtered = kunjungan.filter(
-      (k) => (!startDate || k.tanggal >= startDate) && (!endDate || k.tanggal <= endDate)
-    );
+    const filtered = activeKunjungan.filter((k) => {
+      const matchDate =
+        (!startDate || (k.tanggal && k.tanggal >= startDate)) &&
+        (!endDate || (k.tanggal && k.tanggal <= endDate));
+      const matchCategory = subFilter === 'ALL' ? true : k.jenisPengunjung === subFilter;
+      return matchDate && matchCategory;
+    });
 
     const siswaCount = filtered.filter((k) => k.jenisPengunjung === 'Siswa').length;
-    const guruCount = filtered.filter((k) => k.jenisPengunjung === 'Guru' || k.jenisPengunjung === 'Tenaga Kependidikan').length;
+    const guruCount = filtered.filter(
+      (k) => k.jenisPengunjung === 'Guru' || k.jenisPengunjung === 'Tenaga Kependidikan'
+    ).length;
     const umumCount = filtered.filter((k) => k.jenisPengunjung === 'Umum').length;
 
     summaryBadges = [
@@ -469,12 +510,13 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
 
     reportData = filtered.map((k) => [
       k.nomorKunjungan,
-      k.waktuMasuk,
-      k.tanggal,
+      k.waktuMasuk || '-',
+      k.tanggal || '-',
       k.nama,
       k.jenisPengunjung,
       k.kelas || '-',
       k.keperluan,
+      k.sumberData === 'embed' ? 'Sematan' : 'Web',
     ]);
   } else if (reportType === 'koleksi') {
     reportTitle = 'Laporan Inventaris Koleksi & Bibliografi Perpustakaan';
@@ -562,8 +604,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
         mapCount[p.anggotaId].count += p.jumlahBuku;
       });
 
-    kunjungan
-      .filter((k) => (!startDate || k.tanggal >= startDate) && (!endDate || k.tanggal <= endDate))
+    activeKunjungan
+      .filter((k) => (!startDate || (k.tanggal && k.tanggal >= startDate)) && (!endDate || (k.tanggal && k.tanggal <= endDate)))
       .forEach((k) => {
         if (k.anggotaId) {
           if (!mapCount[k.anggotaId]) mapCount[k.anggotaId] = { count: 0, visits: 0 };
@@ -666,8 +708,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
     );
     const totalBukuDipinjam = filteredPinjam.reduce((s, p) => s + p.jumlahBuku, 0);
 
-    const filteredKunjungan = kunjungan.filter(
-      (k) => (!startDate || k.tanggal >= startDate) && (!endDate || k.tanggal <= endDate)
+    const filteredKunjungan = activeKunjungan.filter(
+      (k) => (!startDate || (k.tanggal && k.tanggal >= startDate)) && (!endDate || (k.tanggal && k.tanggal <= endDate))
     );
 
     const totalKasDenda = denda
@@ -694,9 +736,17 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
     ];
   }
 
+  const dateRangeDisplay =
+    !startDate && !endDate
+      ? 'Semua Waktu'
+      : `${startDate || 'Awal'} s.d ${endDate || 'Sekarang'}`;
+
+  const isVisitRelatedReport =
+    reportType === 'kunjungan' || reportType === 'teraktif' || reportType === 'rekap_eksekutif';
+
   // --- Export Excel (.xlsx) ---
   const handleExportExcel = () => {
-    const filename = `Laporan_${reportType}_SMASA_${startDate}_sd_${endDate}`;
+    const filename = `Laporan_${reportType}_SMASA_${startDate || 'semua'}_sd_${endDate || 'semua'}`;
     exportToExcel(filename, [
       {
         sheetName: reportTitle.slice(0, 31),
@@ -708,14 +758,16 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
 
   // --- Export CSV (.csv) ---
   const handleExportCSV = () => {
-    const filename = `Laporan_${reportType}_SMASA_${startDate}_sd_${endDate}`;
+    const filename = `Laporan_${reportType}_SMASA_${startDate || 'semua'}_sd_${endDate || 'semua'}`;
     exportToCSV(filename, reportColumns, reportData);
   };
 
   // --- Export to PDF (Direct file download) ---
   const handleExportPDF = () => {
-    const periodLabel = periodPreset.toUpperCase();
-    const dateRangeStr = `${startDate} s.d ${endDate}`;
+    const periodLabel = periodPreset === 'semua' ? 'SEMUA WAKTU' : periodPreset.toUpperCase();
+    const dateRangeStr = isVisitRelatedReport
+      ? `${dateRangeDisplay} | Sumber: ${getVisitSourceLabel(visitSourceMode)}`
+      : dateRangeDisplay;
     exportReportToPDF({
       title: reportTitle,
       periodLabel,
@@ -731,43 +783,49 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
 
   // --- Direct Print ---
   const handlePrintDirect = () => {
-    window.print();
+    executeReliablePrint(
+      'printable-area',
+      `${reportTitle} - ${settings.namaSekolah || 'SMA Negeri 1 Kudus'}`
+    );
   };
 
   return (
     <div className="space-y-6">
-      {/* Report Module Tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3 no-print">
-        {[
-          { key: 'peminjaman', label: '1. Peminjaman Buku', icon: <ArrowLeftRight className="w-3.5 h-3.5" /> },
-          { key: 'pengembalian', label: '2. Pengembalian & Denda', icon: <ArrowLeftRight className="w-3.5 h-3.5 rotate-180" /> },
-          { key: 'denda', label: '3. Kas & Tagihan Denda', icon: <Coins className="w-3.5 h-3.5" /> },
-          { key: 'kunjungan', label: '4. Presensi Kunjungan', icon: <UserCheck className="w-3.5 h-3.5" /> },
-          { key: 'koleksi', label: '5. Inventaris Koleksi', icon: <BookOpen className="w-3.5 h-3.5" /> },
-          { key: 'kondisi_buku', label: '6. Kondisi Fisik / Rusak', icon: <AlertTriangle className="w-3.5 h-3.5" /> },
-          { key: 'teraktif', label: '7. Anggota Teraktif', icon: <Award className="w-3.5 h-3.5" /> },
-          { key: 'buku_terfavorit', label: '8. Buku Terfavorit', icon: <Flame className="w-3.5 h-3.5" /> },
-          { key: 'rekap_eksekutif', label: '9. Kinerja Eksekutif', icon: <Sparkles className="w-3.5 h-3.5" /> },
-        ].map((item) => {
-          const isActive = reportType === item.key;
-          return (
-            <button
-              key={item.key}
-              onClick={() => {
-                setReportType(item.key as any);
-                setSubFilter('ALL');
-              }}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
-                isActive
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
-              }`}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
+      {/* Report Module Submenu (Horizontal Single-Row) */}
+      <div className="bg-white p-2 rounded-2xl border border-slate-200/90 shadow-2xs no-print">
+        <HorizontalSubmenuBar ariaLabel="Submenu Laporan & Statistik">
+          {[
+            { key: 'peminjaman', label: '1. Peminjaman Buku', icon: <ArrowLeftRight className="w-3.5 h-3.5" /> },
+            { key: 'pengembalian', label: '2. Pengembalian & Denda', icon: <ArrowLeftRight className="w-3.5 h-3.5 rotate-180" /> },
+            { key: 'denda', label: '3. Kas & Tagihan Denda', icon: <Coins className="w-3.5 h-3.5" /> },
+            { key: 'kunjungan', label: '4. Presensi Kunjungan', icon: <UserCheck className="w-3.5 h-3.5" /> },
+            { key: 'koleksi', label: '5. Inventaris Koleksi', icon: <BookOpen className="w-3.5 h-3.5" /> },
+            { key: 'kondisi_buku', label: '6. Kondisi Fisik / Rusak', icon: <AlertTriangle className="w-3.5 h-3.5" /> },
+            { key: 'teraktif', label: '7. Anggota Teraktif', icon: <Award className="w-3.5 h-3.5" /> },
+            { key: 'buku_terfavorit', label: '8. Buku Terfavorit', icon: <Flame className="w-3.5 h-3.5" /> },
+            { key: 'rekap_eksekutif', label: '9. Kinerja Eksekutif', icon: <Sparkles className="w-3.5 h-3.5" /> },
+          ].map((item) => {
+            const isActive = reportType === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => {
+                  setReportType(item.key as any);
+                  setSubFilter('ALL');
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  isActive
+                    ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </HorizontalSubmenuBar>
       </div>
 
       {/* Period Presets & Filter Toolbar */}
@@ -784,6 +842,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
               { key: 'bulanan', label: 'Bulanan' },
               { key: 'semester', label: 'Semester' },
               { key: 'tahunan', label: 'Tahunan' },
+              { key: 'semua', label: 'Semua Waktu' },
               { key: 'kustom', label: 'Kustom' },
             ].map((p) => (
               <button
@@ -902,6 +961,23 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
             />
           </div>
 
+          {reportType === 'kunjungan' && (
+            <div className="flex items-center gap-2">
+              <span className="text-slate-600 font-medium">Kategori Pemustaka:</span>
+              <select
+                value={subFilter}
+                onChange={(e) => setSubFilter(e.target.value)}
+                className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs"
+              >
+                <option value="ALL">Semua Kategori</option>
+                <option value="Siswa">Siswa</option>
+                <option value="Guru">Guru</option>
+                <option value="Tenaga Kependidikan">Tenaga Kependidikan</option>
+                <option value="Umum">Umum</option>
+              </select>
+            </div>
+          )}
+
           {reportType === 'koleksi' && (
             <div className="flex items-center gap-2">
               <span className="text-slate-600 font-medium">Filter Kategori:</span>
@@ -937,6 +1013,87 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
             </div>
           )}
         </div>
+
+        {/* Pilihan Sumber Data Kunjungan (Web Aplikasi vs Buku Tamu Sematan / Embed) */}
+        {isVisitRelatedReport && (
+          <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-blue-950 flex items-center gap-1.5 text-[11px] uppercase tracking-wider">
+                <Globe className="w-3.5 h-3.5 text-blue-600" />
+                <span>Sumber Data Kunjungan:</span>
+              </span>
+              <div className="flex flex-wrap items-center gap-1 bg-white p-1 rounded-lg border border-blue-200">
+                <button
+                  type="button"
+                  onClick={() => handleSelectVisitSource('semua')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                    visitSourceMode === 'semua'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Semua Sumber ({allMergedKunjungan.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectVisitSource('embed')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                    visitSourceMode === 'embed'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Sematan / Embed ({embedded.embedVisits.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectVisitSource('web')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                    visitSourceMode === 'web'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Web Aplikasi ({kunjungan.length})
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              {embedded.hasEmbedSource ? (
+                <>
+                  {embedded.error ? (
+                    <span className="text-[11px] text-rose-700 font-semibold">{embedded.error}</span>
+                  ) : (
+                    <span className="text-[11px] text-blue-800 font-medium">
+                      {embedded.isLoading
+                        ? 'Memuat data sematan...'
+                        : `Terhubung: ${embedded.embedSourceHost || 'Sumber Sematan'}`}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={embedded.refresh}
+                    disabled={embedded.isLoading}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-blue-100 text-blue-800 border border-blue-300 rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    title="Tarik ulang data terbaru dari tautan sumber Buku Tamu Sematan"
+                  >
+                    {embedded.isLoading ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3 h-3" />
+                    )}
+                    <span>Segarkan Sematan</span>
+                  </button>
+                </>
+              ) : (
+                <span className="text-[11px] text-amber-800 font-semibold">
+                  Tautan sumber data sematan (Google Sheets / CSV / JSON) belum diisi di menu Buku Tamu → Pengaturan Tampilan Publik.
+                </span>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* PILIHAN PENANDATANGAN, TTD & STEMPEL SERTA UKURAN & POSISI DI LAPORAN DAN STATISTIK */}
         <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
@@ -1083,8 +1240,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                           </div>
                           <input
                             type="range"
-                            min={30}
-                            max={130}
+                            min={24}
+                            max={240}
                             value={sig.ttdUkuran}
                             onChange={(e) =>
                               handleUpdateSignatoryTransform(sig.key, 'ttdUkuran', Number(e.target.value))
@@ -1099,8 +1256,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                           </div>
                           <input
                             type="range"
-                            min={-80}
-                            max={80}
+                            min={-280}
+                            max={280}
                             value={sig.ttdOffsetX}
                             onChange={(e) =>
                               handleUpdateSignatoryTransform(sig.key, 'ttdOffsetX', Number(e.target.value))
@@ -1115,8 +1272,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                           </div>
                           <input
                             type="range"
-                            min={-50}
-                            max={50}
+                            min={-160}
+                            max={160}
                             value={sig.ttdOffsetY}
                             onChange={(e) =>
                               handleUpdateSignatoryTransform(sig.key, 'ttdOffsetY', Number(e.target.value))
@@ -1149,8 +1306,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                           </div>
                           <input
                             type="range"
-                            min={35}
-                            max={140}
+                            min={24}
+                            max={240}
                             value={sig.stempelUkuran}
                             onChange={(e) =>
                               handleUpdateSignatoryTransform(sig.key, 'stempelUkuran', Number(e.target.value))
@@ -1165,8 +1322,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                           </div>
                           <input
                             type="range"
-                            min={-90}
-                            max={90}
+                            min={-280}
+                            max={280}
                             value={sig.stempelOffsetX}
                             onChange={(e) =>
                               handleUpdateSignatoryTransform(sig.key, 'stempelOffsetX', Number(e.target.value))
@@ -1181,8 +1338,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                           </div>
                           <input
                             type="range"
-                            min={-50}
-                            max={50}
+                            min={-160}
+                            max={160}
                             value={sig.stempelOffsetY}
                             onChange={(e) =>
                               handleUpdateSignatoryTransform(sig.key, 'stempelOffsetY', Number(e.target.value))
@@ -1220,7 +1377,21 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
           <div>
             <h3 className="font-extrabold text-sm uppercase text-slate-900">{reportTitle}</h3>
             <p className="text-slate-600 text-[11px] mt-0.5">
-              Periode {periodPreset.toUpperCase()}: <span className="font-semibold">{startDate} s.d {endDate}</span> • Total {reportData.length} baris data
+              Periode {periodPreset === 'semua' ? 'SEMUA WAKTU' : periodPreset.toUpperCase()}:{' '}
+              <span className="font-semibold">{dateRangeDisplay}</span>
+              {isVisitRelatedReport && (
+                <>
+                  {' '}
+                  • Sumber: <span className="font-semibold">{getVisitSourceLabel(visitSourceMode)}</span>
+                </>
+              )}
+              {reportType === 'kunjungan' && subFilter !== 'ALL' && (
+                <>
+                  {' '}
+                  • Kategori: <span className="font-semibold">{subFilter}</span>
+                </>
+              )}{' '}
+              • Total {reportData.length} baris data
             </p>
           </div>
           <div className="text-right text-[11px] text-slate-500 font-mono">
@@ -1258,8 +1429,19 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
 
               {reportData.length === 0 && (
                 <tr>
-                  <td colSpan={reportColumns.length + 1} className="py-12 text-center text-slate-400 text-xs">
-                    Tidak ada data transaksi atau rekaman untuk periode yang dipilih ({startDate} s.d {endDate}).
+                  <td colSpan={reportColumns.length + 1} className="py-12 text-center text-slate-400 text-xs space-y-2">
+                    <div>
+                      Tidak ada data untuk periode yang dipilih ({dateRangeDisplay}).
+                    </div>
+                    {reportType === 'kunjungan' && activeKunjungan.length > 0 && periodPreset !== 'semua' && (
+                      <button
+                        type="button"
+                        onClick={() => applyPreset('semua')}
+                        className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        Tampilkan Semua Waktu ({activeKunjungan.length} data tersedia)
+                      </button>
+                    )}
                   </td>
                 </tr>
               )}
@@ -1267,59 +1449,20 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
           </table>
         </div>
 
-        {/* Tanda Tangan Resmi Pengesahan Dokumen (Mengikuti Pengaturan Pejabat, Petugas, TTD & Stempel) */}
-        <div
-          className={`mt-8 pt-6 border-t border-slate-200 grid gap-6 text-center text-xs leading-relaxed print:break-inside-avoid ${
-            activeSignatories.length === 1
-              ? 'grid-cols-1 justify-items-end'
-              : activeSignatories.length === 2
-              ? 'grid-cols-2'
-              : 'grid-cols-2 sm:grid-cols-3'
-          }`}
-        >
-          {activeSignatories.map((sig) => (
-            <div
-              key={sig.key}
-              className={`flex flex-col items-center justify-between ${
-                activeSignatories.length === 1 ? 'min-w-[240px]' : 'w-full'
-              }`}
-            >
-              <div>
-                <p className="text-slate-600">{sig.prefixLine}</p>
-                <p className="font-bold text-slate-900">{sig.jabatan}</p>
-              </div>
-              <div className="relative h-24 w-52 my-1 flex items-center justify-center select-none">
-                {sig.showStempel && sig.stempelUrl && (
-                  <img
-                    src={sig.stempelUrl}
-                    alt="Stempel"
-                    style={{
-                      height: `${sig.stempelUkuran}px`,
-                      width: `${sig.stempelUkuran}px`,
-                      transform: `translate(${sig.stempelOffsetX}px, ${sig.stempelOffsetY}px)`,
-                    }}
-                    className="absolute object-contain opacity-85 z-10 pointer-events-none"
-                  />
-                )}
-                {sig.showTtd && sig.ttdUrl && (
-                  <img
-                    src={sig.ttdUrl}
-                    alt="TTD"
-                    style={{
-                      height: `${sig.ttdUkuran}px`,
-                      transform: `translate(${sig.ttdOffsetX}px, ${sig.ttdOffsetY}px)`,
-                    }}
-                    className="absolute object-contain z-20 pointer-events-none"
-                  />
-                )}
-              </div>
-              <div>
-                <div className="font-bold underline text-slate-900">{sig.nama}</div>
-                <div className="font-mono text-[11px] text-slate-600">NIP. {sig.nip}</div>
-              </div>
-            </div>
-          ))}
-        </div>
+        {/* Tanda Tangan Resmi Pengesahan Dokumen (Interaktif: Left/Center/Right/Justify, Geser Bebas Blok, Drag & Resize TTD/Stempel) */}
+        <InteractiveSignatureBlock
+          settings={settings}
+          signatories={activeSignatories}
+          onUpdateTransform={handleUpdateSignatoryPatch}
+          onUpdateLayout={(layoutPatch) => db.updateSettings({ ...settings, ...layoutPatch })}
+          onResetAll={() =>
+            db.updateSettings({ ...settings, ...buildResetAllSignatoriesPatch(defaultPetugasList) })
+          }
+          interactive={true}
+          showToolbar={true}
+          className="mt-8 pt-6 border-t border-slate-200"
+          textSizeClass="text-xs"
+        />
       </div>
     </div>
   );

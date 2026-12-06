@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import dns from 'dns';
 import net from 'net';
+import crypto from 'crypto';
 import { Readable } from 'stream';
 import { GoogleGenAI } from '@google/genai';
 import * as XLSX from 'xlsx';
@@ -38,6 +39,9 @@ const SETTINGS_TMP_FILE = path.join(DATA_DIR, 'settings.tmp.json');
 
 const DEFAULT_GOOGLE_APPS_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbxVjdd_qGqoBFtUz4LoDO0RkS3_9TBtNP68SEYB3zbPK1-bTxh-Tgc4ongVfJHrWcu4SQ/exec';
+
+const DEFAULT_BUKU_TAMU_GAS_URL =
+  'https://script.google.com/macros/s/AKfycbwJRbAzl9cQ0sRUqr4Cezg8joRZorydEtJFYL5EPaOIG5jjvJHMUXBRgdXMD97ccsZE/exec';
 
 let gasSyncTimer: NodeJS.Timeout | null = null;
 let isGasSyncInFlight = false;
@@ -1009,6 +1013,12 @@ function readDatabase() {
         // Initialize settings.json if not present
         writeSettings(db.settings);
       }
+      if (db.settings && typeof db.settings.bukuTamuGasUrl === 'undefined') {
+        db.settings.bukuTamuGasUrl = DEFAULT_BUKU_TAMU_GAS_URL;
+      }
+      if (db.settings && typeof db.settings.bukuTamuGasAutoSync === 'undefined') {
+        db.settings.bukuTamuGasAutoSync = true;
+      }
     }
     return db;
   } catch (err) {
@@ -1022,6 +1032,12 @@ function writeDatabase(data, createDailyBackup = true) {
   if (!data.settings) data.settings = {};
   if (!data.settings.googleAppsScriptUrl) {
     data.settings.googleAppsScriptUrl = DEFAULT_GOOGLE_APPS_SCRIPT_URL;
+  }
+  if (typeof data.settings.bukuTamuGasUrl === 'undefined') {
+    data.settings.bukuTamuGasUrl = DEFAULT_BUKU_TAMU_GAS_URL;
+  }
+  if (typeof data.settings.bukuTamuGasAutoSync === 'undefined') {
+    data.settings.bukuTamuGasAutoSync = true;
   }
 
   // Atomically mirror settings to dedicated settings.json so settings can never be lost
@@ -5922,11 +5938,11 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
       } catch {}
     }
 
-    // Convert Google Drive /file/d/<ID>/view or /open?id=<ID> to direct large-file-safe download URL
+    // Convert any Google Drive link (/file/d/<ID>, /open?id=<ID>, /uc?...id=<ID>, usercontent) to direct large-file-safe download URL
     const driveViewMatch =
       rawUrl.match(/drive\.google\.com\/file\/d\/([^/?#]+)/i) ||
-      rawUrl.match(/drive\.google\.com\/open\?id=([^&#]+)/i) ||
-      rawUrl.match(/drive\.google\.com\/uc\?id=([^&#]+)/i);
+      rawUrl.match(/drive\.google\.com\/(?:open|uc)\?[^#]*\bid=([^&#]+)/i) ||
+      rawUrl.match(/drive\.usercontent\.google\.com\/download\?[^#]*\bid=([^&#]+)/i);
     if (driveViewMatch && driveViewMatch[1]) {
       rawUrl = `https://drive.usercontent.google.com/download?id=${driveViewMatch[1]}&export=download&confirm=t`;
     }
@@ -5941,12 +5957,36 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
       upstreamHeaders['Range'] = rangeHeader;
     }
 
-    const upstream = await fetch(rawUrl, {
+    let upstream = await fetch(rawUrl, {
       method: isHead ? 'HEAD' : 'GET',
       headers: upstreamHeaders,
       redirect: 'follow',
       signal: controller.signal,
     });
+
+    // Some servers block HEAD (403/405/501) while allowing GET with Range: bytes=0-0
+    let probedTotalLength = '';
+    let probedRangeSupported = false;
+    if (isHead && !upstream.ok && (upstream.status === 403 || upstream.status === 405 || upstream.status === 501)) {
+      const probeRes = await fetch(rawUrl, {
+        method: 'GET',
+        headers: { ...upstreamHeaders, Range: 'bytes=0-0' },
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      if (probeRes.ok || probeRes.status === 206) {
+        const cr = probeRes.headers.get('content-range') || '';
+        const crMatch = cr.match(/\/(\d+)$/);
+        if (crMatch && crMatch[1]) {
+          probedTotalLength = crMatch[1];
+          probedRangeSupported = true;
+        }
+        try {
+          await probeRes.body?.cancel();
+        } catch {}
+        upstream = probeRes;
+      }
+    }
     clearTimeout(connectTimeout);
 
     if (!upstream.ok && upstream.status !== 206) {
@@ -5955,7 +5995,7 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
     }
 
     const contentType = upstream.headers.get('content-type') || '';
-    // If upstream returned an HTML web page (e.g. Ebook Sunnah page or Drive login/warning), redirect directly
+    // If upstream returned an HTML web page (e.g. Ebook Sunnah page or Drive login/warning), reject HEAD with 415 or redirect GET
     if (contentType.includes('text/html')) {
       if (isHead) return res.status(415).end();
       const idMatch = rawUrl.match(/[?&]id=([^&#]+)/i);
@@ -5984,22 +6024,25 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
     res.setHeader('Cache-Control', 'public, max-age=86400');
 
     const acceptRanges = upstream.headers.get('accept-ranges');
-    const contentLength = upstream.headers.get('content-length');
+    const contentLength = probedTotalLength || upstream.headers.get('content-length');
     const contentRange = upstream.headers.get('content-range');
     const etag = upstream.headers.get('etag');
     const lastModified = upstream.headers.get('last-modified');
 
-    if (acceptRanges) {
+    if (probedRangeSupported) {
+      res.setHeader('Accept-Ranges', 'bytes');
+    } else if (acceptRanges) {
       res.setHeader('Accept-Ranges', acceptRanges);
     } else if (contentLength || contentRange) {
       res.setHeader('Accept-Ranges', 'bytes');
     }
     if (contentLength) res.setHeader('Content-Length', contentLength);
-    if (contentRange) res.setHeader('Content-Range', contentRange);
+    if (!isHead && contentRange) res.setHeader('Content-Range', contentRange);
     if (etag) res.setHeader('ETag', etag);
     if (lastModified) res.setHeader('Last-Modified', lastModified);
 
     if (isHead) {
+      res.status(200);
       return res.end();
     }
 
@@ -7070,6 +7113,8 @@ interface NormalizedExternalVisit {
   kelas?: string;
   jenisPengunjung?: string;
   tanggal?: string;
+  waktuMasuk?: string;
+  keperluan?: string;
   nomorAnggota?: string;
 }
 
@@ -7078,8 +7123,9 @@ const embedVisitsCache = new Map<
   { ts: number; sourceHost: string; items: NormalizedExternalVisit[] }
 >();
 const EMBED_VISITS_CACHE_TTL_MS = 60_000;
-const EMBED_VISITS_MAX_BYTES = 3 * 1024 * 1024;
-const EMBED_VISITS_TIMEOUT_MS = 6500;
+const EMBED_VISITS_MAX_BYTES = 15 * 1024 * 1024;
+const EMBED_VISITS_MAX_ROWS = 100_000;
+const EMBED_VISITS_TIMEOUT_MS = 12_000;
 
 function isPrivateOrReservedIpv4(ip: string): boolean {
   const parts = ip.split('.').map((n) => Number(n));
@@ -7383,11 +7429,31 @@ function normalizeExternalVisitDate(raw: unknown): string | undefined {
   return undefined;
 }
 
+function normalizeExternalVisitTime(rawTime: unknown, rawTimestamp?: unknown): string | undefined {
+  const candidates = [cleanExternalField(rawTime, 40), cleanExternalField(rawTimestamp, 40)].filter(Boolean);
+  for (const str of candidates) {
+    // Match HH:mm:ss or HH:mm (with optional AM/PM) or HH.mm
+    const timeMatch = str.match(/(?:^|\s|T)(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?(?:\s*(AM|PM))?/i);
+    if (timeMatch) {
+      let hh = Number(timeMatch[1]);
+      const mm = Number(timeMatch[2]);
+      const ss = timeMatch[3] ? Number(timeMatch[3]) : 0;
+      const ampm = timeMatch[4]?.toUpperCase();
+      if (ampm === 'PM' && hh < 12) hh += 12;
+      if (ampm === 'AM' && hh === 12) hh = 0;
+      if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 && ss >= 0 && ss <= 59) {
+        return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+      }
+    }
+  }
+  return undefined;
+}
+
 function normalizeJenisPengunjung(raw: string): string | undefined {
   const lower = raw.toLowerCase();
   if (!lower) return undefined;
   if (lower.includes('guru') || lower.includes('pendidik') || lower.includes('teacher')) return 'Guru';
-  if (lower.includes('tendik') || lower.includes('staff') || lower.includes('staf') || lower.includes('karyawan') || lower.includes('pegawai')) return 'Tendik';
+  if (lower.includes('tendik') || lower.includes('staff') || lower.includes('staf') || lower.includes('karyawan') || lower.includes('pegawai') || lower.includes('tenaga kependidikan')) return 'Tenaga Kependidikan';
   if (lower.includes('umum') || lower.includes('tamu')) return 'Umum';
   if (lower.includes('siswa') || lower.includes('pelajar') || lower.includes('murid') || lower.includes('student')) return 'Siswa';
   return raw;
@@ -7420,7 +7486,7 @@ function mapObjectRecordsToVisits(records: Array<Record<string, unknown>>): Norm
     if (!nama || nama.length < 2) continue;
 
     const kelas = cleanExternalField(
-      pickByPatterns([/^kelas/, /rombel/, /kelas.*jabatan/, /^unit$/, /^class$/, /jabatan/]),
+      pickByPatterns([/^kelas/, /rombel/, /kelas.*jabatan/, /^unit$/, /^class$/, /jabatan/, /instansi/]),
       60
     );
     const jenisRaw = cleanExternalField(
@@ -7428,11 +7494,25 @@ function mapObjectRecordsToVisits(records: Array<Record<string, unknown>>): Norm
       40
     );
     const nomorAnggota = cleanExternalField(
-      pickByPatterns([/^nisn?$/, /nomor\s*anggota/, /no\.?\s*anggota/, /id\s*anggota/, /kode\s*anggota/, /member\s*id/]),
+      pickByPatterns([
+        /^nisn?$/,
+        /^nip$/,
+        /nis\s*\/?\s*nip/,
+        /nomor\s*(kta|anggota|induk)/,
+        /no\.?\s*(kta|anggota|induk)/,
+        /id\s*anggota/,
+        /kode\s*anggota/,
+        /member\s*id/,
+      ]),
       50
     );
-    const tanggal = normalizeExternalVisitDate(
-      pickByPatterns([/^timestamp$/, /^tanggal/, /^waktu/, /^tgl/, /^date$/, /created/])
+    const rawDateOrTs = pickByPatterns([/^timestamp$/, /^tanggal/, /^waktu/, /^tgl/, /^date$/, /created/]);
+    const rawTimeOnly = pickByPatterns([/^jam/, /^waktu\s*masuk$/, /^pukul/, /^time$/]);
+    const tanggal = normalizeExternalVisitDate(rawDateOrTs);
+    const waktuMasuk = normalizeExternalVisitTime(rawTimeOnly, rawDateOrTs);
+    const keperluan = cleanExternalField(
+      pickByPatterns([/keperluan/, /tujuan/, /aktivitas/, /kegiatan/, /kebutuhan/, /maksud/, /keterangan/, /purpose/, /activity/]),
+      160
     );
 
     visits.push({
@@ -7440,10 +7520,12 @@ function mapObjectRecordsToVisits(records: Array<Record<string, unknown>>): Norm
       kelas: kelas || undefined,
       jenisPengunjung: normalizeJenisPengunjung(jenisRaw),
       tanggal,
+      waktuMasuk: waktuMasuk || undefined,
+      keperluan: keperluan || undefined,
       nomorAnggota: nomorAnggota || undefined,
     });
 
-    if (visits.length >= 5000) break;
+    if (visits.length >= EMBED_VISITS_MAX_ROWS) break;
   }
   return visits;
 }
@@ -7491,7 +7573,7 @@ function parseExternalGuestbookPayload(text: string, contentType: string): Norma
 
   const headers = rows[0].map((h, i) => cleanExternalField(h, 80) || `col_${i}`);
   const records: Array<Record<string, unknown>> = [];
-  for (let r = 1; r < rows.length && records.length < 5000; r++) {
+  for (let r = 1; r < rows.length && records.length < EMBED_VISITS_MAX_ROWS; r++) {
     const cells = rows[r];
     const obj: Record<string, unknown> = {};
     for (let c = 0; c < headers.length; c++) {
@@ -7546,6 +7628,897 @@ app.get('/api/buku-tamu-embed-visits', async (req, res) => {
       ok: false,
       error: err?.message || 'Gagal membaca data buku tamu eksternal.',
       items: [],
+    });
+  }
+});
+
+// =========================================================================
+// TWO-WAY GOOGLE APPS SCRIPT SYNC FOR BUILT-IN WEB GUESTBOOK (BUKU TAMU)
+// =========================================================================
+
+const BUKU_TAMU_GAS_ALLOWED_HOSTS = new Set([
+  'script.google.com',
+  'script.googleusercontent.com',
+  'docs.google.com',
+]);
+
+const BUKU_TAMU_GAS_TIMEOUT_MS = 15000;
+const BUKU_TAMU_GAS_MAX_PUSH_ITEMS = 500;
+
+class BukuTamuGasAccessError extends Error {
+  needsPublicAccess: boolean;
+  constructor(message: string, needsPublicAccess = false) {
+    super(message);
+    this.name = 'BukuTamuGasAccessError';
+    this.needsPublicAccess = needsPublicAccess;
+  }
+}
+
+function isAllowedBukuTamuGasHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return BUKU_TAMU_GAS_ALLOWED_HOSTS.has(lower);
+}
+
+function isGoogleSignInUrl(urlObj: URL): boolean {
+  const host = urlObj.hostname.toLowerCase();
+  const pathLower = urlObj.pathname.toLowerCase();
+  return (
+    host === 'accounts.google.com' ||
+    host.endsWith('.accounts.google.com') ||
+    pathLower.includes('servicelogin') ||
+    pathLower.includes('/signin')
+  );
+}
+
+function isGoogleLoginHtmlResponse(text: string): boolean {
+  const sample = text.slice(0, 4000).toLowerCase();
+  return (
+    sample.includes('accounts.google.com') ||
+    sample.includes('servicelogin') ||
+    sample.includes('sign in - google accounts') ||
+    sample.includes('login - akun google') ||
+    sample.includes('masuk - akun google') ||
+    sample.includes('gaia_loginform') ||
+    sample.includes('you need permission') ||
+    sample.includes('anda memerlukan izin')
+  );
+}
+
+function buildPublicAccessInstructionMessage(): string {
+  return 'Tautan Google Apps Script masih dibatasi login Google (HTTP 401 / dialihkan ke halaman masuk Google). Di editor Google Apps Script, buka menu Deploy → Kelola deployment → Edit → pastikan "Jalankan sebagai: Saya" dan "Yang memiliki akses: Siapa saja (Anyone)", lalu klik Deploy.';
+}
+
+async function assertAllowedBukuTamuGasUrl(rawUrl: string): Promise<URL> {
+  const parsed = await assertSafePublicHttpsUrl(rawUrl);
+  if (!isAllowedBukuTamuGasHost(parsed.hostname)) {
+    throw new BukuTamuGasAccessError(
+      'Tautan sinkronisasi Buku Tamu hanya mengizinkan domain resmi Google Apps Script (script.google.com / docs.google.com).',
+      false
+    );
+  }
+  return parsed;
+}
+
+async function readBoundedResponseText(resp: Response, maxBytes = EMBED_VISITS_MAX_BYTES): Promise<string> {
+  const reader = resp.body?.getReader();
+  if (!reader) {
+    const text = await resp.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error('Ukuran data respon melebihi batas maksimal 3 MB.');
+    }
+    return text;
+  }
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel();
+        throw new Error('Ukuran data respon melebihi batas maksimal 3 MB.');
+      }
+      chunks.push(value);
+    }
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+}
+
+async function fetchBukuTamuGasGet(initialUrl: string): Promise<{ text: string; contentType: string; finalHost: string }> {
+  let currentUrl = normalizeExternalGuestbookSourceUrl(initialUrl);
+  for (let hop = 0; hop <= 5; hop++) {
+    const validated = await assertAllowedBukuTamuGasUrl(currentUrl);
+    const resp = await fetch(validated.toString(), {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(BUKU_TAMU_GAS_TIMEOUT_MS),
+      headers: {
+        Accept: 'application/json, text/csv, text/plain;q=0.9, */*;q=0.5',
+        'User-Agent': 'SIPERPUS-SMASA-BukuTamuSync/2.0',
+      },
+    });
+
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get('location');
+      if (!location) {
+        throw new BukuTamuGasAccessError('Pengalihan tautan Google Apps Script tidak valid.', false);
+      }
+      const nextUrl = new URL(location, validated.toString());
+      if (isGoogleSignInUrl(nextUrl)) {
+        throw new BukuTamuGasAccessError(buildPublicAccessInstructionMessage(), true);
+      }
+      currentUrl = nextUrl.toString();
+      continue;
+    }
+
+    if (resp.status === 401 || resp.status === 403) {
+      throw new BukuTamuGasAccessError(buildPublicAccessInstructionMessage(), true);
+    }
+
+    if (!resp.ok) {
+      throw new BukuTamuGasAccessError(`Google Apps Script mengembalikan status HTTP ${resp.status}.`, false);
+    }
+
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    const text = await readBoundedResponseText(resp);
+    if (isGoogleLoginHtmlResponse(text)) {
+      throw new BukuTamuGasAccessError(buildPublicAccessInstructionMessage(), true);
+    }
+    return { text, contentType, finalHost: validated.hostname };
+  }
+
+  throw new BukuTamuGasAccessError('Terlalu banyak pengalihan (redirect) saat mengambil data Buku Tamu.', false);
+}
+
+async function fetchBukuTamuGasPost(
+  initialUrl: string,
+  payloadObj: Record<string, unknown>
+): Promise<{ text: string; contentType: string; status: number }> {
+  const validatedInitial = await assertAllowedBukuTamuGasUrl(initialUrl);
+  const bodyStr = JSON.stringify(payloadObj);
+  if (Buffer.byteLength(bodyStr, 'utf8') > 2 * 1024 * 1024) {
+    throw new BukuTamuGasAccessError('Ukuran kiriman data kunjungan terlalu besar (maksimal 2 MB).', false);
+  }
+
+  let currentUrl = validatedInitial.toString();
+  let method: 'POST' | 'GET' = 'POST';
+
+  for (let hop = 0; hop <= 5; hop++) {
+    const validated = await assertAllowedBukuTamuGasUrl(currentUrl);
+    const resp = await fetch(validated.toString(), {
+      method,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(BUKU_TAMU_GAS_TIMEOUT_MS),
+      headers:
+        method === 'POST'
+          ? {
+              'Content-Type': 'text/plain;charset=utf-8',
+              Accept: 'application/json, text/plain, */*',
+              'User-Agent': 'SIPERPUS-SMASA-BukuTamuSync/2.0',
+            }
+          : {
+              Accept: 'application/json, text/plain, */*',
+              'User-Agent': 'SIPERPUS-SMASA-BukuTamuSync/2.0',
+            },
+      ...(method === 'POST' ? { body: bodyStr } : {}),
+    });
+
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get('location');
+      if (!location) {
+        throw new BukuTamuGasAccessError('Pengalihan respon kirim Google Apps Script tidak valid.', false);
+      }
+      const nextUrl = new URL(location, validated.toString());
+      if (isGoogleSignInUrl(nextUrl)) {
+        throw new BukuTamuGasAccessError(buildPublicAccessInstructionMessage(), true);
+      }
+      // Google Apps Script returns 302 after executing doPost -> follow with GET to read the echo payload
+      currentUrl = nextUrl.toString();
+      method = 'GET';
+      continue;
+    }
+
+    if (resp.status === 401 || resp.status === 403) {
+      throw new BukuTamuGasAccessError(buildPublicAccessInstructionMessage(), true);
+    }
+
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    const text = await readBoundedResponseText(resp, 512 * 1024);
+    if (isGoogleLoginHtmlResponse(text)) {
+      throw new BukuTamuGasAccessError(buildPublicAccessInstructionMessage(), true);
+    }
+
+    if (!resp.ok) {
+      throw new BukuTamuGasAccessError(`Gagal mengirim ke Google Apps Script (HTTP ${resp.status}).`, false);
+    }
+
+    return { text, contentType, status: resp.status };
+  }
+
+  throw new BukuTamuGasAccessError('Terlalu banyak pengalihan saat mengirim data ke Google Apps Script.', false);
+}
+
+function normalizeGasVisitTime(rawTime: unknown, fallbackTimestamp?: unknown): string {
+  const tryExtract = (val: unknown): string | null => {
+    const str = cleanExternalField(val, 60);
+    if (!str) return null;
+    // Match HH:mm:ss or HH:mm (with optional dots like 08.15.00 or WIB)
+    const timeMatch = str.match(/(?:^|\s|T)(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?/);
+    if (timeMatch) {
+      const hh = Number(timeMatch[1]);
+      const mm = Number(timeMatch[2]);
+      const ss = Number(timeMatch[3] || 0);
+      if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 && ss >= 0 && ss <= 59) {
+        return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+      }
+    }
+    const parsed = new Date(str);
+    if (!Number.isNaN(parsed.getTime()) && (str.includes('T') || str.includes(':'))) {
+      return `${String(parsed.getHours()).padStart(2, '0')}:${String(parsed.getMinutes()).padStart(2, '0')}:${String(parsed.getSeconds()).padStart(2, '0')}`;
+    }
+    return null;
+  };
+
+  return tryExtract(rawTime) || tryExtract(fallbackTimestamp) || '08:00:00';
+}
+
+function normalizeGasJenisPengunjungStrict(raw: string): 'Siswa' | 'Guru' | 'Tenaga Kependidikan' | 'Umum' {
+  const lower = raw.toLowerCase();
+  if (lower.includes('guru') || lower.includes('pendidik') || lower.includes('teacher')) return 'Guru';
+  if (
+    lower.includes('tendik') ||
+    lower.includes('tenaga kependidikan') ||
+    lower.includes('staff') ||
+    lower.includes('staf') ||
+    lower.includes('karyawan') ||
+    lower.includes('pegawai') ||
+    lower.includes('tu')
+  ) {
+    return 'Tenaga Kependidikan';
+  }
+  if (lower.includes('umum') || lower.includes('tamu') || lower.includes('guest') || lower.includes('orang tua') || lower.includes('wali')) {
+    return 'Umum';
+  }
+  return 'Siswa';
+}
+
+function normalizeGasJenisKelamin(raw: string): 'L' | 'P' | undefined {
+  const lower = raw.toLowerCase().trim();
+  if (!lower) return undefined;
+  if (lower === 'l' || lower.startsWith('laki') || lower === 'male' || lower === 'pria' || lower === 'm') return 'L';
+  if (lower === 'p' || lower.startsWith('perempuan') || lower === 'female' || lower === 'wanita' || lower === 'f') return 'P';
+  return undefined;
+}
+
+function makeGasVisitFingerprint(v: { tanggal?: string; waktuMasuk?: string; nama?: string }): string {
+  const tgl = String(v.tanggal || '').trim();
+  const hhmm = String(v.waktuMasuk || '').trim().slice(0, 5);
+  const nama = String(v.nama || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return `${tgl}|${hhmm}|${nama}`;
+}
+
+function makeDeterministicGasVisitId(v: { tanggal: string; waktuMasuk: string; nama: string; nomorAnggota?: string; keperluan?: string }): string {
+  const seed = `${v.tanggal}|${v.waktuMasuk}|${v.nama.toLowerCase()}|${(v.nomorAnggota || '').toLowerCase()}|${(v.keperluan || '').toLowerCase()}`;
+  const hash = crypto.createHash('sha1').update(seed).digest('hex').slice(0, 12).toUpperCase();
+  return `KJ-GAS-${hash}`;
+}
+
+function mapGasObjectsToFullVisits(records: Array<Record<string, unknown>>): Array<Record<string, any>> {
+  const visits: Array<Record<string, any>> = [];
+  const todayIso = new Date().toISOString();
+  const todayDate = todayIso.split('T')[0];
+
+  for (const rec of records) {
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+    const entries = Object.entries(rec).map(([k, v]) => [k.toLowerCase().replace(/[\s_-]+/g, ''), k.toLowerCase().trim(), v] as const);
+
+    const pick = (patterns: RegExp[]): unknown => {
+      for (const pattern of patterns) {
+        const found = entries.find(([compact, orig]) => pattern.test(compact) || pattern.test(orig));
+        if (found && cleanExternalField(found[2], 240)) return found[2];
+      }
+      return undefined;
+    };
+
+    const nama = cleanExternalField(
+      pick([
+        /^nama(lengkap|siswa|pengunjung|pemustaka|anggota|tamu)?$/,
+        /^namapengunjung$/,
+        /^fullname$/,
+        /^name$/,
+        /^pengunjung$/,
+        /nama/,
+      ]),
+      120
+    );
+    if (!nama || nama.length < 2) continue;
+    // Skip accidental repeated header rows
+    if (/^(nama|nama lengkap|nama pengunjung|name)$/i.test(nama)) continue;
+
+    const rawId = cleanExternalField(
+      pick([/^id$/, /^idkunjungan$/, /^nomorkunjungan$/, /^nokunjungan$/, /^kodekunjungan$/, /^kode$/]),
+      64
+    );
+    const rawDate = pick([/^tanggal$/, /^tgl$/, /^date$/, /^tanggalkunjungan$/, /^timestamp$/, /^createdat$/, /^waktu$/]);
+    const rawTime = pick([/^waktumasuk$/, /^jammasuk$/, /^jam$/, /^waktu$/, /^time$/, /^pukul$/]);
+    const tanggal = normalizeExternalVisitDate(rawDate) || todayDate;
+    const waktuMasuk = normalizeGasVisitTime(rawTime, rawDate);
+
+    const nomorAnggota = cleanExternalField(
+      pick([/^nomoranggota$/, /^noanggota$/, /^nisnip$/, /^nis$/, /^nip$/, /^nisn$/, /^idanggota$/, /^kodeanggota$/, /^memberid$/]),
+      60
+    );
+    const kelas = cleanExternalField(
+      pick([/^kelas$/, /^kelasunit$/, /^kelasjabatan$/, /^rombel$/, /^unit$/, /^jurusan$/, /^class$/, /^jabatan$/]),
+      80
+    );
+    const asalInstansi = cleanExternalField(
+      pick([/^asalinstansi$/, /^instansi$/, /^asalsekolah$/, /^sekolah$/, /^asal$/, /^lembaga$/]),
+      100
+    );
+    const noHp = cleanExternalField(
+      pick([/^nohp$/, /^hp$/, /^telepon$/, /^notelp$/, /^whatsapp$/, /^nowa$/, /^wa$/, /^phone$/]),
+      40
+    );
+    const jenisRaw = cleanExternalField(
+      pick([/^jenispengunjung$/, /^jenisanggota$/, /^kategori$/, /^jenis$/, /^statuspengunjung$/, /^status$/, /^peran$/, /^role$/, /^type$/]),
+      50
+    );
+    const jkRaw = cleanExternalField(pick([/^jeniskelamin$/, /^jk$/, /^gender$/, /^lp$/]), 20);
+    const keperluan =
+      cleanExternalField(
+        pick([/^keperluan$/, /^aktivitas$/, /^tujuan$/, /^kegiatan$/, /^purpose$/, /^keterangan$/, /^keperluankunjungan$/]),
+        160
+      ) || 'Membaca Buku / Referensi';
+
+    const jenisPengunjung = normalizeGasJenisPengunjungStrict(jenisRaw);
+    const jenisKelamin = normalizeGasJenisKelamin(jkRaw);
+    const resolvedId =
+      rawId && !/^\d{1,3}$/.test(rawId)
+        ? rawId
+        : makeDeterministicGasVisitId({ tanggal, waktuMasuk, nama, nomorAnggota, keperluan });
+
+    visits.push({
+      id: resolvedId,
+      nomorKunjungan: rawId && rawId.toUpperCase().startsWith('KJ') ? rawId : resolvedId,
+      tanggal,
+      waktuMasuk,
+      ...(nomorAnggota ? { nomorAnggota } : {}),
+      nama,
+      ...(jenisKelamin ? { jenisKelamin } : {}),
+      kelas: kelas || asalInstansi || '-',
+      ...(asalInstansi ? { asalInstansi } : { asalInstansi: 'SMA Negeri 1 Kudus' }),
+      ...(noHp ? { noHp } : {}),
+      jenisPengunjung,
+      keperluan,
+      createdAt: `${tanggal}T${waktuMasuk}`,
+      updatedAt: todayIso,
+    });
+
+    if (visits.length >= EMBED_VISITS_MAX_ROWS) break;
+  }
+
+  return visits;
+}
+
+function matrixToObjectRecords(rows: unknown[][]): Array<Record<string, unknown>> {
+  if (!Array.isArray(rows) || rows.length < 2) return [];
+  const headerRow = Array.isArray(rows[0]) ? rows[0] : [];
+  const headers = headerRow.map((h, i) => cleanExternalField(h, 80) || `col_${i}`);
+  const out: Array<Record<string, unknown>> = [];
+  for (let r = 1; r < rows.length && out.length < EMBED_VISITS_MAX_ROWS; r++) {
+    const cells = Array.isArray(rows[r]) ? rows[r] : [];
+    const obj: Record<string, unknown> = {};
+    for (let c = 0; c < headers.length; c++) {
+      obj[headers[c]] = cells[c] ?? '';
+    }
+    out.push(obj);
+  }
+  return out;
+}
+
+function parseBukuTamuGasRecords(text: string, contentType: string): Array<Record<string, any>> {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+
+  if (isGoogleLoginHtmlResponse(trimmed)) {
+    throw new BukuTamuGasAccessError(buildPublicAccessInstructionMessage(), true);
+  }
+
+  if (trimmed.toLowerCase().startsWith('<!doctype html') || trimmed.toLowerCase().startsWith('<html')) {
+    throw new BukuTamuGasAccessError(
+      'Tautan Apps Script mengembalikan halaman HTML, bukan JSON/CSV data kunjungan. Pastikan fungsi doGet(e) pada Google Apps Script mengembalikan ContentService JSON daftar kunjungan.',
+      false
+    );
+  }
+
+  if (contentType.includes('json') || trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        if (parsed.length > 0 && Array.isArray(parsed[0])) {
+          return mapGasObjectsToFullVisits(matrixToObjectRecords(parsed));
+        }
+        return mapGasObjectsToFullVisits(parsed);
+      }
+      if (parsed && typeof parsed === 'object') {
+        const candidateArrays = [
+          parsed.kunjungan,
+          parsed.KUNJUNGAN,
+          parsed.visits,
+          parsed.items,
+          parsed.data,
+          parsed.records,
+          parsed.rows,
+          parsed.result,
+          parsed.results,
+          parsed.sheets?.KUNJUNGAN,
+          parsed.sheets?.kunjungan,
+          parsed.sheets?.Kunjungan,
+          parsed.sheets?.BukuTamu,
+          parsed.sheets?.BUKU_TAMU,
+          parsed.values,
+        ];
+        for (const cand of candidateArrays) {
+          if (Array.isArray(cand)) {
+            if (cand.length > 0 && Array.isArray(cand[0])) {
+              return mapGasObjectsToFullVisits(matrixToObjectRecords(cand));
+            }
+            return mapGasObjectsToFullVisits(cand);
+          }
+        }
+        // If object has a single visit or { ok: true, message: ... } with no array yet
+        if (parsed.nama || parsed.namaPengunjung || parsed.nama_pengunjung) {
+          return mapGasObjectsToFullVisits([parsed]);
+        }
+        return [];
+      }
+    } catch {
+      // Fall through to CSV parser
+    }
+  }
+
+  const rows = parseCsvOrTsvRows(trimmed);
+  if (rows.length < 2) return [];
+  return mapGasObjectsToFullVisits(matrixToObjectRecords(rows));
+}
+
+function resolveConfiguredBukuTamuGasUrl(overrideUrl?: unknown): string {
+  if (typeof overrideUrl === 'string' && overrideUrl.trim()) {
+    return overrideUrl.trim();
+  }
+  const storedSettings = readSettings() || readDatabase()?.settings || {};
+  if (typeof storedSettings.bukuTamuGasUrl === 'string') {
+    return storedSettings.bukuTamuGasUrl.trim();
+  }
+  return DEFAULT_BUKU_TAMU_GAS_URL;
+}
+
+function mergeGasVisitsIntoServerDb(incomingVisits: Array<Record<string, any>>): {
+  addedCount: number;
+  updatedCount: number;
+  totalLocal: number;
+  mergedItems: Array<Record<string, any>>;
+} {
+  const dbData = readDatabase();
+  if (!dbData || typeof dbData !== 'object') {
+    return {
+      addedCount: incomingVisits.length,
+      updatedCount: 0,
+      totalLocal: incomingVisits.length,
+      mergedItems: incomingVisits,
+    };
+  }
+
+  const existing: Array<Record<string, any>> = Array.isArray(dbData.kunjungan) ? [...dbData.kunjungan] : [];
+  const members: Array<Record<string, any>> = Array.isArray(dbData.anggota) ? dbData.anggota : [];
+  const deletedMap: Record<string, number> =
+    dbData.deletedRecords && typeof dbData.deletedRecords === 'object' && dbData.deletedRecords.kunjungan
+      ? dbData.deletedRecords.kunjungan
+      : {};
+
+  const byId = new Map<string, number>();
+  const byFingerprint = new Map<string, number>();
+
+  existing.forEach((v, idx) => {
+    if (v?.id) byId.set(String(v.id).toLowerCase(), idx);
+    if (v?.nomorKunjungan) byId.set(String(v.nomorKunjungan).toLowerCase(), idx);
+    byFingerprint.set(makeGasVisitFingerprint(v), idx);
+  });
+
+  let addedCount = 0;
+  let updatedCount = 0;
+
+  for (const raw of incomingVisits) {
+    const idLower = String(raw.id || '').toLowerCase();
+    const noLower = String(raw.nomorKunjungan || '').toLowerCase();
+
+    // Respect deleted tombstones so deleted visits never resurrect
+    if ((raw.id && deletedMap[raw.id]) || (raw.nomorKunjungan && deletedMap[raw.nomorKunjungan])) {
+      continue;
+    }
+
+    // Try enriching with member data if matched
+    let enriched = { ...raw };
+    if (!enriched.anggotaId) {
+      const noSearch = String(enriched.nomorAnggota || '').trim().toLowerCase();
+      const nameSearch = String(enriched.nama || '').trim().toLowerCase();
+      const matchedMember = members.find(
+        (m) =>
+          (noSearch &&
+            (String(m.nomorAnggota || '').toLowerCase() === noSearch ||
+              String(m.nisNip || '').toLowerCase() === noSearch ||
+              String(m.nisn || '').toLowerCase() === noSearch)) ||
+          (nameSearch && String(m.nama || '').trim().toLowerCase() === nameSearch)
+      );
+      if (matchedMember) {
+        enriched.anggotaId = matchedMember.id;
+        if (!enriched.nomorAnggota && (matchedMember.nomorAnggota || matchedMember.nisNip)) {
+          enriched.nomorAnggota = matchedMember.nomorAnggota || matchedMember.nisNip;
+        }
+        if ((!enriched.kelas || enriched.kelas === '-') && matchedMember.kelas) {
+          enriched.kelas = matchedMember.kelas;
+        }
+        if (!enriched.jenisKelamin && matchedMember.jenisKelamin) {
+          enriched.jenisKelamin = matchedMember.jenisKelamin;
+        }
+      }
+    }
+
+    const fp = makeGasVisitFingerprint(enriched);
+    const existingIdx =
+      (idLower && byId.has(idLower) ? byId.get(idLower) : undefined) ??
+      (noLower && byId.has(noLower) ? byId.get(noLower) : undefined) ??
+      (byFingerprint.has(fp) ? byFingerprint.get(fp) : undefined);
+
+    if (existingIdx !== undefined) {
+      const cur = existing[existingIdx];
+      // Fill any missing fields without overwriting newer local edits
+      const patched = { ...cur };
+      let changed = false;
+      if ((!patched.kelas || patched.kelas === '-') && enriched.kelas && enriched.kelas !== '-') {
+        patched.kelas = enriched.kelas;
+        changed = true;
+      }
+      if (!patched.nomorAnggota && enriched.nomorAnggota) {
+        patched.nomorAnggota = enriched.nomorAnggota;
+        changed = true;
+      }
+      if (!patched.jenisKelamin && enriched.jenisKelamin) {
+        patched.jenisKelamin = enriched.jenisKelamin;
+        changed = true;
+      }
+      if (!patched.noHp && enriched.noHp) {
+        patched.noHp = enriched.noHp;
+        changed = true;
+      }
+      if (changed) {
+        existing[existingIdx] = patched;
+        updatedCount++;
+      }
+      continue;
+    }
+
+    existing.push(enriched);
+    const newIdx = existing.length - 1;
+    addedCount++;
+    if (idLower) byId.set(idLower, newIdx);
+    if (noLower) byId.set(noLower, newIdx);
+    byFingerprint.set(fp, newIdx);
+  }
+
+  if (addedCount > 0 || updatedCount > 0) {
+    // Sort newest visits first (by tanggal desc, then waktuMasuk desc)
+    existing.sort((a, b) => {
+      const aKey = `${a?.tanggal || ''}T${a?.waktuMasuk || '00:00:00'}`;
+      const bKey = `${b?.tanggal || ''}T${b?.waktuMasuk || '00:00:00'}`;
+      return bKey.localeCompare(aKey);
+    });
+    dbData.kunjungan = existing;
+    writeDatabase(dbData, false);
+    broadcastDatabaseUpdate('buku-tamu-gas-sync', `BUKU_TAMU_SYNC_${addedCount}_${updatedCount}`);
+  }
+
+  return {
+    addedCount,
+    updatedCount,
+    totalLocal: existing.length,
+    mergedItems: existing,
+  };
+}
+
+function sanitizeOutgoingVisitForGas(raw: any): Record<string, any> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const nama = cleanExternalField(raw.nama, 120);
+  if (!nama || nama.length < 1) return null;
+  const todayIso = new Date().toISOString();
+  const tanggal = normalizeExternalVisitDate(raw.tanggal) || todayIso.split('T')[0];
+  const waktuMasuk = normalizeGasVisitTime(raw.waktuMasuk || raw.jam, raw.createdAt);
+  const id = cleanExternalField(raw.id || raw.nomorKunjungan, 64) || makeDeterministicGasVisitId({ tanggal, waktuMasuk, nama });
+  const nomorKunjungan = cleanExternalField(raw.nomorKunjungan || id, 64);
+  const nomorAnggota = cleanExternalField(raw.nomorAnggota || raw.nisNip || '', 60);
+  const kelas = cleanExternalField(raw.kelas || '-', 80) || '-';
+  const asalInstansi = cleanExternalField(raw.asalInstansi || 'SMA Negeri 1 Kudus', 100);
+  const noHp = cleanExternalField(raw.noHp || '', 40);
+  const jenisKelamin = normalizeGasJenisKelamin(String(raw.jenisKelamin || '')) || '';
+  const jenisPengunjung = normalizeGasJenisPengunjungStrict(String(raw.jenisPengunjung || 'Siswa'));
+  const keperluan = cleanExternalField(raw.keperluan || 'Membaca Buku / Referensi', 160);
+
+  return {
+    id,
+    nomorKunjungan,
+    tanggal,
+    waktuMasuk,
+    jam: waktuMasuk,
+    nama,
+    namaPengunjung: nama,
+    nomorAnggota,
+    nisNip: nomorAnggota,
+    jenisPengunjung,
+    kategori: jenisPengunjung,
+    kelas,
+    asalInstansi,
+    noHp,
+    jenisKelamin,
+    keperluan,
+    aktivitas: keperluan,
+    createdAt: cleanExternalField(raw.createdAt || `${tanggal}T${waktuMasuk}`, 64),
+  };
+}
+
+async function pullRemoteBukuTamuVisits(sourceUrl: string): Promise<{
+  items: Array<Record<string, any>>;
+  finalHost: string;
+}> {
+  const candidates: string[] = [sourceUrl];
+  try {
+    const parsed = new URL(sourceUrl);
+    if (parsed.hostname.toLowerCase() === 'script.google.com' && !parsed.searchParams.has('action')) {
+      const alt1 = new URL(sourceUrl);
+      alt1.searchParams.set('action', 'getKunjungan');
+      candidates.push(alt1.toString());
+
+      const alt2 = new URL(sourceUrl);
+      alt2.searchParams.set('action', 'list');
+      candidates.push(alt2.toString());
+    }
+  } catch {
+    // ignore URL fallback build errors
+  }
+
+  let lastError: unknown = null;
+  for (let i = 0; i < candidates.length; i++) {
+    try {
+      const { text, contentType, finalHost } = await fetchBukuTamuGasGet(candidates[i]);
+      const items = parseBukuTamuGasRecords(text, contentType);
+      return { items, finalHost };
+    } catch (err: any) {
+      lastError = err;
+      // If access is blocked by Google login, fail immediately without retrying variants
+      if (err instanceof BukuTamuGasAccessError && err.needsPublicAccess) {
+        throw err;
+      }
+      // Otherwise try fallback query param variant if available
+    }
+  }
+
+  throw lastError || new Error('Gagal mengambil data buku tamu dari Google Apps Script.');
+}
+
+// GET /api/buku-tamu-gas/pull - Pull guestbook visits from Google Apps Script & merge into built-in DB
+app.get('/api/buku-tamu-gas/pull', async (req, res) => {
+  try {
+    const rawUrl = resolveConfiguredBukuTamuGasUrl(req.query.url);
+    if (!rawUrl) {
+      return res.status(400).json({
+        ok: false,
+        error: 'URL Google Apps Script Buku Tamu belum diatur.',
+        items: [],
+      });
+    }
+
+    const shouldMerge = req.query.merge !== '0' && req.query.merge !== 'false';
+    const { items, finalHost } = await pullRemoteBukuTamuVisits(rawUrl);
+
+    const mergeResult = shouldMerge
+      ? mergeGasVisitsIntoServerDb(items)
+      : {
+          addedCount: 0,
+          updatedCount: 0,
+          totalLocal: items.length,
+          mergedItems: items,
+        };
+
+    return res.json({
+      ok: true,
+      sourceHost: finalHost,
+      sourceUrl: rawUrl,
+      count: items.length,
+      addedCount: mergeResult.addedCount,
+      updatedCount: mergeResult.updatedCount,
+      totalLocal: mergeResult.totalLocal,
+      items,
+      syncedAt: new Date().toISOString(),
+      message:
+        items.length > 0
+          ? `Berhasil menarik ${items.length} data dari Apps Script (${mergeResult.addedCount} data baru ditambahkan).`
+          : 'Terhubung ke Google Apps Script, namun belum ada data kunjungan pada spreadsheet tujuan.',
+    });
+  } catch (err: any) {
+    const needsPublicAccess = Boolean(err?.needsPublicAccess);
+    return res.status(needsPublicAccess ? 403 : 400).json({
+      ok: false,
+      needsPublicAccess,
+      error: err?.message || 'Gagal menarik data Buku Tamu dari Google Apps Script.',
+      items: [],
+    });
+  }
+});
+
+// POST /api/buku-tamu-gas/push - Push single or batch built-in web guestbook visits to Google Apps Script
+app.post('/api/buku-tamu-gas/push', async (req, res) => {
+  try {
+    const rawUrl = resolveConfiguredBukuTamuGasUrl(req.body?.url);
+    if (!rawUrl) {
+      return res.status(400).json({
+        ok: false,
+        sentCount: 0,
+        error: 'URL Google Apps Script Buku Tamu belum diatur.',
+      });
+    }
+
+    const rawList: any[] = Array.isArray(req.body?.visits)
+      ? req.body.visits
+      : req.body?.visit
+      ? [req.body.visit]
+      : [];
+
+    if (rawList.length === 0) {
+      return res.status(400).json({
+        ok: false,
+        sentCount: 0,
+        error: 'Tidak ada data kunjungan yang dikirim.',
+      });
+    }
+
+    if (rawList.length > BUKU_TAMU_GAS_MAX_PUSH_ITEMS) {
+      return res.status(400).json({
+        ok: false,
+        sentCount: 0,
+        error: `Maksimal ${BUKU_TAMU_GAS_MAX_PUSH_ITEMS} data kunjungan dalam sekali kirim.`,
+      });
+    }
+
+    const sanitizedVisits = rawList
+      .map((item) => sanitizeOutgoingVisitForGas(item))
+      .filter((v): v is Record<string, any> => Boolean(v));
+
+    if (sanitizedVisits.length === 0) {
+      return res.status(400).json({
+        ok: false,
+        sentCount: 0,
+        error: 'Format data kunjungan tidak valid.',
+      });
+    }
+
+    const single = sanitizedVisits.length === 1 ? sanitizedVisits[0] : null;
+    const payload: Record<string, unknown> = {
+      source: 'SIPERPUS_SMASA_BUKU_TAMU',
+      action: single ? 'RECORD_VISIT' : 'SYNC_KUNJUNGAN_BATCH',
+      mode: single ? 'single' : 'batch',
+      timestamp: new Date().toISOString(),
+      ...(single ? single : {}),
+      ...(single ? { visit: single } : {}),
+      visits: sanitizedVisits,
+      kunjungan: sanitizedVisits,
+      data: sanitizedVisits,
+    };
+
+    const { text, status } = await fetchBukuTamuGasPost(rawUrl, payload);
+    const preview = cleanExternalField(text, 220);
+
+    return res.json({
+      ok: true,
+      status,
+      sentCount: sanitizedVisits.length,
+      responsePreview: preview,
+      syncedAt: new Date().toISOString(),
+      message: `Berhasil mengirim ${sanitizedVisits.length} data kunjungan ke Google Apps Script.`,
+    });
+  } catch (err: any) {
+    const needsPublicAccess = Boolean(err?.needsPublicAccess);
+    return res.status(needsPublicAccess ? 403 : 400).json({
+      ok: false,
+      sentCount: 0,
+      needsPublicAccess,
+      error: err?.message || 'Gagal mengirim data Buku Tamu ke Google Apps Script.',
+    });
+  }
+});
+
+// POST /api/buku-tamu-gas/sync - Two-way sync (Pull from GAS + Push web-only visits back to GAS)
+app.post('/api/buku-tamu-gas/sync', async (req, res) => {
+  try {
+    const rawUrl = resolveConfiguredBukuTamuGasUrl(req.body?.url);
+    if (!rawUrl) {
+      return res.status(400).json({
+        ok: false,
+        error: 'URL Google Apps Script Buku Tamu belum diatur.',
+      });
+    }
+
+    // Step 1: Pull remote records from Google Apps Script
+    const { items: remoteItems, finalHost } = await pullRemoteBukuTamuVisits(rawUrl);
+
+    // Step 2: Merge remote records into server database (respecting tombstones)
+    const mergeResult = mergeGasVisitsIntoServerDb(remoteItems);
+
+    // Step 3: Find local visits not yet present on remote and push them back
+    const remoteIds = new Set<string>();
+    const remoteFingerprints = new Set<string>();
+    for (const r of remoteItems) {
+      if (r.id) remoteIds.add(String(r.id).toLowerCase());
+      if (r.nomorKunjungan) remoteIds.add(String(r.nomorKunjungan).toLowerCase());
+      remoteFingerprints.add(makeGasVisitFingerprint(r));
+    }
+
+    const dbData = readDatabase();
+    const localVisits: Array<Record<string, any>> = Array.isArray(dbData?.kunjungan)
+      ? dbData.kunjungan
+      : Array.isArray(req.body?.localVisits)
+      ? req.body.localVisits
+      : [];
+
+    const toPush = localVisits
+      .filter((v) => {
+        const idL = String(v?.id || '').toLowerCase();
+        const noL = String(v?.nomorKunjungan || '').toLowerCase();
+        const fp = makeGasVisitFingerprint(v);
+        if (idL && remoteIds.has(idL)) return false;
+        if (noL && remoteIds.has(noL)) return false;
+        if (remoteFingerprints.has(fp)) return false;
+        return true;
+      })
+      .slice(0, BUKU_TAMU_GAS_MAX_PUSH_ITEMS)
+      .map((v) => sanitizeOutgoingVisitForGas(v))
+      .filter((v): v is Record<string, any> => Boolean(v));
+
+    let pushedCount = 0;
+    if (toPush.length > 0) {
+      const payload: Record<string, unknown> = {
+        source: 'SIPERPUS_SMASA_BUKU_TAMU',
+        action: toPush.length === 1 ? 'RECORD_VISIT' : 'SYNC_KUNJUNGAN_BATCH',
+        mode: toPush.length === 1 ? 'single' : 'batch',
+        timestamp: new Date().toISOString(),
+        ...(toPush.length === 1 ? toPush[0] : {}),
+        visits: toPush,
+        kunjungan: toPush,
+        data: toPush,
+      };
+      await fetchBukuTamuGasPost(rawUrl, payload);
+      pushedCount = toPush.length;
+    }
+
+    return res.json({
+      ok: true,
+      sourceHost: finalHost,
+      sourceUrl: rawUrl,
+      pulledCount: remoteItems.length,
+      addedCount: mergeResult.addedCount,
+      updatedCount: mergeResult.updatedCount,
+      pushedCount,
+      totalLocal: mergeResult.totalLocal,
+      items: remoteItems,
+      syncedAt: new Date().toISOString(),
+      message: `Sinkronisasi 2 arah selesai: ${remoteItems.length} data ditarik (${mergeResult.addedCount} baru) dan ${pushedCount} data web dikirim ke Apps Script.`,
+    });
+  } catch (err: any) {
+    const needsPublicAccess = Boolean(err?.needsPublicAccess);
+    return res.status(needsPublicAccess ? 403 : 400).json({
+      ok: false,
+      needsPublicAccess,
+      error: err?.message || 'Gagal melakukan sinkronisasi 2 arah Buku Tamu.',
     });
   }
 });

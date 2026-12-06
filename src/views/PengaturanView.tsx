@@ -17,7 +17,6 @@ import {
   Globe,
   MessageSquare,
   Phone,
-  Instagram,
   Megaphone,
   Trash2,
   Loader2,
@@ -34,17 +33,24 @@ import {
   Smartphone,
   ExternalLink,
   Sparkles,
+  Plus,
 } from 'lucide-react';
 import { DatabaseState, db, formatMasaBerlakuDisplay } from '../services/db';
-import { Settings } from '../types';
+import { Settings, SocialMediaPlatform } from '../types';
 import { applyDynamicFavicon } from '../utils/siteIconHelper';
 import { KopSurat, LogoJawaTengah, LogoSmasaKudus, LogoKabupatenKudus, LogoPerpustakaanSmasa } from '../components/KopSurat';
 import { KartuAnggota, KTA_TEMPLATES, KTA_COLOR_THEMES } from '../components/KartuAnggota';
 import { exportToExcel, SheetExportData } from '../utils/exportImport';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { BukuTamuModeConfigCard } from '../components/BukuTamuModeConfigCard';
+import {
+  SocialBrandLogo,
+  SOCIAL_PLATFORM_LIST,
+  resolveTataTertibItems,
+} from '../components/KontakMedsosLinks';
 import heroStudentsSmasaImg from '../assets/images/hero_students_smasa_1796262562417.jpg';
 import heroPerpusSmasaImg from '../assets/images/hero_perpus_smasa_1795142537982.jpg';
+import { HorizontalSubmenuBar } from '../components/HorizontalSubmenuBar';
 
 interface PengaturanViewProps {
   dbState: DatabaseState;
@@ -130,6 +136,10 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
       dbState.settings.bukuTamuEmbedDeskripsi ??
       'Silakan isi formulir buku tamu perpustakaan di bawah ini untuk mencatat kehadiran Anda.',
     bukuTamuEmbedTinggi: dbState.settings.bukuTamuEmbedTinggi ?? 780,
+    bukuTamuGasUrl:
+      dbState.settings.bukuTamuGasUrl ??
+      'https://script.google.com/macros/s/AKfycbwJRbAzl9cQ0sRUqr4Cezg8joRZorydEtJFYL5EPaOIG5jjvJHMUXBRgdXMD97ccsZE/exec',
+    bukuTamuGasAutoSync: dbState.settings.bukuTamuGasAutoSync ?? true,
     jabatanKepalaSekolah: dbState.settings.jabatanKepalaSekolah || 'Kepala SMA Negeri 1 Kudus',
     ttdKepalaSekolahUrl: dbState.settings.ttdKepalaSekolahUrl ?? '',
     stempelKepalaSekolahUrl: dbState.settings.stempelKepalaSekolahUrl ?? '',
@@ -236,6 +246,15 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
   const [firestoreStatus, setFirestoreStatus] = useState(() => db.getFirestoreSyncStatus());
   const [isManualFirestoreSaving, setIsManualFirestoreSaving] = useState(false);
   const [firestoreAutosaveMsg, setFirestoreAutosaveMsg] = useState<string | null>(null);
+  const [activeSettingsSection, setActiveSettingsSection] = useState<string>('pengaturan-identitas');
+
+  const scrollToSettingsSection = (sectionId: string) => {
+    setActiveSettingsSection(sectionId);
+    const target = document.getElementById(sectionId);
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   useEffect(() => {
     const unsub = db.subscribe(() => {
@@ -806,43 +825,75 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
 
   return (
     <div className="space-y-6 max-w-5xl">
-      {/* STICKY QUICK ACTION HEADER BAR */}
-      <div className="sticky top-2 z-30 bg-white/95 backdrop-blur-md p-4 sm:p-5 rounded-3xl border border-slate-200/90 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <SettingsIcon className="w-5 h-5 text-blue-600" />
-            <h2 className="text-base font-bold text-slate-900">
-              Pengaturan & Kustomisasi Perpustakaan
-            </h2>
+      {/* STICKY QUICK ACTION HEADER BAR + HORIZONTAL SUBMENU */}
+      <div className="sticky top-2 z-30 bg-white/95 backdrop-blur-md p-4 sm:p-5 rounded-3xl border border-slate-200/90 shadow-md space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <SettingsIcon className="w-5 h-5 text-blue-600" />
+              <h2 className="text-base font-bold text-slate-900">
+                Pengaturan &amp; Kustomisasi Perpustakaan
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Perubahan kop surat resmi, kartu anggota (KTA), logo web, display publik, dan aturan sirkulasi tersimpan otomatis ke database.
+            </p>
           </div>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Perubahan kop surat resmi, kartu anggota (KTA), logo web, display publik, dan aturan sirkulasi tersimpan otomatis ke database.
-          </p>
+
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <div className="inline-flex items-center gap-2 px-3 py-2 bg-slate-100 border border-slate-300 text-slate-700 rounded-xl text-xs font-bold">
+              <span className="w-2 h-2 rounded-full bg-emerald-600" />
+              <span>Pemulihan Otomatis: NONAKTIF (Hanya Berubah Saat Disimpan Admin)</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleSaveAll()}
+              disabled={isSaving}
+              className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white rounded-2xl text-xs font-bold shadow-md transition-all flex items-center gap-2 cursor-pointer"
+            >
+              {isSaving ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Menyimpan...</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-4 h-4" />
+                  <span>Simpan Semua Perubahan</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <div className="inline-flex items-center gap-2 px-3 py-2 bg-slate-100 border border-slate-300 text-slate-700 rounded-xl text-xs font-bold">
-            <span className="w-2 h-2 rounded-full bg-emerald-600" />
-            <span>Pemulihan Otomatis: NONAKTIF (Hanya Berubah Saat Disimpan Admin)</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => handleSaveAll()}
-            disabled={isSaving}
-            className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white rounded-2xl text-xs font-bold shadow-md transition-all flex items-center gap-2 cursor-pointer"
-          >
-            {isSaving ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Menyimpan...</span>
-              </>
-            ) : (
-              <>
-                <Save className="w-4 h-4" />
-                <span>Simpan Semua Perubahan</span>
-              </>
-            )}
-          </button>
+        {/* Horizontal Submenu for Settings Sections */}
+        <div className="pt-2.5 border-t border-slate-100">
+          <HorizontalSubmenuBar ariaLabel="Submenu Pengaturan Perpustakaan">
+            {[
+              { id: 'pengaturan-identitas', label: '1. Identitas Sekolah' },
+              { id: 'pengaturan-siteicon', label: '2. Site Icon & Favicon' },
+              { id: 'pengaturan-kop', label: '3. Kop Surat Resmi' },
+              { id: 'pengaturan-kta', label: '4. Kartu Anggota (KTA)' },
+              { id: 'pengaturan-publik', label: '5. Portal Publik & Medsos' },
+              { id: 'pengaturan-pejabat', label: '6. Pejabat, TTD & Stempel' },
+              { id: 'pengaturan-sirkulasi', label: '7. Aturan Sirkulasi & Denda' },
+              { id: 'pengaturan-gas', label: '8. Integrasi Google Sheets' },
+              { id: 'pengaturan-backup', label: '9. Backup & Restore' },
+            ].map((sec) => (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => scrollToSettingsSection(sec.id)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeSettingsSection === sec.id
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'bg-slate-50 text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200/80'
+                }`}
+              >
+                {sec.label}
+              </button>
+            ))}
+          </HorizontalSubmenuBar>
         </div>
       </div>
 
@@ -868,7 +919,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
         {/* ================================================================= */}
         {/* 0. IDENTITAS UTAMA PERPUSTAKAAN & SEKOLAH                         */}
         {/* ================================================================= */}
-        <div className="bg-white p-6 sm:p-7 rounded-3xl border border-blue-200/80 shadow-sm space-y-6 ring-1 ring-blue-100">
+        <div id="pengaturan-identitas" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-blue-200/80 shadow-sm space-y-6 ring-1 ring-blue-100">
           <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-[10px] font-black uppercase tracking-wider mb-2">
@@ -998,7 +1049,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
         {/* ================================================================= */}
         {/* 0.B PENGATURAN SITE ICON (FAVICON & TAB BROWSER)                  */}
         {/* ================================================================= */}
-        <div className="bg-white p-6 sm:p-7 rounded-3xl border border-indigo-200/80 shadow-sm space-y-6 ring-1 ring-indigo-100">
+        <div id="pengaturan-siteicon" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-indigo-200/80 shadow-sm space-y-6 ring-1 ring-indigo-100">
           <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-black uppercase tracking-wider mb-2">
@@ -1295,7 +1346,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
         {/* ================================================================= */}
         {/* 1. KUSTOMISASI KOP SURAT RESMI & LOGO                             */}
         {/* ================================================================= */}
-        <div className="bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-6">
+        <div id="pengaturan-kop" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-6">
           <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
@@ -1667,7 +1718,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
         {/* ================================================================= */}
         {/* 2. KUSTOMISASI INFORMASI & DESAIN KARTU TANDA ANGGOTA (KTA)       */}
         {/* ================================================================= */}
-        <div className="bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-6">
+        <div id="pengaturan-kta" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-6">
           <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
@@ -2054,7 +2105,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
         {/* ================================================================= */}
         {/* 3. KUSTOMISASI LOGO WEB & INFORMASI DISPLAY PUBLIK / PORTAL       */}
         {/* ================================================================= */}
-        <div className="bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-6">
+        <div id="pengaturan-publik" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-6">
           <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
@@ -2459,14 +2510,14 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                 </div>
               </div>
 
-              {/* PESAN SAMBUTAN & KONTAK LAYANAN */}
-              <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
+              {/* PESAN SAMBUTAN, KONTAK TELEPON, MEDSOS & INFORMASI */}
+              <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-4">
                 <h4 className="font-bold text-xs text-blue-900 uppercase tracking-wider border-b border-slate-200 pb-2 flex items-center gap-1.5">
                   <MessageSquare className="w-4 h-4 text-blue-600" />
-                  <span>Pesan Sambutan &amp; Kontak Layanan</span>
+                  <span>Sambutan, Telepon, Media Sosial &amp; Informasi Publik</span>
                 </h4>
 
-                <div className="space-y-3">
+                <div className="space-y-4">
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
                       Pesan Sambutan Kepala Perpustakaan
@@ -2480,25 +2531,46 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                     />
                   </div>
 
+                  {/* Telepon & Media Sosial Resmi */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1">
-                        <Phone className="w-3.5 h-3.5 text-emerald-600" />
+                      <label className="font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <SocialBrandLogo platform="telepon" className="w-3.5 h-3.5" />
+                        <span>Nomor Telepon</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={formSettings.publikTelepon ?? formSettings.telepon ?? ''}
+                        onChange={(e) =>
+                          setFormSettings({
+                            ...formSettings,
+                            publikTelepon: e.target.value,
+                            telepon: e.target.value,
+                          })
+                        }
+                        placeholder="(0291) 431368"
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <SocialBrandLogo platform="whatsapp" className="w-3.5 h-3.5" />
                         <span>WhatsApp Layanan</span>
                       </label>
                       <input
                         type="text"
                         value={formSettings.publikWhatsappHelpdesk || ''}
                         onChange={(e) => setFormSettings({ ...formSettings, publikWhatsappHelpdesk: e.target.value })}
-                        placeholder="081234567890"
+                        placeholder="0895712539010"
                         className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono"
                       />
                     </div>
 
                     <div>
-                      <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1">
-                        <Instagram className="w-3.5 h-3.5 text-rose-500" />
-                        <span>Instagram Perpus</span>
+                      <label className="font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <SocialBrandLogo platform="instagram" className="w-3.5 h-3.5" />
+                        <span>Instagram</span>
                       </label>
                       <input
                         type="text"
@@ -2508,24 +2580,333 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                         className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs"
                       />
                     </div>
+
+                    <div>
+                      <label className="font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <SocialBrandLogo platform="facebook" className="w-3.5 h-3.5" />
+                        <span>Facebook</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={formSettings.publikFacebook || ''}
+                        onChange={(e) => setFormSettings({ ...formSettings, publikFacebook: e.target.value })}
+                        placeholder="Perpustakaan SMAN 1 Kudus"
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <SocialBrandLogo platform="youtube" className="w-3.5 h-3.5" />
+                        <span>YouTube</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={formSettings.publikYoutube || ''}
+                        onChange={(e) => setFormSettings({ ...formSettings, publikYoutube: e.target.value })}
+                        placeholder="@smasakudus"
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <SocialBrandLogo platform="tiktok" className="w-3.5 h-3.5" />
+                        <span>TikTok</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={formSettings.publikTiktok || ''}
+                        onChange={(e) => setFormSettings({ ...formSettings, publikTiktok: e.target.value })}
+                        placeholder="@perpus_smasakudus"
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <SocialBrandLogo platform="twitter" className="w-3.5 h-3.5" />
+                        <span>X (Twitter)</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={formSettings.publikTwitter || ''}
+                        onChange={(e) => setFormSettings({ ...formSettings, publikTwitter: e.target.value })}
+                        placeholder="@smasakudus"
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <SocialBrandLogo platform="telegram" className="w-3.5 h-3.5" />
+                        <span>Telegram</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={formSettings.publikTelegram || ''}
+                        onChange={(e) => setFormSettings({ ...formSettings, publikTelegram: e.target.value })}
+                        placeholder="@perpus_smasakudus"
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <SocialBrandLogo platform="email" className="w-3.5 h-3.5" />
+                        <span>Email Perpustakaan</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={formSettings.email || ''}
+                        onChange={(e) => setFormSettings({ ...formSettings, email: e.target.value })}
+                        placeholder="perpus@sman1kudus.sch.id"
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <SocialBrandLogo platform="website" className="w-3.5 h-3.5" />
+                        <span>Website</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={formSettings.website || ''}
+                        onChange={(e) => setFormSettings({ ...formSettings, website: e.target.value })}
+                        placeholder="https://sman1kudus.sch.id"
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs"
+                      />
+                    </div>
                   </div>
 
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
-                      Tata Tertib Display Publik (1 Baris = 1 Poin)
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={Array.isArray(formSettings.publikTataTertib) ? formSettings.publikTataTertib.join('\n') : ''}
-                      onChange={(e) =>
-                        setFormSettings({
-                          ...formSettings,
-                          publikTataTertib: e.target.value.split('\n').filter((l) => l.trim().length > 0),
-                        })
-                      }
-                      placeholder="Ketik poin aturan perpustakaan per baris..."
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-[11px] resize-none"
-                    />
+                  {/* Akun Media Sosial Tambahan */}
+                  <div className="space-y-2 pt-2 border-t border-slate-200">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[11px] text-slate-700">
+                        Akun Media Sosial / Kontak Tambahan
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFormSettings({
+                            ...formSettings,
+                            publikMedsosList: [
+                              ...(formSettings.publikMedsosList || []),
+                              { id: `medsos-${Date.now()}`, platform: 'threads', label: '', url: '' },
+                            ],
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Tambah Medsos</span>
+                      </button>
+                    </div>
+                    {(formSettings.publikMedsosList || []).map((item, idx) => (
+                      <div key={item.id || idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-white p-2 rounded-xl border border-slate-200">
+                        <div className="sm:col-span-3 flex items-center gap-1.5">
+                          <SocialBrandLogo platform={item.platform} className="w-4 h-4 shrink-0" />
+                          <select
+                            value={item.platform}
+                            onChange={(e) => {
+                              const next = [...(formSettings.publikMedsosList || [])];
+                              next[idx] = { ...item, platform: e.target.value as SocialMediaPlatform };
+                              setFormSettings({ ...formSettings, publikMedsosList: next });
+                            }}
+                            className="w-full px-2 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-[11px] font-semibold"
+                          >
+                            {SOCIAL_PLATFORM_LIST.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <input
+                          type="text"
+                          value={item.label}
+                          onChange={(e) => {
+                            const next = [...(formSettings.publikMedsosList || [])];
+                            next[idx] = { ...item, label: e.target.value };
+                            setFormSettings({ ...formSettings, publikMedsosList: next });
+                          }}
+                          placeholder="Username / Nomor"
+                          className="sm:col-span-4 px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-[11px]"
+                        />
+                        <input
+                          type="text"
+                          value={item.url || ''}
+                          onChange={(e) => {
+                            const next = [...(formSettings.publikMedsosList || [])];
+                            next[idx] = { ...item, url: e.target.value };
+                            setFormSettings({ ...formSettings, publikMedsosList: next });
+                          }}
+                          placeholder="Tautan URL (opsional)"
+                          className="sm:col-span-4 px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormSettings({
+                              ...formSettings,
+                              publikMedsosList: (formSettings.publikMedsosList || []).filter((_, i) => i !== idx),
+                            })
+                          }
+                          className="sm:col-span-1 p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 flex items-center justify-center cursor-pointer"
+                          title="Hapus akun ini"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Tata Tertib Dinamis (Tambah / Kurangi) */}
+                  {(() => {
+                    const currentRules = resolveTataTertibItems(formSettings);
+                    const updateRules = (nextRules: typeof currentRules) => {
+                      setFormSettings({
+                        ...formSettings,
+                        publikTataTertibItems: nextRules,
+                        publikTataTertib: nextRules.map((r) => r.isi),
+                      });
+                    };
+                    return (
+                      <div className="space-y-2 pt-2 border-t border-slate-200">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-[11px] text-slate-700">
+                            Tata Tertib &amp; Peraturan ({currentRules.length} Poin)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateRules([
+                                ...currentRules,
+                                {
+                                  id: `rule-${Date.now()}`,
+                                  judul: `Ketentuan Layanan ${currentRules.length + 1}`,
+                                  isi: '',
+                                },
+                              ])
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Tambah Poin</span>
+                          </button>
+                        </div>
+                        <div className="space-y-2">
+                          {currentRules.map((rule, idx) => (
+                            <div key={rule.id || idx} className="p-2.5 bg-white rounded-xl border border-slate-200 space-y-1.5">
+                              <div className="flex items-center gap-2">
+                                <span className="text-[11px] font-extrabold text-slate-500 shrink-0">{idx + 1}.</span>
+                                <input
+                                  type="text"
+                                  value={rule.judul}
+                                  onChange={(e) => {
+                                    const next = [...currentRules];
+                                    next[idx] = { ...rule, judul: e.target.value };
+                                    updateRules(next);
+                                  }}
+                                  placeholder="Judul poin tata tertib..."
+                                  className="flex-1 px-2.5 py-1 bg-slate-50 border border-slate-300 rounded-lg text-[11px] font-bold"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => updateRules(currentRules.filter((_, i) => i !== idx))}
+                                  className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+                                  title="Hapus poin ini"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                              <textarea
+                                rows={2}
+                                value={rule.isi}
+                                onChange={(e) => {
+                                  const next = [...currentRules];
+                                  next[idx] = { ...rule, isi: e.target.value };
+                                  updateRules(next);
+                                }}
+                                placeholder="Isi aturan perpustakaan..."
+                                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-[11px] resize-none"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Informasi Tambahan Dinamis (Tambah / Kurangi) */}
+                  <div className="space-y-2 pt-2 border-t border-slate-200">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[11px] text-slate-700">
+                        Informasi Tambahan ({(formSettings.publikInformasiTambahan || []).length} Kartu)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFormSettings({
+                            ...formSettings,
+                            publikInformasiTambahan: [
+                              ...(formSettings.publikInformasiTambahan || []),
+                              { id: `info-${Date.now()}`, judul: '', isi: '' },
+                            ],
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Tambah Informasi</span>
+                      </button>
+                    </div>
+                    <div className="space-y-2">
+                      {(formSettings.publikInformasiTambahan || []).map((info, idx) => (
+                        <div key={info.id || idx} className="p-2.5 bg-white rounded-xl border border-slate-200 space-y-1.5">
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={info.judul}
+                              onChange={(e) => {
+                                const next = [...(formSettings.publikInformasiTambahan || [])];
+                                next[idx] = { ...info, judul: e.target.value };
+                                setFormSettings({ ...formSettings, publikInformasiTambahan: next });
+                              }}
+                              placeholder="Judul informasi (misal: Layanan Bebas Pustaka, Alur KTA...)"
+                              className="flex-1 px-2.5 py-1 bg-slate-50 border border-slate-300 rounded-lg text-[11px] font-bold"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFormSettings({
+                                  ...formSettings,
+                                  publikInformasiTambahan: (formSettings.publikInformasiTambahan || []).filter(
+                                    (_, i) => i !== idx
+                                  ),
+                                })
+                              }
+                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+                              title="Hapus informasi ini"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <textarea
+                            rows={2}
+                            value={info.isi}
+                            onChange={(e) => {
+                              const next = [...(formSettings.publikInformasiTambahan || [])];
+                              next[idx] = { ...info, isi: e.target.value };
+                              setFormSettings({ ...formSettings, publikInformasiTambahan: next });
+                            }}
+                            placeholder="Uraian informasi yang ditampilkan ke pemustaka..."
+                            className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-[11px] resize-none"
+                          />
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2790,7 +3171,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
         {/* ================================================================= */}
         {/* 4. PENGATURAN PEJABAT PENANDATANGAN, TTD & STEMPEL DIGITAL        */}
         {/* ================================================================= */}
-        <div className="bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-6">
+        <div id="pengaturan-pejabat" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-6">
           <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
@@ -3955,7 +4336,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
         {/* ================================================================= */}
         {/* 3. ATURAN SIRKULASI & DENDA                                       */}
         {/* ================================================================= */}
-        <div className="bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-4">
+        <div id="pengaturan-sirkulasi" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-4">
           <div className="pb-3 border-b border-slate-200">
             <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
               <Sliders className="w-4 h-4 text-blue-600" />
@@ -4067,7 +4448,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
         {/* ================================================================= */}
         {/* 5. INTEGRASI OTOMATIS GOOGLE SHEETS & GOOGLE APPS SCRIPT          */}
         {/* ================================================================= */}
-        <div className="bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-4">
+        <div id="pengaturan-gas" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-4">
           <div className="pb-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
@@ -4119,7 +4500,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
         {/* ================================================================= */}
         {/* 6. BACKUP PENUH & UNDUH SELURUH DATA, INFORMASI & PENGATURAN       */}
         {/* ================================================================= */}
-        <div className="bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 p-6 sm:p-7 rounded-3xl border border-slate-800 shadow-lg text-white space-y-5">
+        <div id="pengaturan-backup" className="scroll-mt-40 bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 p-6 sm:p-7 rounded-3xl border border-slate-800 shadow-lg text-white space-y-5">
           <div className="pb-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-bold text-base text-white flex items-center gap-2">

@@ -200,7 +200,30 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
   const [voiceConfig, setVoiceConfig] = useState<BukuTamuVoiceConfig>(() => voiceNotifier.getConfig());
   const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isSyncingGas, setIsSyncingGas] = useState(false);
   const kioskRef = useRef<HTMLDivElement>(null);
+
+  // Otomatis tarik data kunjungan terbaru dari Apps Script saat Kiosk Buku Tamu dibuka
+  useEffect(() => {
+    if (settings?.bukuTamuGasUrl && settings?.bukuTamuGasAutoSync !== false) {
+      void db.pullVisitsFromBukuTamuGas({ force: false }).catch(() => {});
+    }
+  }, [settings?.bukuTamuGasUrl, settings?.bukuTamuGasAutoSync]);
+
+  const handleManualGasSync = async () => {
+    if (isSyncingGas) return;
+    setIsSyncingGas(true);
+    try {
+      const res = await db.syncBukuTamuGasBidirectional();
+      voiceNotifier.notify({
+        type: res.ok ? 'success' : 'warning',
+        title: res.ok ? 'Sinkronisasi Buku Tamu Berhasil' : 'Perlu Pengaturan Akses Apps Script',
+        message: res.message,
+      });
+    } finally {
+      setIsSyncingGas(false);
+    }
+  };
 
   // Sync voice config if settings from server change
   useEffect(() => {
@@ -1742,6 +1765,19 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
+              {settings?.bukuTamuGasUrl && (
+                <button
+                  type="button"
+                  disabled={isSyncingGas}
+                  onClick={handleManualGasSync}
+                  className="px-3.5 py-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-55 text-white rounded-xl text-xs font-black shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
+                  title="Tarik isi & kirim data kunjungan 2 arah ke Google Apps Script"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingGas ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingGas ? 'Menyinkronkan...' : 'Sinkron 2 Arah'}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={handlePrintOfficialReport}

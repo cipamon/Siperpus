@@ -31,6 +31,8 @@ interface ResolvedReportSignatory {
   stempelUkuran: number;
   stempelOffsetX: number;
   stempelOffsetY: number;
+  blockOffsetX: number;
+  blockOffsetY: number;
 }
 
 const loadImageAsPngDataUrl = (src?: string): Promise<string | null> =>
@@ -308,6 +310,8 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
       stempelUkuran: settings.kepsekStempelUkuran ?? 72,
       stempelOffsetX: settings.kepsekStempelOffsetX ?? -28,
       stempelOffsetY: settings.kepsekStempelOffsetY ?? 0,
+      blockOffsetX: settings.kepsekBlockOffsetX ?? 0,
+      blockOffsetY: settings.kepsekBlockOffsetY ?? 0,
     });
   }
 
@@ -329,6 +333,8 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
       stempelUkuran: settings.kepalaPerpusStempelUkuran ?? 72,
       stempelOffsetX: settings.kepalaPerpusStempelOffsetX ?? -28,
       stempelOffsetY: settings.kepalaPerpusStempelOffsetY ?? 0,
+      blockOffsetX: settings.kepalaPerpusBlockOffsetX ?? 0,
+      blockOffsetY: settings.kepalaPerpusBlockOffsetY ?? 0,
     });
   }
 
@@ -351,6 +357,8 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
         stempelUkuran: ptg.stempelUkuran ?? 72,
         stempelOffsetX: ptg.stempelOffsetX ?? -28,
         stempelOffsetY: ptg.stempelOffsetY ?? 0,
+        blockOffsetX: ptg.blockOffsetX ?? 0,
+        blockOffsetY: ptg.blockOffsetY ?? 0,
       });
     }
   });
@@ -373,6 +381,8 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
       stempelUkuran: settings.kepalaPerpusStempelUkuran ?? 72,
       stempelOffsetX: settings.kepalaPerpusStempelOffsetX ?? -28,
       stempelOffsetY: settings.kepalaPerpusStempelOffsetY ?? 0,
+      blockOffsetX: settings.kepalaPerpusBlockOffsetX ?? 0,
+      blockOffsetY: settings.kepalaPerpusBlockOffsetY ?? 0,
     });
   }
 
@@ -397,29 +407,55 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
     finalY += 8;
   }
 
-  const colsPerRow = Math.min(sigAssets.length, 3);
-  const usableWidth = pageWidth - 28;
-  const colW = usableWidth / colsPerRow;
+  const marginX = 14;
+  const usableWidth = pageWidth - marginX * 2;
   const pxToMm = 0.264583;
+  const alignMode = settings.suratTtdAlign || (sigAssets.length === 1 ? 'right' : 'justify');
+  const textAlignMode = settings.suratTtdTextAlign || 'center';
 
   sigAssets.forEach((sig, sIdx) => {
     const rowIdx = Math.floor(sIdx / 3);
     const colIdx = sIdx % 3;
-    const baseY = finalY + rowIdx * 38;
-    const centerX =
-      sigAssets.length === 1
-        ? pageWidth - 14 - 45 // Right aligned when only 1 signatory
-        : 14 + colIdx * colW + colW / 2;
+    const rowStart = rowIdx * 3;
+    const rowCount = Math.min(3, sigAssets.length - rowStart);
+    const blockW = Math.min(56, usableWidth / Math.max(1, rowCount));
+    const gap = 6;
+    const groupW = rowCount * blockW + Math.max(0, rowCount - 1) * gap;
+
+    let baseCenterX = marginX + (colIdx + 0.5) * (usableWidth / rowCount);
+    if (alignMode === 'left') {
+      baseCenterX = marginX + colIdx * (blockW + gap) + blockW / 2;
+    } else if (alignMode === 'center') {
+      baseCenterX = marginX + (usableWidth - groupW) / 2 + colIdx * (blockW + gap) + blockW / 2;
+    } else if (alignMode === 'right') {
+      baseCenterX = marginX + usableWidth - groupW + colIdx * (blockW + gap) + blockW / 2;
+    } else if (alignMode === 'justify') {
+      if (rowCount === 1) {
+        baseCenterX = marginX + blockW / 2;
+      } else {
+        const step = (usableWidth - blockW) / (rowCount - 1);
+        baseCenterX = marginX + blockW / 2 + colIdx * step;
+      }
+    }
+
+    const centerX = baseCenterX + (sig.blockOffsetX || 0) * pxToMm;
+    const baseY = finalY + rowIdx * 38 + (sig.blockOffsetY || 0) * pxToMm;
+    const textX =
+      textAlignMode === 'left'
+        ? centerX - blockW / 2 + 2
+        : textAlignMode === 'right'
+        ? centerX + blockW / 2 - 2
+        : centerX;
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(50, 50, 50);
-    doc.text(sig.prefixLine, centerX, baseY, { align: 'center' });
+    doc.text(sig.prefixLine, textX, baseY, { align: textAlignMode });
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(15, 23, 42);
-    doc.text(sig.jabatan, centerX, baseY + 4, { align: 'center' });
+    doc.text(sig.jabatan, textX, baseY + 4, { align: textAlignMode });
 
     const areaCenterY = baseY + 14;
     if (sig.stempelData) {
@@ -444,15 +480,21 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(15, 23, 42);
-    doc.text(sig.nama, centerX, baseY + 24, { align: 'center' });
+    doc.text(sig.nama, textX, baseY + 24, { align: textAlignMode });
     const nameW = doc.getTextWidth(sig.nama);
+    const lineStartX =
+      textAlignMode === 'left'
+        ? textX
+        : textAlignMode === 'right'
+        ? textX - nameW
+        : textX - nameW / 2;
     doc.setLineWidth(0.25);
-    doc.line(centerX - nameW / 2, baseY + 24.8, centerX + nameW / 2, baseY + 24.8);
+    doc.line(lineStartX, baseY + 24.8, lineStartX + nameW, baseY + 24.8);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(70, 70, 70);
-    doc.text(`NIP. ${sig.nip}`, centerX, baseY + 28.5, { align: 'center' });
+    doc.text(`NIP. ${sig.nip}`, textX, baseY + 28.5, { align: textAlignMode });
   });
 
   // Save PDF

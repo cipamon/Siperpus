@@ -18,6 +18,7 @@ import { DatabaseState, db } from '../services/db';
 import { Eksemplar, KondisiBuku } from '../types';
 import { exportToExcel, exportToCSV } from '../utils/exportImport';
 import { voiceNotifier } from '../utils/voiceNotifier';
+import { HorizontalSubmenuBar } from '../components/HorizontalSubmenuBar';
 
 interface StockOpnameRecord {
   barcode: string;
@@ -355,12 +356,12 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({ dbState }) => 
 
       {/* Filter Tabs & Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="p-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="p-3.5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <HorizontalSubmenuBar ariaLabel="Submenu Stock Opname" className="flex-1">
             <button
               type="button"
               onClick={() => setFilterTab('SCANNED')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
                 filterTab === 'SCANNED'
                   ? 'bg-emerald-600 text-white'
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -371,7 +372,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({ dbState }) => 
             <button
               type="button"
               onClick={() => setFilterTab('UNSCANNED_TERSEDIA')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
                 filterTab === 'UNSCANNED_TERSEDIA'
                   ? 'bg-amber-600 text-white'
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -382,7 +383,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({ dbState }) => 
             <button
               type="button"
               onClick={() => setFilterTab('DIPINJAM')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
                 filterTab === 'DIPINJAM'
                   ? 'bg-blue-600 text-white'
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -393,7 +394,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({ dbState }) => 
             <button
               type="button"
               onClick={() => setFilterTab('ALL')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
                 filterTab === 'ALL'
                   ? 'bg-slate-900 text-white'
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -401,7 +402,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({ dbState }) => 
             >
               Semua Eksemplar ({totalEksemplar})
             </button>
-          </div>
+          </HorizontalSubmenuBar>
 
           <div className="flex items-center gap-2">
             <div className="relative">

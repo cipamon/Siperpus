@@ -21,6 +21,12 @@ import QRCode from 'qrcode';
 import { DatabaseState, db } from '../services/db';
 import { Anggota, PejabatPenandatangan } from '../types';
 import { KopSurat } from '../components/KopSurat';
+import {
+  InteractiveSignatureBlock,
+  SignatoryTransformPatch,
+  buildSignatorySettingsPatch,
+  buildResetAllSignatoriesPatch,
+} from '../components/InteractiveSignatureBlock';
 import { QrCodeRenderer } from '../components/QrCodeRenderer';
 import { executeReliablePrint } from '../utils/printAndDownload';
 import { exportToExcel } from '../utils/exportImport';
@@ -36,7 +42,7 @@ const STORAGE_KEY_SAVED_BEBAS_PUSTAKA = 'siperpus_bebas_pustaka_selected_ids_v1'
 interface ResolvedSignatory {
   key: string;
   roleLabel: string;
-  prefixLine?: string;
+  prefixLine: string;
   jabatan: string;
   nama: string;
   nip: string;
@@ -50,6 +56,8 @@ interface ResolvedSignatory {
   stempelUkuran: number;
   stempelOffsetX: number;
   stempelOffsetY: number;
+  blockOffsetX: number;
+  blockOffsetY: number;
 }
 
 export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
@@ -199,6 +207,16 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
     }
   };
 
+  const handleUpdateSignatoryPatch = (
+    sigKey: string,
+    patch: Partial<SignatoryTransformPatch>
+  ) => {
+    const nextPatch = buildSignatorySettingsPatch(settings, defaultPetugasList, sigKey, patch);
+    if (Object.keys(nextPatch).length > 0) {
+      db.updateSettings({ ...settings, ...nextPatch });
+    }
+  };
+
   // Build active signatories list based on settings checkboxes
   const activeSignatories: ResolvedSignatory[] = useMemo(() => {
     const list: ResolvedSignatory[] = [];
@@ -221,6 +239,8 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
         stempelUkuran: settings.kepsekStempelUkuran ?? 72,
         stempelOffsetX: settings.kepsekStempelOffsetX ?? -28,
         stempelOffsetY: settings.kepsekStempelOffsetY ?? 0,
+        blockOffsetX: settings.kepsekBlockOffsetX ?? 0,
+        blockOffsetY: settings.kepsekBlockOffsetY ?? 0,
       });
     }
 
@@ -242,6 +262,8 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
         stempelUkuran: settings.kepalaPerpusStempelUkuran ?? 72,
         stempelOffsetX: settings.kepalaPerpusStempelOffsetX ?? -28,
         stempelOffsetY: settings.kepalaPerpusStempelOffsetY ?? 0,
+        blockOffsetX: settings.kepalaPerpusBlockOffsetX ?? 0,
+        blockOffsetY: settings.kepalaPerpusBlockOffsetY ?? 0,
       });
     }
 
@@ -267,6 +289,8 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
           stempelUkuran: ptg.stempelUkuran ?? 72,
           stempelOffsetX: ptg.stempelOffsetX ?? -28,
           stempelOffsetY: ptg.stempelOffsetY ?? 0,
+          blockOffsetX: ptg.blockOffsetX ?? 0,
+          blockOffsetY: ptg.blockOffsetY ?? 0,
         });
       }
     });
@@ -290,6 +314,8 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
         stempelUkuran: settings.kepalaPerpusStempelUkuran ?? 72,
         stempelOffsetX: settings.kepalaPerpusStempelOffsetX ?? -28,
         stempelOffsetY: settings.kepalaPerpusStempelOffsetY ?? 0,
+        blockOffsetX: settings.kepalaPerpusBlockOffsetX ?? 0,
+        blockOffsetY: settings.kepalaPerpusBlockOffsetY ?? 0,
       });
     }
 
@@ -905,27 +931,56 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
 
         y += 28;
 
-        // 5. KOLOM TANDA TANGAN & STEMPEL PEJABAT / PETUGAS TERPILIH
-        const colsPerRow = Math.min(sigAssets.length, 3);
+        // 5. KOLOM TANDA TANGAN & STEMPEL PEJABAT / PETUGAS TERPILIH (Mendukung Left/Center/Right/Justify/Around & Geser Bebas)
+        const pxToMm = 0.264583;
+        const marginX = 18;
         const usableWidth = 174;
-        const colW = usableWidth / colsPerRow;
+        const alignMode = settings.suratTtdAlign || (sigAssets.length === 1 ? 'right' : 'justify');
+        const textAlignMode = settings.suratTtdTextAlign || 'center';
 
         sigAssets.forEach((sig, sIdx) => {
           const rowIdx = Math.floor(sIdx / 3);
           const colIdx = sIdx % 3;
-          const baseY = y + rowIdx * 42;
-          const centerX = 18 + colIdx * colW + colW / 2;
+          const rowStart = rowIdx * 3;
+          const rowCount = Math.min(3, sigAssets.length - rowStart);
+          const blockW = Math.min(54, usableWidth / Math.max(1, rowCount));
+          const gap = 6;
+          const groupW = rowCount * blockW + Math.max(0, rowCount - 1) * gap;
+
+          let baseCenterX = marginX + (colIdx + 0.5) * (usableWidth / rowCount);
+          if (alignMode === 'left') {
+            baseCenterX = marginX + colIdx * (blockW + gap) + blockW / 2;
+          } else if (alignMode === 'center') {
+            baseCenterX = marginX + (usableWidth - groupW) / 2 + colIdx * (blockW + gap) + blockW / 2;
+          } else if (alignMode === 'right') {
+            baseCenterX = marginX + usableWidth - groupW + colIdx * (blockW + gap) + blockW / 2;
+          } else if (alignMode === 'justify') {
+            if (rowCount === 1) {
+              baseCenterX = marginX + blockW / 2;
+            } else {
+              const step = (usableWidth - blockW) / (rowCount - 1);
+              baseCenterX = marginX + blockW / 2 + colIdx * step;
+            }
+          }
+
+          const centerX = baseCenterX + (sig.blockOffsetX || 0) * pxToMm;
+          const baseY = y + rowIdx * 42 + (sig.blockOffsetY || 0) * pxToMm;
+          const textX =
+            textAlignMode === 'left'
+              ? centerX - blockW / 2 + 2
+              : textAlignMode === 'right'
+              ? centerX + blockW / 2 - 2
+              : centerX;
 
           pdf.setFont('times', 'normal');
           pdf.setFontSize(10);
           if (sig.prefixLine) {
-            pdf.text(sig.prefixLine, centerX, baseY, { align: 'center' });
+            pdf.text(sig.prefixLine, textX, baseY, { align: textAlignMode });
           }
           pdf.setFont('times', 'bold');
-          pdf.text(`${sig.jabatan},`, centerX, baseY + 5, { align: 'center' });
+          pdf.text(`${sig.jabatan},`, textX, baseY + 5, { align: textAlignMode });
 
           // Stempel & TTD Digital Overlay (Mengikuti Ukuran & Posisi X/Y dari Pengaturan)
-          const pxToMm = 0.264583;
           const areaCenterY = baseY + 16;
 
           if (sig.stempelData) {
@@ -949,14 +1004,20 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
 
           pdf.setFont('times', 'bold');
           pdf.setFontSize(10);
-          pdf.text(sig.nama, centerX, baseY + 27, { align: 'center' });
+          pdf.text(sig.nama, textX, baseY + 27, { align: textAlignMode });
           const nameW = pdf.getTextWidth(sig.nama);
+          const lineStartX =
+            textAlignMode === 'left'
+              ? textX
+              : textAlignMode === 'right'
+              ? textX - nameW
+              : textX - nameW / 2;
           pdf.setLineWidth(0.3);
-          pdf.line(centerX - nameW / 2, baseY + 28, centerX + nameW / 2, baseY + 28);
+          pdf.line(lineStartX, baseY + 28, lineStartX + nameW, baseY + 28);
 
           pdf.setFont('times', 'normal');
           pdf.setFontSize(9);
-          pdf.text(`NIP. ${sig.nip}`, centerX, baseY + 32.5, { align: 'center' });
+          pdf.text(`NIP. ${sig.nip}`, textX, baseY + 32.5, { align: textAlignMode });
         });
       }
 
@@ -1452,8 +1513,8 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                                   </div>
                                   <input
                                     type="range"
-                                    min={30}
-                                    max={130}
+                                    min={24}
+                                    max={240}
                                     value={sig.ttdUkuran}
                                     onChange={(e) =>
                                       handleUpdateSignatoryTransform(sig.key, 'ttdUkuran', Number(e.target.value))
@@ -1468,8 +1529,8 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                                   </div>
                                   <input
                                     type="range"
-                                    min={-80}
-                                    max={80}
+                                    min={-280}
+                                    max={280}
                                     value={sig.ttdOffsetX}
                                     onChange={(e) =>
                                       handleUpdateSignatoryTransform(sig.key, 'ttdOffsetX', Number(e.target.value))
@@ -1484,8 +1545,8 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                                   </div>
                                   <input
                                     type="range"
-                                    min={-50}
-                                    max={50}
+                                    min={-160}
+                                    max={160}
                                     value={sig.ttdOffsetY}
                                     onChange={(e) =>
                                       handleUpdateSignatoryTransform(sig.key, 'ttdOffsetY', Number(e.target.value))
@@ -1518,8 +1579,8 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                                   </div>
                                   <input
                                     type="range"
-                                    min={35}
-                                    max={140}
+                                    min={24}
+                                    max={240}
                                     value={sig.stempelUkuran}
                                     onChange={(e) =>
                                       handleUpdateSignatoryTransform(sig.key, 'stempelUkuran', Number(e.target.value))
@@ -1534,8 +1595,8 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                                   </div>
                                   <input
                                     type="range"
-                                    min={-90}
-                                    max={90}
+                                    min={-280}
+                                    max={280}
                                     value={sig.stempelOffsetX}
                                     onChange={(e) =>
                                       handleUpdateSignatoryTransform(sig.key, 'stempelOffsetX', Number(e.target.value))
@@ -1550,8 +1611,8 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                                   </div>
                                   <input
                                     type="range"
-                                    min={-50}
-                                    max={50}
+                                    min={-160}
+                                    max={160}
                                     value={sig.stempelOffsetY}
                                     onChange={(e) =>
                                       handleUpdateSignatoryTransform(sig.key, 'stempelOffsetY', Number(e.target.value))
@@ -1734,62 +1795,26 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                           </div>
                         </div>
 
-                        {/* Dynamic Signatories Block (Kepsek, Kepala Perpus, Petugas 1/2/3 with TTD & Stempel) */}
-                        <div
-                          className={`mt-6 pt-3 grid gap-6 text-xs sm:text-sm ${
-                            activeSignatories.length === 1
-                              ? 'grid-cols-1 justify-items-end'
-                              : activeSignatories.length === 2
-                              ? 'grid-cols-2'
-                              : 'grid-cols-2 sm:grid-cols-3'
-                          }`}
-                        >
-                          {activeSignatories.map((sig) => (
-                            <div
-                              key={sig.key}
-                              className={`text-center flex flex-col items-center justify-between ${
-                                activeSignatories.length === 1 ? 'min-w-[240px]' : 'w-full'
-                              }`}
-                            >
-                              <div>
-                                <p className="text-slate-700 min-h-[18px]">{sig.prefixLine || '\u00A0'}</p>
-                                <p className="font-bold text-slate-900 mt-0.5">{sig.jabatan},</p>
-                              </div>
-
-                              {/* Area TTD & Stempel Digital (Mengikuti Ukuran & Posisi X/Y) */}
-                              <div className="relative h-24 w-52 my-1 flex items-center justify-center select-none">
-                                {sig.showStempel && sig.stempelUrl && (
-                                  <img
-                                    src={sig.stempelUrl}
-                                    alt={`Stempel ${sig.roleLabel}`}
-                                    style={{
-                                      height: `${sig.stempelUkuran}px`,
-                                      width: `${sig.stempelUkuran}px`,
-                                      transform: `translate(${sig.stempelOffsetX}px, ${sig.stempelOffsetY}px)`,
-                                    }}
-                                    className="absolute object-contain opacity-85 z-10 pointer-events-none"
-                                  />
-                                )}
-                                {sig.showTtd && sig.ttdUrl && (
-                                  <img
-                                    src={sig.ttdUrl}
-                                    alt={`TTD ${sig.roleLabel}`}
-                                    style={{
-                                      height: `${sig.ttdUkuran}px`,
-                                      transform: `translate(${sig.ttdOffsetX}px, ${sig.ttdOffsetY}px)`,
-                                    }}
-                                    className="absolute object-contain z-20 pointer-events-none"
-                                  />
-                                )}
-                              </div>
-
-                              <div>
-                                <p className="font-bold underline text-slate-900">{sig.nama}</p>
-                                <p className="text-xs text-slate-700">NIP. {sig.nip}</p>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
+                        {/* Dynamic Interactive Signatories Block (Left/Center/Right/Justify, Geser Bebas, Tarik Besar-Kecilkan TTD & Stempel) */}
+                        <InteractiveSignatureBlock
+                          settings={settings}
+                          signatories={activeSignatories}
+                          onUpdateTransform={handleUpdateSignatoryPatch}
+                          onUpdateLayout={(layoutPatch) =>
+                            db.updateSettings({ ...settings, ...layoutPatch })
+                          }
+                          onResetAll={() =>
+                            db.updateSettings({
+                              ...settings,
+                              ...buildResetAllSignatoriesPatch(defaultPetugasList),
+                            })
+                          }
+                          interactive={true}
+                          showToolbar={true}
+                          className="mt-6 pt-3"
+                          textSizeClass="text-xs sm:text-sm"
+                          jabatanSuffix=","
+                        />
                       </div>
                     )
                   )}

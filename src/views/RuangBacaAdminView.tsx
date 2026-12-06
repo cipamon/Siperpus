@@ -37,6 +37,7 @@ import { RuangBacaBulkImportSection } from '../components/RuangBacaBulkImportSec
 import { RuangBacaExportImportSection } from '../components/RuangBacaExportImportSection';
 import { RuangBacaManualAddModal } from '../components/RuangBacaManualAddModal';
 import { RuangBacaCollectionPrintModal } from '../components/RuangBacaCollectionPrintModal';
+import { HorizontalSubmenuBar } from '../components/HorizontalSubmenuBar';
 
 interface RuangBacaAdminViewProps {
   dbState: DatabaseState;
@@ -430,13 +431,13 @@ export const RuangBacaAdminView: React.FC<RuangBacaAdminViewProps> = ({ dbState 
         </div>
       </div>
 
-      {/* Dedicated Tab Navigation Bar */}
-      <div className="bg-white p-2 rounded-2xl border border-slate-200/90 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <nav className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+      {/* Dedicated Tab Navigation Bar (Horizontal Single-Row) */}
+      <div className="bg-white p-2 rounded-2xl border border-slate-200/90 shadow-2xs flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+        <HorizontalSubmenuBar ariaLabel="Submenu Ruang Baca Virtual" className="flex-1">
           <button
             type="button"
             onClick={() => setActiveSubTab('pengaturan')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
               activeSubTab === 'pengaturan'
                 ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -449,7 +450,7 @@ export const RuangBacaAdminView: React.FC<RuangBacaAdminViewProps> = ({ dbState 
           <button
             type="button"
             onClick={() => setActiveSubTab('koleksi-tambahan')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
               activeSubTab === 'koleksi-tambahan'
                 ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -471,7 +472,7 @@ export const RuangBacaAdminView: React.FC<RuangBacaAdminViewProps> = ({ dbState 
           <button
             type="button"
             onClick={() => setActiveSubTab('export-import')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
               activeSubTab === 'export-import'
                 ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -484,7 +485,7 @@ export const RuangBacaAdminView: React.FC<RuangBacaAdminViewProps> = ({ dbState 
           <button
             type="button"
             onClick={() => setActiveSubTab('import-massal')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
               activeSubTab === 'import-massal'
                 ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -506,7 +507,7 @@ export const RuangBacaAdminView: React.FC<RuangBacaAdminViewProps> = ({ dbState 
           <button
             type="button"
             onClick={() => setActiveSubTab('pratinjau')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
               activeSubTab === 'pratinjau'
                 ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -515,7 +516,7 @@ export const RuangBacaAdminView: React.FC<RuangBacaAdminViewProps> = ({ dbState 
             <Eye className="w-3.5 h-3.5" />
             <span>Katalog Publik</span>
           </button>
-        </nav>
+        </HorizontalSubmenuBar>
 
         {/* Info label on right side */}
         <div className="hidden lg:flex items-center gap-2 text-[11px] font-medium text-slate-500 pr-3">

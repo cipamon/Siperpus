@@ -74,6 +74,7 @@ import {
   SEJARAH_INDONESIA_SERIES,
   SEJARAH_DRIVE_FOLDER_URL,
 } from '../data/sejarahIndonesiaPresets';
+import { HorizontalSubmenuBar } from './HorizontalSubmenuBar';
 
 // Client-side helper to strip all complex formatting (HTML tags, CSS, scripts, binary artifacts)
 export function stripComplexFormatting(raw: string): string {
@@ -377,6 +378,9 @@ interface RuangBacaVirtualSibiProps {
   userRole?: UserRole;
   isStudent?: boolean;
   hideSourceFilter?: boolean;
+  modalOnly?: boolean;
+  initialSelectedBook?: Partial<SibiBook> | null;
+  onCloseModalOnly?: () => void;
 }
 
 export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
@@ -387,6 +391,9 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   userRole,
   isStudent,
   hideSourceFilter = false,
+  modalOnly = false,
+  initialSelectedBook = null,
+  onCloseModalOnly,
 }) => {
   const activeUser = currentUser || db.getCurrentUser();
   const effectiveRole = userRole || activeUser?.role;
@@ -536,12 +543,69 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   const ITEMS_PER_PAGE = 42;
   const [currentPage, setCurrentPage] = useState(1);
 
+  const normalizeInitialBook = (raw: Partial<SibiBook>): SibiBook => {
+    const id = String(raw.id || '');
+    const ov = bookOverrides[id];
+    const fallbackPortalUrl = settings?.ruangBacaSumberUrl || 'https://buku.kemendikdasmen.go.id/';
+    const resolvedImage =
+      (coverOverrides[id] && coverOverrides[id].trim()) ||
+      (ov?.image && ov.image.trim()) ||
+      raw.image ||
+      '';
+    return {
+      id,
+      title: (ov?.title && ov.title.trim()) || raw.title || '',
+      slug: raw.slug || id,
+      image: resolvedImage,
+      attachment: (ov?.attachment && ov.attachment.trim()) || raw.attachment || raw.sibiUrl || '',
+      description: ov?.description !== undefined ? ov.description : (raw.description || ''),
+      published_year: (ov?.published_year && String(ov.published_year).trim()) || raw.published_year || '2025',
+      class: (ov?.class !== undefined ? ov.class : raw.class) || '',
+      level: (ov?.level && ov.level.trim()) || raw.level || 'SMA / Umum',
+      writer: (ov?.writer && ov.writer.trim()) || raw.writer || '-',
+      reviewer: raw.reviewer || '',
+      ilustrator: raw.ilustrator || '',
+      editor: raw.editor || '',
+      publisher: (ov?.publisher && ov.publisher.trim()) || raw.publisher || '-',
+      subject: (ov?.category && ov.category.trim()) || raw.subject || raw.category || 'Umum',
+      isbn: (ov?.isbn && ov.isbn.trim()) || raw.isbn || '-',
+      curriculum: raw.curriculum || 'Kurikulum Merdeka',
+      type: raw.type || 'pdf',
+      category: (ov?.category && ov.category.trim()) || raw.category || 'buku_kurikulum_merdeka',
+      book_type: (ov?.book_type && ov.book_type.trim()) || raw.book_type || 'umum',
+      sibiUrl: (ov?.sourceUrl && ov.sourceUrl.trim()) || raw.sibiUrl || raw.attachment || fallbackPortalUrl,
+      source: raw.source,
+      isCustom: raw.isCustom,
+      ddc: raw.ddc,
+      accessCount: raw.accessCount,
+    };
+  };
+
   // Selected Book for Action Modal (when cover is clicked: pilihan Baca & Unduh)
-  const [selectedBook, setSelectedBook] = useState<SibiBook | null>(null);
+  const [selectedBook, setSelectedBook] = useState<SibiBook | null>(() =>
+    initialSelectedBook ? normalizeInitialBook(initialSelectedBook) : null
+  );
 
   // Active Book in Embedded Reader Modal
   const [readingBook, setReadingBook] = useState<SibiBook | null>(null);
   const [isFullscreenReader, setIsFullscreenReader] = useState(false);
+
+  const closeSelectedBook = () => {
+    setSelectedBook(null);
+    setSingleCoverCandidates([]);
+    setIsEditingCustomCover(false);
+    if (modalOnly && onCloseModalOnly) {
+      onCloseModalOnly();
+    }
+  };
+
+  const closeReadingBook = () => {
+    setReadingBook(null);
+    setIsFullscreenReader(false);
+    if (modalOnly && onCloseModalOnly) {
+      onCloseModalOnly();
+    }
+  };
 
   // Lock background scroll & support Escape key when detail/reader modal is open
   useEffect(() => {
@@ -551,9 +615,9 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (readingBook) {
-          setReadingBook(null);
+          closeReadingBook();
         } else if (selectedBook) {
-          setSelectedBook(null);
+          closeSelectedBook();
         }
       }
     };
@@ -562,7 +626,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [selectedBook, readingBook]);
+  }, [selectedBook, readingBook, modalOnly, onCloseModalOnly]);
   const [readerEngine, setReaderEngine] = useState<'stream' | 'native' | 'gview' | 'pdfjs' | 'proxy' | 'text'>(
     settings?.ruangBacaDefaultViewer === 'text' ? 'stream' : (settings?.ruangBacaDefaultViewer || 'stream')
   );
@@ -650,8 +714,12 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   };
 
   useEffect(() => {
+    if (modalOnly) {
+      setLoading(false);
+      return;
+    }
     loadSibiCatalog(false);
-  }, []);
+  }, [modalOnly]);
 
   const persistCoverOverrides = (nextMap: Record<string, string>, pushServer = false) => {
     try {
@@ -1541,12 +1609,13 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     return String(book.attachment || book.sibiUrl || '').trim();
   };
 
-  // Choose fastest reader engine for any file size:
-  // - Google Drive files -> 'gview' (renders Google Drive cloud /preview, instant even for 500MB files)
-  // - Direct PDFs (20MB–200MB+ like Sejarah Nasional, D-Buku, SIBI) -> 'stream' (64KB HTTP Byte-Range streaming)
+  // Choose fastest & most reliable reader engine for any file size:
+  // - All PDFs (including 100MB–250MB+ Google Drive, Sejarah Indonesia, D-Buku, SIBI, Rowland, UI Medan, SMADA)
+  //   -> 'stream' (HTTP 206 Byte-Range streaming per page via /api/sibi/pdf — avoids Google Drive's >100MB preview error!)
+  // - Non-PDF HTML pages (ebooksunnah.com, repositori HTML) -> 'gview'
   const pickOptimalReaderEngine = (book: SibiBook): 'stream' | 'gview' | 'native' => {
     const driveId = getDriveFileId(book);
-    if (driveId) return 'gview';
+    if (driveId) return 'stream';
     const rawUrl = String(book.attachment || '').trim();
     if (
       !rawUrl ||
@@ -1567,14 +1636,14 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   ): string => {
     const driveId = getDriveFileId(book);
     if (driveId) {
-      if (engine === 'proxy') {
-        return `/api/sibi/pdf?url=${encodeURIComponent(book.attachment)}&mode=inline&title=${encodeURIComponent(book.title)}`;
+      const streamUrl = `/api/sibi/pdf?url=${encodeURIComponent(book.attachment)}&mode=inline&title=${encodeURIComponent(book.title)}`;
+      if (engine === 'native' || engine === 'proxy') {
+        return streamUrl;
       }
       if (engine === 'pdfjs') {
-        const streamUrl = `/api/sibi/pdf?url=${encodeURIComponent(book.attachment)}&mode=inline&title=${encodeURIComponent(book.title)}`;
         return `https://mozilla.github.io/pdf.js/web/viewer.html?file=${encodeURIComponent(window.location.origin + streamUrl)}`;
       }
-      // Google Drive native /preview works 100% reliably inside any iframe without CORS or size limits
+      // Google Drive native /preview (best fallback for smaller Drive files or Google Docs)
       return `https://drive.google.com/file/d/${driveId}/preview`;
     }
 
@@ -1583,7 +1652,6 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
       return rawUrl;
     }
     if (engine === 'gview') {
-      // Direct Google Docs Viewer - widely trusted, handles large PDFs, no plugin needed
       const fullUrl =
         rawUrl.startsWith('http://') || rawUrl.startsWith('https://')
           ? rawUrl
@@ -1603,11 +1671,11 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     return `/api/sibi/pdf?url=${encodeURIComponent(rawUrl)}&mode=inline&title=${encodeURIComponent(book.title)}`;
   };
 
-  // Direct PDF Download URL (Link Asli Unduh PDF)
+  // Direct PDF Download URL (Link Asli Unduh PDF — bypasses Google Drive >100MB virus-scan warning)
   const getDownloadPdfUrl = (book: SibiBook): string => {
     const driveId = getDriveFileId(book);
     if (driveId) {
-      return `https://drive.google.com/uc?id=${driveId}&export=download`;
+      return `https://drive.usercontent.google.com/download?id=${driveId}&export=download&confirm=t`;
     }
     const raw = String(book.attachment || '').trim();
     if (
@@ -1626,7 +1694,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   const getDirectOriginalPdfUrl = (book: SibiBook): string => {
     const driveId = getDriveFileId(book);
     if (driveId) {
-      return `https://drive.google.com/uc?id=${driveId}&export=download`;
+      return `https://drive.usercontent.google.com/download?id=${driveId}&export=download&confirm=t`;
     }
     return String(book.attachment || '').trim();
   };
@@ -2049,8 +2117,25 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     return 'Buku Siswa SIBI';
   };
 
+  // Sync initialSelectedBook in modalOnly mode and enrich with matching full catalog entry (custom/preset/coverOverrides)
+  useEffect(() => {
+    if (!modalOnly || readingBook) return;
+    if (!initialSelectedBook || !initialSelectedBook.id) {
+      setSelectedBook(null);
+      return;
+    }
+    const matched = combinedBooks.find((b) => b.id === initialSelectedBook.id);
+    if (matched) {
+      setSelectedBook(matched);
+    } else {
+      setSelectedBook(normalizeInitialBook(initialSelectedBook));
+    }
+  }, [modalOnly, initialSelectedBook?.id, combinedBooks]);
+
   return (
-    <div id="ruang-baca-sibi-section" className="space-y-5">
+    <div id={modalOnly ? undefined : 'ruang-baca-sibi-section'} className={modalOnly ? undefined : 'space-y-5'}>
+      {!modalOnly && (
+        <>
       {/* 1. SLEEK INSTITUTIONAL ROYAL-BLUE HERO HEADER (Full-Width, Zero Squishing, Zero Clipping) */}
       <div className="bg-gradient-to-br from-[#092C61] via-[#0E4391] to-[#1458B5] rounded-2xl p-5 sm:p-7 text-white shadow-lg border border-blue-900/20 relative overflow-hidden">
         {/* Subtle Architectural Glows */}
@@ -2488,7 +2573,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <HorizontalSubmenuBar ariaLabel="Submenu Sumber Repositori E-Book" navClassName="gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -2669,7 +2754,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
               >
                 <span>Non-Teks &amp; Fiksi</span>
               </button>
-            </div>
+            </HorizontalSubmenuBar>
 
             {/* Sub-Filter Khusus Koleksi D-BUKUSEKOLAH (https://dbuku.isparmo.com/) */}
             {levelFilter === 'DBUKU_ISPARMO' && (
@@ -3468,6 +3553,8 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
           )}
         </>
       )}
+        </>
+      )}
 
       {typeof document !== 'undefined' && createPortal(
         <>
@@ -3483,7 +3570,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
         return (
           <div
             className="fixed inset-0 z-[70] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-            onClick={() => setSelectedBook(null)}
+            onClick={closeSelectedBook}
           >
             <div
               className="bg-white rounded-3xl max-w-4xl w-full border border-slate-200 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 flex flex-col max-h-[92vh]"
@@ -3516,7 +3603,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                   </div>
                 </div>
                 <button
-                  onClick={() => setSelectedBook(null)}
+                  onClick={closeSelectedBook}
                   className="p-1.5 text-white/70 hover:text-white rounded-xl hover:bg-white/10 transition-colors cursor-pointer shrink-0 ml-3"
                   title="Tutup Modal"
                 >
@@ -3891,7 +3978,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                   {/* Tutup Button (Dark Gray Filled matching "Tutup" in screenshot) */}
                   <button
                     type="button"
-                    onClick={() => setSelectedBook(null)}
+                    onClick={closeSelectedBook}
                     className="px-5 py-2.5 rounded-xl bg-[#182346] hover:bg-slate-800 text-white font-bold text-xs shadow-xs transition-all cursor-pointer"
                   >
                     Tutup
@@ -3906,61 +3993,53 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
       {/* ===================================================================== */}
       {/* MODAL PEMBACA E-BOOK INTERAKTIF (E-READER RUANG BACA VIRTUAL)         */}
       {/* ===================================================================== */}
-      {readingBook && (
-        <div className="fixed inset-0 z-[70] bg-slate-950/90 backdrop-blur-xs flex flex-col">
-          {/* Reader Top Toolbar */}
-          <div className="bg-slate-900 border-b border-slate-800 px-4 sm:px-6 py-3 text-white flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center shrink-0">
-                <BookOpen className="w-5 h-5 text-white" />
+      {readingBook && (() => {
+        const cleanMetaParts = [
+          readingBook.writer && readingBook.writer.trim() !== '-' ? readingBook.writer.trim() : '',
+          readingBook.publisher && readingBook.publisher.trim() !== '-' ? readingBook.publisher.trim() : '',
+          readingBook.level && readingBook.level.trim() !== '-' ? readingBook.level.trim() : '',
+        ].filter(Boolean);
+        const isDriveBook = Boolean(getDriveFileId(readingBook));
+
+        return (
+        <div className="fixed inset-0 z-[70] bg-[#0F131C] flex flex-col">
+          {/* Single Sleek Distraction-Free Reader Header */}
+          <header className="bg-[#0F172A] border-b border-slate-800/90 px-3 sm:px-5 h-14 text-white flex items-center justify-between gap-3 shrink-0">
+            {/* Left: Book Icon + Clean Title & Unboxed Metadata */}
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="w-8 h-8 rounded-lg bg-blue-600/20 border border-blue-500/30 text-blue-400 flex items-center justify-center shrink-0">
+                <BookOpen className="w-4 h-4" />
               </div>
-              <div className="min-w-0">
-                <h3 className="font-black text-xs sm:text-sm text-white truncate">
+              <div className="min-w-0 flex-1">
+                <h3 className="font-bold text-xs sm:text-sm text-white truncate leading-tight">
                   {readingBook.title}
                 </h3>
-                <p className="text-[11px] text-slate-400 truncate">
-                  {readingBook.writer} • {readingBook.publisher} ({readingBook.level || 'Ruang Baca Virtual'})
-                </p>
+                {cleanMetaParts.length > 0 && (
+                  <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                    {cleanMetaParts.join(' · ')}
+                  </p>
+                )}
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {/* Reader Mode Switcher: Streaming Cepat, Google Viewer, Native, PDF.js, Proxy */}
-              <div className="inline-flex bg-slate-800 p-0.5 rounded-xl border border-slate-700 text-[11px]">
-                {!getDriveFileId(readingBook) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIframeErrorOccurred(false);
-                      setReaderEngine('stream');
-                    }}
-                    className={`px-3 py-1.5 rounded-lg font-black cursor-pointer transition-colors flex items-center gap-1.5 ${
-                      readerEngine === 'stream'
-                        ? 'bg-emerald-600 text-white shadow-xs'
-                        : 'text-emerald-300 hover:text-white'
-                    }`}
-                    title="Streaming Per Halaman 64KB (Sangat cepat untuk file PDF besar 20MB–200MB)"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                    <span>Streaming Cepat ⚡</span>
-                  </button>
-                )}
-
+            {/* Right: Compact Viewer Switcher + Clean Action Buttons */}
+            <div className="flex items-center gap-2 shrink-0">
+              {/* Segmented Viewer Mode Switcher */}
+              <div className="hidden md:inline-flex items-center bg-slate-900/90 p-0.5 rounded-lg border border-slate-800 text-[11px]">
                 <button
                   type="button"
                   onClick={() => {
                     setIframeErrorOccurred(false);
-                    setIframeLoading(true);
-                    setReaderEngine('gview');
+                    setReaderEngine('stream');
                   }}
-                  className={`px-3 py-1.5 rounded-lg font-black cursor-pointer transition-colors flex items-center gap-1.5 ${
-                    readerEngine === 'gview'
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'text-blue-300 hover:text-white'
+                  className={`h-7 px-2.5 rounded-md font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                    readerEngine === 'stream'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-400 hover:text-white'
                   }`}
-                  title="Gunakan Google Drive / Google Docs Viewer"
+                  title="Penampil baca cepat per halaman (optimal untuk semua ukuran PDF, termasuk file besar)"
                 >
-                  <span>{getDriveFileId(readingBook) ? 'Drive Preview ⚡' : 'Google Viewer'}</span>
+                  Baca Cepat
                 </button>
 
                 <button
@@ -3970,14 +4049,14 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                     setIframeLoading(true);
                     setReaderEngine('native');
                   }}
-                  className={`px-2.5 py-1.5 rounded-lg font-bold cursor-pointer transition-colors ${
+                  className={`h-7 px-2.5 rounded-md font-semibold cursor-pointer transition-colors whitespace-nowrap ${
                     readerEngine === 'native'
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'text-slate-300 hover:text-white'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-400 hover:text-white'
                   }`}
-                  title="Gunakan Penampil PDF Browser (HTTP Range Streaming)"
+                  title="Buka dengan penampil PDF bawaan browser"
                 >
-                  Viewer Browser
+                  Browser PDF
                 </button>
 
                 <button
@@ -3985,16 +4064,16 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                   onClick={() => {
                     setIframeErrorOccurred(false);
                     setIframeLoading(true);
-                    setReaderEngine('pdfjs');
+                    setReaderEngine('gview');
                   }}
-                  className={`px-2.5 py-1.5 rounded-lg font-bold cursor-pointer transition-colors hidden sm:inline-flex ${
-                    readerEngine === 'pdfjs'
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'text-slate-300 hover:text-white'
+                  className={`h-7 px-2.5 rounded-md font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                    readerEngine === 'gview'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-400 hover:text-white'
                   }`}
-                  title="Gunakan Mozilla PDF.js Engine"
+                  title={isDriveBook ? 'Buka dengan pratinjau Google Drive' : 'Buka dengan Google Viewer'}
                 >
-                  PDF.js
+                  {isDriveBook ? 'Drive Preview' : 'Google Viewer'}
                 </button>
               </div>
 
@@ -4004,10 +4083,11 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                   download={`${readingBook.title.replace(/[^a-zA-Z0-9_\-\s]/g, '_')}.pdf`}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold transition-colors cursor-pointer shadow-xs"
+                  className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  title="Unduh file PDF ke perangkat"
                 >
-                  <Download className="w-4 h-4" />
-                  <span>Unduh PDF</span>
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Unduh PDF</span>
                 </a>
               )}
 
@@ -4015,39 +4095,58 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                 href={getOriginalReadUrl(readingBook)}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-colors cursor-pointer shadow-xs"
-                title="Buka Link Asli Buku di Tab Baru"
+                className="h-8 w-8 sm:w-auto sm:px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer border border-slate-700/80 whitespace-nowrap shrink-0"
+                title="Buka sumber asli di tab baru"
+                aria-label="Buka sumber asli di tab baru"
               >
-                <ExternalLink className="w-4 h-4" />
-                <span>Buka Link Asli</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Tab Baru</span>
               </a>
 
               <button
-                onClick={() => setIsFullscreenReader((prev) => !prev)}
-                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer hidden sm:flex"
-                title={isFullscreenReader ? 'Kecilkan Layar' : 'Layar Penuh'}
+                type="button"
+                onClick={() => {
+                  const next = !isFullscreenReader;
+                  setIsFullscreenReader(next);
+                  try {
+                    if (next && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+                      document.documentElement.requestFullscreen().catch(() => {});
+                    } else if (!next && document.fullscreenElement && document.exitFullscreen) {
+                      document.exitFullscreen().catch(() => {});
+                    }
+                  } catch {}
+                }}
+                className="h-8 w-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer hidden sm:flex items-center justify-center border border-slate-700/80 shrink-0"
+                title={isFullscreenReader ? 'Keluar Layar Penuh' : 'Layar Penuh'}
+                aria-label={isFullscreenReader ? 'Keluar Layar Penuh' : 'Layar Penuh'}
               >
                 {isFullscreenReader ? (
-                  <Minimize2 className="w-4 h-4" />
+                  <Minimize2 className="w-3.5 h-3.5" />
                 ) : (
-                  <Maximize2 className="w-4 h-4" />
+                  <Maximize2 className="w-3.5 h-3.5" />
                 )}
               </button>
 
               <button
+                type="button"
                 onClick={() => {
-                  setReadingBook(null);
-                  setIsFullscreenReader(false);
+                  try {
+                    if (document.fullscreenElement && document.exitFullscreen) {
+                      document.exitFullscreen().catch(() => {});
+                    }
+                  } catch {}
+                  closeReadingBook();
                 }}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold transition-colors cursor-pointer"
+                className="h-8 px-3 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer border border-slate-700/80 hover:border-rose-500 whitespace-nowrap shrink-0"
+                title="Tutup pembaca (Esc)"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
                 <span>Tutup</span>
               </button>
             </div>
-          </div>
+          </header>
 
-          {/* READER MAIN BODY: TEXT-ONLY FALLBACK MODE OR PDF VIEWER */}
+          {/* READER MAIN BODY: TEXT-ONLY FALLBACK MODE OR FULL-VIEWPORT PDF READER */}
           {readerEngine === 'text' && !isSiswa ? (
             <div className={`flex-1 w-full mx-auto flex flex-col h-full overflow-hidden ${
               isFullscreenReader ? 'max-w-none' : 'max-w-6xl my-2 sm:rounded-2xl shadow-2xl border border-slate-800'
@@ -4361,154 +4460,31 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
               </div>
             </div>
           ) : (
-            /* Embedded PDF Viewer with Fallback Help Banner */
-            <div
-              className={`flex-1 w-full mx-auto bg-slate-800 relative flex flex-col ${
-                isFullscreenReader ? 'max-w-none' : 'max-w-6xl my-2 sm:rounded-2xl overflow-hidden shadow-2xl border border-slate-700'
-              }`}
-            >
-              {/* Alert & Download Bar - Selalu siap jika penampil tidak bisa memuat dokumen */}
-              <div className="bg-gradient-to-r from-amber-600 to-amber-700 text-white px-4 py-2 text-xs font-bold flex flex-wrap items-center justify-between gap-2.5 shadow-md border-b border-amber-800 shrink-0">
-                <div className="flex items-center gap-2 min-w-[260px] flex-1">
-                  <div className="w-6 h-6 rounded-lg bg-black/20 flex items-center justify-center shrink-0">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-200" />
-                  </div>
-                  <span className="text-[11px] sm:text-xs">
-                    Jika buku tidak bisa dibaca atau muncul layar blank: <strong>unduh langsung file bukunya ke perangkat Anda:</strong>
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <a
-                    href={getDownloadPdfUrl(readingBook)}
-                    target="_blank"
-                    rel="noreferrer"
-                    download={`${readingBook.title.replace(/[^a-zA-Z0-9_\-\s]/g, '_')}.pdf`}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5 text-slate-950" />
-                    <span>Unduh File Buku</span>
-                  </a>
-                  <a
-                    href={getOriginalReadUrl(readingBook)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-3 py-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1 transition-all"
-                  >
-                    <span>Buka Sumber Asli</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
-              </div>
-
-              {/* Proactive Troubleshooting Helper Banner (Bantuan Cepat untuk File PDF Besar) */}
-              <div className="bg-slate-900 border-b border-slate-700/80 px-4 py-2 text-xs text-slate-300 flex items-center justify-between gap-3 flex-wrap">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span>
-                    {readerEngine === 'stream' && !getDriveFileId(readingBook) ? (
-                      <>Mode <strong>Streaming Cepat Per Halaman</strong> aktif — file besar tetap terbuka ringan tanpa mengunduh seluruh buku sekaligus.</>
-                    ) : readerEngine === 'gview' ? (
-                      <>Menampilkan buku dengan <strong>{getDriveFileId(readingBook) ? 'Google Drive Preview' : 'Google Viewer'}</strong>. Jika ukuran file &gt;25 MB, gunakan <strong>Streaming Cepat</strong> atau <strong>Viewer Browser</strong>.</>
-                    ) : (
-                      <>Menggunakan penampil alternatif dengan dukungan HTTP Range streaming. Anda bisa berpindah penampil kapan saja.</>
-                    )}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  {!getDriveFileId(readingBook) && readerEngine !== 'stream' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIframeErrorOccurred(false);
-                        setReaderEngine('stream');
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black cursor-pointer transition-colors shrink-0 shadow-xs flex items-center gap-1 text-[11px]"
-                    >
-                      <Sparkles className="w-3 h-3 text-amber-300" />
-                      <span>Streaming Cepat ⚡</span>
-                    </button>
-                  )}
-                  {readerEngine !== 'gview' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIframeErrorOccurred(false);
-                        setIframeLoading(true);
-                        setReaderEngine('gview');
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-black cursor-pointer transition-colors shrink-0 shadow-xs flex items-center gap-1 text-[11px]"
-                    >
-                      <span>{getDriveFileId(readingBook) ? 'Drive Preview' : 'Google Viewer'}</span>
-                    </button>
-                  )}
-                  {readerEngine !== 'native' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIframeErrorOccurred(false);
-                        setIframeLoading(true);
-                        setReaderEngine('native');
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold cursor-pointer transition-colors shrink-0 text-[11px]"
-                    >
-                      Viewer Browser
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Floating Notice if Loading is Detected Slow (> 3.5s) */}
-              {readerSlowNotice && readerEngine !== 'gview' && (
-                <div className="bg-amber-500 text-slate-950 px-4 py-1.5 text-xs font-black flex items-center justify-between gap-2 shadow-md animate-in slide-in-from-top-2">
-                  <div className="flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>Pemuatan dokumen memakan waktu? Klik tombol untuk beralih ke mesin Google Viewer yang lebih ringan & stabil.</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setReaderEngine('gview');
-                      setReaderSlowNotice(false);
-                    }}
-                    className="px-2.5 py-0.5 rounded-md bg-slate-950 text-white text-[11px] font-bold cursor-pointer hover:bg-slate-800 transition-colors shrink-0"
-                  >
-                    Beralih ke Google Viewer Sekarang ⚡
-                  </button>
-                </div>
-              )}
-
-              <div className="flex-1 w-full relative">
+            /* Clean Edge-to-Edge Spacious Reading Stage */
+            <div className="flex-1 w-full h-full relative flex flex-col overflow-hidden bg-[#12161F]">
+              <div className="flex-1 w-full h-full relative overflow-hidden">
                 {/* Fallback Screen for Protected External Sites (like Ebook Sunnah) OR when iframe error occurs */}
                 {(isEbookSunnahBook(readingBook) || iframeErrorOccurred) ? (
-                  <div className="absolute inset-0 bg-slate-900 flex flex-col items-center justify-center p-6 text-center z-10 overflow-y-auto">
-                    <div className="max-w-lg w-full bg-slate-800/95 border border-slate-700 p-6 sm:p-8 rounded-3xl shadow-2xl space-y-5 my-auto">
-                      <div className="w-16 h-16 rounded-2xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center mx-auto shadow-lg">
-                        <Download className="w-8 h-8" />
+                  <div className="absolute inset-0 bg-[#12161F] flex flex-col items-center justify-center p-6 text-center z-10 overflow-y-auto">
+                    <div className="max-w-md w-full bg-[#181D29] border border-slate-800 p-6 sm:p-8 rounded-2xl shadow-2xl space-y-5 my-auto">
+                      <div className="w-12 h-12 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center mx-auto">
+                        <Download className="w-6 h-6" />
                       </div>
 
-                      <div className="space-y-1">
-                        <span className="px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                          Informasi Unduh Buku Digital
-                        </span>
-                        <h3 className="font-black text-base sm:text-lg text-white pt-2 leading-snug">
+                      <div className="space-y-1.5">
+                        <h3 className="font-bold text-base sm:text-lg text-white leading-snug">
                           {readingBook.title}
                         </h3>
-                        <p className="text-xs text-slate-400">
-                          {readingBook.writer} • {readingBook.publisher}
-                        </p>
+                        {cleanMetaParts.length > 0 && (
+                          <p className="text-xs text-slate-400">
+                            {cleanMetaParts.join(' · ')}
+                          </p>
+                        )}
                       </div>
 
-                      <div className="bg-slate-900/80 border border-slate-700/80 p-4 rounded-2xl text-left space-y-2">
-                        <p className="text-xs text-slate-300 leading-relaxed font-semibold">
-                          💡 <strong>Mengapa penampil di dalam aplikasi tidak muncul?</strong>
-                        </p>
-                        <p className="text-[11px] text-slate-400 leading-relaxed">
-                          Situs penyedia e-book (termasuk <em>ebooksunnah.com</em> atau website eksternal) menerapkan aturan keamanan browser (<em>X-Frame-Options: SAMEORIGIN</em>) yang membatasi dokumen ditampilkan di dalam jendela aplikasi.
-                        </p>
-                        <p className="text-[11px] text-emerald-300 leading-relaxed font-bold">
-                          ✓ Anda tetap dapat membaca dan memiliki buku ini secara penuh dengan mengunduhnya langsung ke perangkat Anda melalui tombol di bawah:
-                        </p>
-                      </div>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        Situs penyedia e-book ini membatasi penayangan langsung di dalam jendela aplikasi. Anda tetap dapat membaca secara penuh dengan mengunduh file PDF atau membukanya langsung di tab baru.
+                      </p>
 
                       <div className="space-y-2.5 pt-1">
                         <a
@@ -4516,46 +4492,50 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                           target="_blank"
                           rel="noreferrer"
                           download={`${readingBook.title.replace(/[^a-zA-Z0-9_\-\s]/g, '_')}.pdf`}
-                          className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-2xl font-black text-xs sm:text-sm shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
+                          className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
                         >
                           <Download className="w-4 h-4" />
-                          <span>Unduh File Buku Sekarang</span>
-                          <ExternalLink className="w-3.5 h-3.5 opacity-80" />
+                          <span>Unduh File Buku</span>
                         </a>
 
-                        <div className="flex items-center gap-2 justify-center">
+                        <div className="grid grid-cols-2 gap-2">
                           <a
                             href={getOriginalReadUrl(readingBook)}
                             target="_blank"
                             rel="noreferrer"
-                            className="w-1/2 py-2.5 bg-slate-700 hover:bg-slate-600 text-slate-200 border border-slate-600 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                            className="py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
-                            <span>Buka Sumber Asli ↗</span>
+                            <span>Buka Tab Baru</span>
                           </a>
 
                           <button
                             type="button"
                             onClick={() => {
                               setIframeErrorOccurred(false);
-                              setReaderEngine('gview');
+                              setReaderEngine('stream');
                             }}
-                            className="w-1/2 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                            className="py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                           >
-                            <Sparkles className="w-3.5 h-3.5" />
-                            <span>Coba Google Viewer</span>
+                            <BookOpen className="w-3.5 h-3.5" />
+                            <span>Coba Baca Cepat</span>
                           </button>
                         </div>
                       </div>
                     </div>
                   </div>
-                ) : readerEngine === 'stream' && !getDriveFileId(readingBook) && readingBook.attachment ? (
+                ) : readerEngine === 'stream' && readingBook.attachment ? (
                   <ProgressivePdfReader
                     key={`stream-${readingBook.id}`}
                     pdfUrl={readingBook.attachment}
                     title={readingBook.title}
                     downloadUrl={getDownloadPdfUrl(readingBook)}
                     originalUrl={getOriginalReadUrl(readingBook)}
+                    isDriveFile={isDriveBook}
+                    onAutoFallback={() => {
+                      setIframeLoading(true);
+                      setReaderEngine('gview');
+                    }}
                     onSwitchToGview={() => {
                       setIframeLoading(true);
                       setReaderEngine('gview');
@@ -4568,12 +4548,12 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                 ) : (
                   <div className="w-full h-full relative">
                     {iframeLoading && (
-                      <div className="absolute inset-0 bg-slate-900/90 z-10 flex flex-col items-center justify-center gap-3 p-6 text-center pointer-events-none">
-                        <Loader2 className="w-9 h-9 text-blue-400 animate-spin" />
-                        <div>
-                          <p className="text-sm font-extrabold text-white">Memuat Dokumen Buku...</p>
-                          <p className="text-xs text-slate-400 mt-1">
-                            Streaming bertahap aktif agar buku tetap mudah dan cepat dibuka.
+                      <div className="absolute inset-0 bg-[#12161F]/95 z-10 flex flex-col items-center justify-center gap-3 p-6 text-center pointer-events-none">
+                        <Loader2 className="w-7 h-7 text-blue-400 animate-spin" />
+                        <div className="space-y-1">
+                          <p className="text-sm font-bold text-white">Membuka dokumen buku…</p>
+                          <p className="text-xs text-slate-400">
+                            Mohon tunggu sebentar selagi halaman disiapkan.
                           </p>
                         </div>
                       </div>
@@ -4596,7 +4576,8 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* Modal Import Massal dari Web Lain (Khusus Admin) */}
       {isAdmin && showBulkImportModal && (
