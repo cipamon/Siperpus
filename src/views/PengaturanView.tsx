@@ -1238,14 +1238,15 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
 
                   <button
                     type="button"
-                    onClick={() => handleSelectSiteIconPreset('/apple-touch-icon.png')}
+                    onClick={() => handleSelectSiteIconPreset('/apple-touch-icon-perpus.png')}
                     className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5 ${
+                      formSettings.siteIconUrl === '/apple-touch-icon-perpus.png' ||
                       formSettings.siteIconUrl === '/apple-touch-icon.png'
                         ? 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-200'
                         : 'bg-white border-slate-200 hover:border-slate-300'
                     }`}
                   >
-                    <img src="/apple-touch-icon.png" alt="Preset Apple" className="w-7 h-7 object-contain rounded-md shrink-0" />
+                    <img src="/apple-touch-icon-perpus.png" alt="Preset Apple" className="w-7 h-7 object-contain rounded-md shrink-0" />
                     <div className="overflow-hidden">
                       <p className="font-bold text-[11px] text-slate-800 truncate">Apple Touch</p>
                       <p className="text-[9px] text-slate-500 truncate">180×180 px HD</p>
@@ -1254,14 +1255,15 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
 
                   <button
                     type="button"
-                    onClick={() => handleSelectSiteIconPreset('/pwa-192x192.png')}
+                    onClick={() => handleSelectSiteIconPreset('/pwa-perpus-192x192.png')}
                     className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5 ${
+                      formSettings.siteIconUrl === '/pwa-perpus-192x192.png' ||
                       formSettings.siteIconUrl === '/pwa-192x192.png'
                         ? 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-200'
                         : 'bg-white border-slate-200 hover:border-slate-300'
                     }`}
                   >
-                    <img src="/pwa-192x192.png" alt="Preset PWA" className="w-7 h-7 object-contain rounded-md shrink-0" />
+                    <img src="/pwa-perpus-192x192.png" alt="Preset PWA" className="w-7 h-7 object-contain rounded-md shrink-0" />
                     <div className="overflow-hidden">
                       <p className="font-bold text-[11px] text-slate-800 truncate">PWA 192px</p>
                       <p className="text-[9px] text-slate-500 truncate">Android Ready</p>
@@ -1270,14 +1272,15 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
 
                   <button
                     type="button"
-                    onClick={() => handleSelectSiteIconPreset('/pwa-maskable-512x512.png')}
+                    onClick={() => handleSelectSiteIconPreset('/pwa-perpus-maskable-512x512.png')}
                     className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5 ${
+                      formSettings.siteIconUrl === '/pwa-perpus-maskable-512x512.png' ||
                       formSettings.siteIconUrl === '/pwa-maskable-512x512.png'
                         ? 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-200'
                         : 'bg-white border-slate-200 hover:border-slate-300'
                     }`}
                   >
-                    <img src="/pwa-maskable-512x512.png" alt="Preset 512" className="w-7 h-7 object-contain rounded-md shrink-0" />
+                    <img src="/pwa-perpus-maskable-512x512.png" alt="Preset 512" className="w-7 h-7 object-contain rounded-md shrink-0" />
                     <div className="overflow-hidden">
                       <p className="font-bold text-[11px] text-slate-800 truncate">Maskable 512</p>
                       <p className="text-[9px] text-slate-500 truncate">Ultra HD</p>

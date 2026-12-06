@@ -323,13 +323,30 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
     const settAssetsPayload = (fullShardMap.settings_assets?.exists ? fullShardMap.settings_assets.data?.payload : {}) || {};
     const settAssetsDocUpdatedAtMs = fullShardMap.settings_assets?.exists ? fullShardMap.settings_assets.updatedAtMs : 0;
 
-    // 1. Merge Books & Master Data (protect locked books & authentic covers from stale/unlocked overwrites)
+    // 0. Merge Tombstones (deletedRecords) from all Cloud Firestore shards first so deleted items NEVER resurrect
+    const currentDr = mergeTombstoneMapsServer(currentDb.deletedRecords, {
+      buku: cat.deletedBuku,
+      eksemplar: ex.deletedEksemplar,
+      anggota: mem.deletedAnggota,
+      users: usersPayload.deletedUsers,
+      peminjaman: circ.deletedPeminjaman,
+      pengembalian: circ.deletedPengembalian,
+      denda: circ.deletedDenda,
+      reservasiBuku: circ.deletedReservasiBuku,
+      kunjungan: vis.deletedKunjungan,
+      requestBuku: vis.deletedRequestBuku,
+      ulasanBuku: vis.deletedUlasanBuku,
+    });
+    currentDb.deletedRecords = currentDr;
+
+    // 1. Merge Books & Master Data (protect locked books, newer edits, tombstones & authentic covers)
     const pubBooks = Array.isArray(cat.buku) ? cat.buku : [];
     const localBooks = Array.isArray(currentDb.buku) ? currentDb.buku : [];
     const bookMap = new Map<string, any>();
     const realCoverByTitle = new Map<string, string>();
     for (const lb of localBooks) {
       if (lb && lb.id) {
+        if (isRecordTombstonedServer(lb, currentDr.buku)) continue;
         bookMap.set(lb.id, lb);
         if (isAuthenticCoverUrl(lb.coverUrl)) {
           realCoverByTitle.set(String(lb.judul || '').trim().toLowerCase(), String(lb.coverUrl).trim());
@@ -338,8 +355,9 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
     }
     for (const pb of pubBooks) {
       if (pb && pb.id) {
+        if (isRecordTombstonedServer(pb, currentDr.buku)) continue;
         const existing = bookMap.get(pb.id);
-        let merged = mergeBookRecordSafe(existing, pb);
+        let merged = mergeBookRecordSafe(existing, pb, false);
         const normTitle = String(merged.judul || '').trim().toLowerCase();
         if (!isAuthenticCoverUrl(merged.coverUrl)) {
           const titleCover = realCoverByTitle.get(normTitle);
@@ -352,42 +370,28 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
     }
     currentDb.buku = Array.from(bookMap.values());
 
-    if (Array.isArray(cat.pengarang) && cat.pengarang.length >= (currentDb.pengarang?.length || 0)) {
+    if (Array.isArray(cat.pengarang) && cat.pengarang.length > (currentDb.pengarang?.length || 0)) {
       currentDb.pengarang = cat.pengarang;
     }
-    if (Array.isArray(cat.penerbit) && cat.penerbit.length >= (currentDb.penerbit?.length || 0)) {
+    if (Array.isArray(cat.penerbit) && cat.penerbit.length > (currentDb.penerbit?.length || 0)) {
       currentDb.penerbit = cat.penerbit;
     }
-    if (Array.isArray(cat.kategori) && cat.kategori.length > 0) currentDb.kategori = cat.kategori;
-    if (Array.isArray(cat.subjek) && cat.subjek.length > 0) currentDb.subjek = cat.subjek;
-    if (Array.isArray(cat.rak) && cat.rak.length >= (currentDb.rak?.length || 0)) currentDb.rak = cat.rak;
+    if (Array.isArray(cat.kategori) && cat.kategori.length > (currentDb.kategori?.length || 0)) currentDb.kategori = cat.kategori;
+    if (Array.isArray(cat.subjek) && cat.subjek.length > (currentDb.subjek?.length || 0)) currentDb.subjek = cat.subjek;
+    if (Array.isArray(cat.rak) && cat.rak.length > (currentDb.rak?.length || 0)) currentDb.rak = cat.rak;
 
-    // 2. Merge Circulation (Peminjaman, Pengembalian, Denda, Reservasi) by ID so neither Draft nor Published records are lost
-    const mergeById = (localArr: any[], pubArr: any[]) => {
-      const m = new Map();
-      for (const item of localArr || []) {
-        if (item && item.id) m.set(item.id, item);
-      }
-      for (const item of pubArr || []) {
-        if (item && item.id) {
-          const prev = m.get(item.id) || {};
-          m.set(item.id, { ...prev, ...item });
-        }
-      }
-      return Array.from(m.values());
-    };
-
-    if (Array.isArray(circ.peminjaman) && circ.peminjaman.length > 0) {
-      currentDb.peminjaman = mergeById(currentDb.peminjaman || [], circ.peminjaman);
+    // 2. Merge Circulation (Peminjaman, Pengembalian, Denda, Reservasi) with tombstones & Last-Write-Wins
+    if (Array.isArray(circ.peminjaman) && (circ.peminjaman.length > 0 || Object.keys(currentDr.peminjaman || {}).length > 0)) {
+      currentDb.peminjaman = mergeCollectionWithTombstonesServer(currentDb.peminjaman || [], circ.peminjaman, currentDr.peminjaman, false);
     }
-    if (Array.isArray(circ.pengembalian) && circ.pengembalian.length > 0) {
-      currentDb.pengembalian = mergeById(currentDb.pengembalian || [], circ.pengembalian);
+    if (Array.isArray(circ.pengembalian) && (circ.pengembalian.length > 0 || Object.keys(currentDr.pengembalian || {}).length > 0)) {
+      currentDb.pengembalian = mergeCollectionWithTombstonesServer(currentDb.pengembalian || [], circ.pengembalian, currentDr.pengembalian, false);
     }
-    if (Array.isArray(circ.denda) && circ.denda.length > 0) {
-      currentDb.denda = mergeById(currentDb.denda || [], circ.denda);
+    if (Array.isArray(circ.denda) && (circ.denda.length > 0 || Object.keys(currentDr.denda || {}).length > 0)) {
+      currentDb.denda = mergeCollectionWithTombstonesServer(currentDb.denda || [], circ.denda, currentDr.denda, false);
     }
-    if (Array.isArray(circ.reservasiBuku) && circ.reservasiBuku.length > 0) {
-      currentDb.reservasiBuku = mergeById(currentDb.reservasiBuku || [], circ.reservasiBuku);
+    if (Array.isArray(circ.reservasiBuku) && (circ.reservasiBuku.length > 0 || Object.keys(currentDr.reservasiBuku || {}).length > 0)) {
+      currentDb.reservasiBuku = mergeCollectionWithTombstonesServer(currentDb.reservasiBuku || [], circ.reservasiBuku, currentDr.reservasiBuku, false);
     }
 
     const activeBarcodes = new Set();
@@ -403,20 +407,21 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
       }
     }
 
-    // 3. Merge Exemplars
-    const pubEx = Array.isArray(ex.eksemplar) ? ex.eksemplar : [];
-    const localEx = Array.isArray(currentDb.eksemplar) ? currentDb.eksemplar : [];
-    const exMap = new Map();
-    for (const le of localEx) {
-      if (le && le.id) exMap.set(le.id, le);
-    }
-    for (const pe of pubEx) {
-      if (pe && pe.id) {
-        const existing = exMap.get(pe.id) || {};
-        exMap.set(pe.id, { ...existing, ...pe });
-      }
-    }
-    currentDb.eksemplar = Array.from(exMap.values()).map((e: any) => {
+    // 3. Merge Exemplars (tombstone & Last-Write-Wins aware)
+    const pubEx = (Array.isArray(ex.eksemplar) ? ex.eksemplar : []).filter(
+      (e: any) => !String(e?.createdAt || '').startsWith('2026-10-11T14:09:25')
+    );
+    const localEx = (Array.isArray(currentDb.eksemplar) ? currentDb.eksemplar : []).filter(
+      (e: any) => !String(e?.createdAt || '').startsWith('2026-10-11T14:09:25')
+    );
+    const mergedExList = mergeCollectionWithTombstonesServer(
+      localEx,
+      pubEx,
+      currentDr.eksemplar,
+      false,
+      getExemplarTombstoneKeysServer
+    );
+    currentDb.eksemplar = mergedExList.map((e: any) => {
       const bc = e.barcode || e.id;
       const isBorrowed = activeBarcodes.has(bc) || activeExIds.has(e.id);
       return {
@@ -427,25 +432,34 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
       };
     });
 
-    // 4. Merge Members (Anggota), Kelas & Users (from dedicated users_data shard or legacy members shard)
+    // 4. Merge Members (Anggota), Kelas & Users (tombstone & Last-Write-Wins aware, preserving local member fotos)
     const pubMembers = Array.isArray(mem.anggota) ? mem.anggota : [];
     const localMembers = Array.isArray(currentDb.anggota) ? currentDb.anggota : [];
-    const memMap = new Map();
-    for (const lm of localMembers) {
-      if (lm && lm.id) memMap.set(lm.id, lm);
-    }
-    for (const pm of pubMembers) {
-      if (pm && pm.id) {
-        const existing = memMap.get(pm.id) || {};
-        memMap.set(pm.id, {
-          ...existing,
-          ...pm,
-          foto: pm.foto || existing.foto || '',
-        });
+    const memberFotoLookup = new Map<string, string>();
+    for (const m of [...localMembers, ...pubMembers]) {
+      if (m && m.foto && String(m.foto).trim()) {
+        const f = String(m.foto).trim();
+        if (m.id && !memberFotoLookup.has(m.id)) memberFotoLookup.set(m.id, f);
+        if (m.nisNip && !memberFotoLookup.has(String(m.nisNip).trim().toLowerCase())) {
+          memberFotoLookup.set(String(m.nisNip).trim().toLowerCase(), f);
+        }
       }
     }
-    currentDb.anggota = Array.from(memMap.values());
-    if (Array.isArray(mem.kelas) && mem.kelas.length >= (currentDb.kelas?.length || 0)) {
+    currentDb.anggota = mergeCollectionWithTombstonesServer(
+      localMembers,
+      pubMembers,
+      currentDr.anggota,
+      false,
+      getMemberTombstoneKeysServer
+    ).map((m: any) => ({
+      ...m,
+      foto:
+        (m.foto && String(m.foto).trim()) ||
+        (m.id ? memberFotoLookup.get(m.id) : '') ||
+        (m.nisNip ? memberFotoLookup.get(String(m.nisNip).trim().toLowerCase()) : '') ||
+        '',
+    }));
+    if (Array.isArray(mem.kelas) && mem.kelas.length > (currentDb.kelas?.length || 0)) {
       currentDb.kelas = mem.kelas;
     }
     const cloudUsers = Array.isArray(usersPayload.users)
@@ -453,13 +467,19 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
       : Array.isArray(mem.users)
       ? mem.users
       : [];
-    if (cloudUsers.length > 0) {
-      currentDb.users = mergeById(currentDb.users || [], cloudUsers);
+    if (cloudUsers.length > 0 || Object.keys(currentDr.users || {}).length > 0) {
+      currentDb.users = mergeCollectionWithTombstonesServer(
+        currentDb.users || [],
+        cloudUsers,
+        currentDr.users,
+        false,
+        getUserTombstoneKeysServer
+      );
     }
 
-    // 5. Merge Visits (Kunjungan), Request Buku & Logs by ID so visits from both Draft and Published are preserved
-    if (Array.isArray(vis.kunjungan) && vis.kunjungan.length > 0) {
-      const mergedVisits = mergeById(currentDb.kunjungan || [], vis.kunjungan);
+    // 5. Merge Visits (Kunjungan), Request Buku, Ulasan Buku & Logs with tombstones & Last-Write-Wins
+    if (Array.isArray(vis.kunjungan) && (vis.kunjungan.length > 0 || Object.keys(currentDr.kunjungan || {}).length > 0)) {
+      const mergedVisits = mergeCollectionWithTombstonesServer(currentDb.kunjungan || [], vis.kunjungan, currentDr.kunjungan, false);
       mergedVisits.sort((a: any, b: any) =>
         String(b.createdAt || `${b.tanggal}T${b.waktuMasuk}`).localeCompare(
           String(a.createdAt || `${a.tanggal}T${a.waktuMasuk}`)
@@ -467,12 +487,15 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
       );
       currentDb.kunjungan = mergedVisits;
     }
-    if (Array.isArray(vis.requestBuku) && vis.requestBuku.length > 0) {
-      const mergedReqs = mergeById(currentDb.requestBuku || [], vis.requestBuku);
+    if (Array.isArray(vis.requestBuku) && (vis.requestBuku.length > 0 || Object.keys(currentDr.requestBuku || {}).length > 0)) {
+      const mergedReqs = mergeCollectionWithTombstonesServer(currentDb.requestBuku || [], vis.requestBuku, currentDr.requestBuku, false);
       mergedReqs.sort((a: any, b: any) =>
         String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
       );
       currentDb.requestBuku = mergedReqs;
+    }
+    if (Array.isArray(vis.ulasanBuku) && (vis.ulasanBuku.length > 0 || Object.keys(currentDr.ulasanBuku || {}).length > 0)) {
+      currentDb.ulasanBuku = mergeCollectionWithTombstonesServer(currentDb.ulasanBuku || [], vis.ulasanBuku, currentDr.ulasanBuku, false);
     }
     const pubLogs = Array.isArray(vis.logs) ? vis.logs : [];
     const locLogs = Array.isArray(currentDb.logs) ? currentDb.logs : [];
@@ -1167,6 +1190,13 @@ app.post('/api/db', (req, res) => {
 
     const existing = readDatabase();
     if (existing) {
+      // 0. Gabungkan tombstones (catatan penghapusan) dari server dan payload masuk terlebih dahulu
+      const mergedDeletedRecords = mergeTombstoneMapsServer(
+        existing.deletedRecords,
+        payload.deletedRecords
+      );
+      payload.deletedRecords = mergedDeletedRecords;
+
       const existingBooks = Array.isArray(existing.buku) ? existing.buku.length : 0;
       const incomingBooks = Array.isArray(payload.buku) ? payload.buku.length : 0;
       const existingEx = Array.isArray(existing.eksemplar) ? existing.eksemplar.length : 0;
@@ -1175,19 +1205,21 @@ app.post('/api/db', (req, res) => {
       const incomingClearedAt = Number(payload._clearedAt || 0);
 
       // Protect server database from accidental empty overwrites by an uninitialized/stale client tab
-      // unless the client explicitly triggered a clear/delete (_clearedAt is newer)
+      // unless the client explicitly triggered a clear/delete (_clearedAt is newer) or tombstoned them
       if (
         existingBooks > 0 &&
         incomingBooks === 0 &&
         incomingClearedAt <= existingClearedAt
       ) {
-        payload.buku = existing.buku;
+        payload.buku = (existing.buku || []).filter(
+          (b: any) => b && !isRecordTombstonedServer(b, mergedDeletedRecords.buku)
+        );
       } else if (Array.isArray(existing.buku) && Array.isArray(payload.buku)) {
-        // Protect locked books & authentic photographic covers from stale/unlocked overwrites
         const existingBookById = new Map<string, any>();
         const existingRealCoverByTitle = new Map<string, string>();
         for (const eb of existing.buku) {
           if (eb && eb.id) {
+            if (isRecordTombstonedServer(eb, mergedDeletedRecords.buku)) continue;
             existingBookById.set(eb.id, eb);
           }
           if (eb && isAuthenticCoverUrl(eb.coverUrl)) {
@@ -1195,37 +1227,57 @@ app.post('/api/db', (req, res) => {
             if (eb.judul) existingRealCoverByTitle.set(String(eb.judul).trim().toLowerCase(), c);
           }
         }
-        payload.buku = payload.buku.map((ib: any) => {
-          if (!ib) return ib;
-          const prev = ib.id ? existingBookById.get(ib.id) : undefined;
-          let merged = mergeBookRecordSafe(prev, ib);
+        const mergedBookMap = new Map<string, any>();
+        for (const ib of payload.buku) {
+          if (!ib || !ib.id) continue;
+          if (isRecordTombstonedServer(ib, mergedDeletedRecords.buku)) continue;
+          const prev = existingBookById.get(ib.id);
+          let merged = mergeBookRecordSafe(prev, ib, true);
           if (!isAuthenticCoverUrl(merged.coverUrl) && merged.judul) {
             const titleCover = existingRealCoverByTitle.get(String(merged.judul).trim().toLowerCase());
             if (titleCover) merged = { ...merged, coverUrl: titleCover };
           }
-          return merged;
-        });
+          mergedBookMap.set(ib.id, merged);
+        }
+        // Pertahankan buku di server yang tidak di-tombstone (mencegah tab lama tanpa buku baru menghapus buku yang baru ditambah tab lain)
+        for (const [id, eb] of existingBookById.entries()) {
+          if (!mergedBookMap.has(id) && !isRecordTombstonedServer(eb, mergedDeletedRecords.buku)) {
+            mergedBookMap.set(id, eb);
+          }
+        }
+        payload.buku = Array.from(mergedBookMap.values());
       }
+
       if (
         existingEx > 0 &&
         incomingEx === 0 &&
         incomingClearedAt <= existingClearedAt
       ) {
-        payload.eksemplar = existing.eksemplar;
-      } else if (
-        Array.isArray(payload.eksemplar) &&
-        payload.eksemplar.length > 2015 &&
-        payload.eksemplar.some((e: any) => String(e?.createdAt || '').startsWith('2026-10-11T14:09:25'))
-      ) {
-        payload.eksemplar = payload.eksemplar.filter(
+        payload.eksemplar = (existing.eksemplar || []).filter(
+          (e: any) => e && !isRecordTombstonedServer(e, mergedDeletedRecords.eksemplar, getExemplarTombstoneKeysServer(e))
+        );
+      } else if (Array.isArray(existing.eksemplar) && Array.isArray(payload.eksemplar)) {
+        const cleanExistingEx = existing.eksemplar.filter(
           (e: any) => !String(e?.createdAt || '').startsWith('2026-10-11T14:09:25')
+        );
+        const cleanIncomingEx = payload.eksemplar.filter(
+          (e: any) => !String(e?.createdAt || '').startsWith('2026-10-11T14:09:25')
+        );
+        payload.eksemplar = mergeCollectionWithTombstonesServer(
+          cleanExistingEx,
+          cleanIncomingEx,
+          mergedDeletedRecords.eksemplar,
+          true,
+          getExemplarTombstoneKeysServer
         );
       }
 
-      // Protect and preserve existing members (anggota) on the server so they are never lost
+      // Merge members (anggota) with tombstones & Last-Write-Wins while preserving member fotos
       if (Array.isArray(existing.anggota) && existing.anggota.length > 0) {
         if (!Array.isArray(payload.anggota) || payload.anggota.length === 0) {
-          payload.anggota = existing.anggota;
+          payload.anggota = existing.anggota.filter(
+            (a: any) => a && !isRecordTombstonedServer(a, mergedDeletedRecords.anggota, getMemberTombstoneKeysServer(a))
+          );
         } else {
           const existingFotoById = new Map<string, string>();
           const existingFotoByNis = new Map<string, string>();
@@ -1238,7 +1290,13 @@ app.post('/api/db', (req, res) => {
               if (ea.nama) existingFotoByNama.set(String(ea.nama).trim().toLowerCase(), f);
             }
           }
-          payload.anggota = payload.anggota.map((ia: any) => {
+          payload.anggota = mergeCollectionWithTombstonesServer(
+            existing.anggota,
+            payload.anggota,
+            mergedDeletedRecords.anggota,
+            true,
+            getMemberTombstoneKeysServer
+          ).map((ia: any) => {
             if (!ia) return ia;
             if (ia.foto && String(ia.foto).trim()) return ia;
             const preserved =
@@ -1251,54 +1309,81 @@ app.post('/api/db', (req, res) => {
         }
       }
 
-      // Merge and preserve operational collections (Kunjungan, Peminjaman, Pengembalian, Denda, Request, Reservasi, Logs)
-      // so neither background saves nor stale client tabs wipe transaction activity
-      const mergeRecordsById = (existingArr: any[], incomingArr: any[]) => {
-        const m = new Map();
-        for (const item of existingArr || []) {
-          const k = item?.id || item?.nomorKunjungan || item?.nomorPeminjaman || item?.username;
-          if (k) m.set(String(k), item);
-        }
-        for (const item of incomingArr || []) {
-          const k = item?.id || item?.nomorKunjungan || item?.nomorPeminjaman || item?.username;
-          if (k) {
-            const prev = m.get(String(k)) || {};
-            m.set(String(k), { ...prev, ...item });
-          }
-        }
-        return Array.from(m.values());
-      };
-
-      if (Array.isArray(existing.kunjungan) && existing.kunjungan.length > 0) {
-        payload.kunjungan = mergeRecordsById(existing.kunjungan, payload.kunjungan || []);
+      // Merge operational collections with tombstones & Last-Write-Wins so deletions stay deleted and newer edits never revert!
+      if (Array.isArray(existing.kunjungan) || Array.isArray(payload.kunjungan)) {
+        payload.kunjungan = mergeCollectionWithTombstonesServer(
+          existing.kunjungan || [],
+          payload.kunjungan || [],
+          mergedDeletedRecords.kunjungan,
+          true
+        );
         payload.kunjungan.sort((a: any, b: any) =>
           String(b.createdAt || `${b.tanggal}T${b.waktuMasuk}`).localeCompare(
             String(a.createdAt || `${a.tanggal}T${a.waktuMasuk}`)
           )
         );
       }
-      if (Array.isArray(existing.peminjaman) && existing.peminjaman.length > 0) {
-        payload.peminjaman = mergeRecordsById(existing.peminjaman, payload.peminjaman || []);
+      if (Array.isArray(existing.peminjaman) || Array.isArray(payload.peminjaman)) {
+        payload.peminjaman = mergeCollectionWithTombstonesServer(
+          existing.peminjaman || [],
+          payload.peminjaman || [],
+          mergedDeletedRecords.peminjaman,
+          true
+        );
       }
-      if (Array.isArray(existing.pengembalian) && existing.pengembalian.length > 0) {
-        payload.pengembalian = mergeRecordsById(existing.pengembalian, payload.pengembalian || []);
+      if (Array.isArray(existing.pengembalian) || Array.isArray(payload.pengembalian)) {
+        payload.pengembalian = mergeCollectionWithTombstonesServer(
+          existing.pengembalian || [],
+          payload.pengembalian || [],
+          mergedDeletedRecords.pengembalian,
+          true
+        );
       }
-      if (Array.isArray(existing.denda) && existing.denda.length > 0) {
-        payload.denda = mergeRecordsById(existing.denda, payload.denda || []);
+      if (Array.isArray(existing.denda) || Array.isArray(payload.denda)) {
+        payload.denda = mergeCollectionWithTombstonesServer(
+          existing.denda || [],
+          payload.denda || [],
+          mergedDeletedRecords.denda,
+          true
+        );
       }
-      if (Array.isArray(existing.requestBuku) && existing.requestBuku.length > 0) {
-        payload.requestBuku = mergeRecordsById(existing.requestBuku, payload.requestBuku || []);
+      if (Array.isArray(existing.requestBuku) || Array.isArray(payload.requestBuku)) {
+        payload.requestBuku = mergeCollectionWithTombstonesServer(
+          existing.requestBuku || [],
+          payload.requestBuku || [],
+          mergedDeletedRecords.requestBuku,
+          true
+        );
       }
-      if (Array.isArray(existing.reservasiBuku) && existing.reservasiBuku.length > 0) {
-        payload.reservasiBuku = mergeRecordsById(existing.reservasiBuku, payload.reservasiBuku || []);
+      if (Array.isArray(existing.reservasiBuku) || Array.isArray(payload.reservasiBuku)) {
+        payload.reservasiBuku = mergeCollectionWithTombstonesServer(
+          existing.reservasiBuku || [],
+          payload.reservasiBuku || [],
+          mergedDeletedRecords.reservasiBuku,
+          true
+        );
+      }
+      if (Array.isArray(existing.ulasanBuku) || Array.isArray(payload.ulasanBuku)) {
+        payload.ulasanBuku = mergeCollectionWithTombstonesServer(
+          existing.ulasanBuku || [],
+          payload.ulasanBuku || [],
+          mergedDeletedRecords.ulasanBuku,
+          true
+        );
       }
       if (Array.isArray(existing.logs) && existing.logs.length > 0) {
-        payload.logs = mergeRecordsById(existing.logs, payload.logs || []);
+        payload.logs = mergeCollectionWithTombstonesServer(existing.logs, payload.logs || [], undefined, true);
         payload.logs.sort((a: any, b: any) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
         payload.logs = payload.logs.slice(0, 1000);
       }
-      if (Array.isArray(existing.users) && existing.users.length > 0) {
-        payload.users = mergeRecordsById(existing.users, payload.users || []);
+      if (Array.isArray(existing.users) || Array.isArray(payload.users)) {
+        payload.users = mergeCollectionWithTombstonesServer(
+          existing.users || [],
+          payload.users || [],
+          mergedDeletedRecords.users,
+          true,
+          getUserTombstoneKeysServer
+        );
       }
 
       // Sinkronisasi Pengaturan Dua Arah Terpadu (Anti-Reset):
@@ -1496,7 +1581,153 @@ function isAuthenticCoverUrl(url?: string | null): boolean {
   return lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('data:image/') || lower.startsWith('/');
 }
 
-function mergeBookRecordSafe(existing: any, incoming: any): any {
+function mergeSingleTombstoneMapServer(
+  a?: Record<string, any>,
+  b?: Record<string, any>
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  const absorb = (src?: Record<string, any>) => {
+    if (!src || typeof src !== 'object') return;
+    for (const [k, v] of Object.entries(src)) {
+      const ts = Number(v || 0);
+      if (k && Number.isFinite(ts) && ts > 0) {
+        out[k] = Math.max(out[k] || 0, ts);
+      }
+    }
+  };
+  absorb(a);
+  absorb(b);
+  const entries = Object.entries(out);
+  if (entries.length > 5000) {
+    entries.sort((x, y) => y[1] - x[1]);
+    return Object.fromEntries(entries.slice(0, 5000));
+  }
+  return out;
+}
+
+function mergeTombstoneMapsServer(
+  a?: Record<string, any>,
+  b?: Record<string, any>
+): Record<string, Record<string, number>> {
+  const cols = new Set<string>([
+    ...Object.keys(a && typeof a === 'object' ? a : {}),
+    ...Object.keys(b && typeof b === 'object' ? b : {}),
+  ]);
+  const res: Record<string, Record<string, number>> = {};
+  cols.forEach((col) => {
+    const merged = mergeSingleTombstoneMapServer(a?.[col], b?.[col]);
+    if (Object.keys(merged).length > 0) {
+      res[col] = merged;
+    }
+  });
+  return res;
+}
+
+function getRecordTimestampMsServer(item: any): number {
+  if (!item || typeof item !== 'object') return 0;
+  const parseIso = (val: any): number => {
+    if (!val) return 0;
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    const ms = Date.parse(String(val));
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  return Math.max(
+    parseIso(item.updatedAt),
+    parseIso(item.infoLockedAt),
+    parseIso(item.createdAt),
+    parseIso(item.tanggalBayar)
+  );
+}
+
+function getRecordKeyServer(item: any): string {
+  return String(item?.id || item?.nomorKunjungan || item?.nomorPeminjaman || item?.username || '').trim();
+}
+
+function isRecordTombstonedServer(
+  item: any,
+  deletedMap?: Record<string, number>,
+  extraKeys?: string[]
+): boolean {
+  if (!item || !deletedMap || typeof deletedMap !== 'object') return false;
+  const itemTime = getRecordTimestampMsServer(item);
+  const keysToCheck: string[] = [];
+  const primary = getRecordKeyServer(item);
+  if (primary) keysToCheck.push(primary);
+  if (item.id && String(item.id) !== primary) keysToCheck.push(String(item.id));
+  if (extraKeys && extraKeys.length > 0) {
+    for (const ek of extraKeys) {
+      if (ek) keysToCheck.push(ek);
+    }
+  }
+  for (const k of keysToCheck) {
+    const deletedAt = Number(deletedMap[k] || 0);
+    if (deletedAt > 0 && deletedAt >= itemTime) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getMemberTombstoneKeysServer(m: any): string[] {
+  const keys: string[] = [];
+  if (m?.id) keys.push(String(m.id));
+  if (m?.nisNip && String(m.nisNip).trim()) keys.push(`nis:${String(m.nisNip).trim().toLowerCase()}`);
+  if (m?.nama && String(m.nama).trim()) keys.push(`nama:${String(m.nama).trim().toLowerCase()}`);
+  return keys;
+}
+
+function getUserTombstoneKeysServer(u: any): string[] {
+  const keys: string[] = [];
+  if (u?.id) keys.push(String(u.id));
+  if (u?.username && String(u.username).trim()) keys.push(`uname:${String(u.username).trim().toLowerCase()}`);
+  if (u?.anggotaId && String(u.anggotaId).trim()) keys.push(`anggota:${String(u.anggotaId).trim()}`);
+  return keys;
+}
+
+function getExemplarTombstoneKeysServer(e: any): string[] {
+  const keys: string[] = [];
+  if (e?.id) keys.push(String(e.id));
+  if (e?.barcode && String(e.barcode).trim()) keys.push(`bc:${String(e.barcode).trim()}`);
+  return keys;
+}
+
+function mergeCollectionWithTombstonesServer(
+  existingArr: any[] = [],
+  incomingArr: any[] = [],
+  deletedMap?: Record<string, number>,
+  preferIncomingOnTie: boolean = true,
+  extraKeyFn?: (item: any) => string[]
+): any[] {
+  const m = new Map<string, any>();
+  for (const item of existingArr || []) {
+    const k = getRecordKeyServer(item);
+    if (!k) continue;
+    if (isRecordTombstonedServer(item, deletedMap, extraKeyFn ? extraKeyFn(item) : undefined)) continue;
+    m.set(k, item);
+  }
+  for (const item of incomingArr || []) {
+    const k = getRecordKeyServer(item);
+    if (!k) continue;
+    if (isRecordTombstonedServer(item, deletedMap, extraKeyFn ? extraKeyFn(item) : undefined)) continue;
+    const prev = m.get(k);
+    if (!prev) {
+      m.set(k, item);
+    } else {
+      const prevTime = getRecordTimestampMsServer(prev);
+      const incTime = getRecordTimestampMsServer(item);
+      if (incTime > prevTime) {
+        m.set(k, { ...prev, ...item });
+      } else if (prevTime > incTime) {
+        m.set(k, { ...item, ...prev });
+      } else {
+        m.set(k, preferIncomingOnTie ? { ...prev, ...item } : { ...item, ...prev });
+      }
+    }
+  }
+  return Array.from(m.values());
+}
+
+function mergeBookRecordSafe(existing: any, incoming: any, preferIncomingOnTie: boolean = true): any {
   if (!existing) return incoming;
   if (!incoming) return existing;
 
@@ -1506,8 +1737,8 @@ function mergeBookRecordSafe(existing: any, incoming: any): any {
     return Number.isFinite(ms) ? ms : 0;
   };
 
-  const existingTime = Math.max(parseTime(existing.updatedAt), parseTime(existing.infoLockedAt));
-  const incomingTime = Math.max(parseTime(incoming.updatedAt), parseTime(incoming.infoLockedAt));
+  const existingTime = Math.max(parseTime(existing.updatedAt), parseTime(existing.infoLockedAt), parseTime(existing.createdAt));
+  const incomingTime = Math.max(parseTime(incoming.updatedAt), parseTime(incoming.infoLockedAt), parseTime(incoming.createdAt));
 
   const existingRealCover = isAuthenticCoverUrl(existing.coverUrl) ? String(existing.coverUrl).trim() : '';
   const incomingRealCover = isAuthenticCoverUrl(incoming.coverUrl) ? String(incoming.coverUrl).trim() : '';
@@ -1529,7 +1760,7 @@ function mergeBookRecordSafe(existing: any, incoming: any): any {
   }
 
   // Incoming explicitly locked and newer/equal -> accept incoming while keeping real cover
-  if (incoming.infoLocked && (!existing.infoLocked || incomingTime >= existingTime)) {
+  if (incoming.infoLocked && (!existing.infoLocked || incomingTime > existingTime || (incomingTime === existingTime && preferIncomingOnTie))) {
     return {
       ...existing,
       ...incoming,
@@ -1540,7 +1771,7 @@ function mergeBookRecordSafe(existing: any, incoming: any): any {
 
   // Both locked -> keep newer locked record while never losing real cover
   if (existing.infoLocked && incoming.infoLocked) {
-    if (existingTime > incomingTime) {
+    if (existingTime > incomingTime || (existingTime === incomingTime && !preferIncomingOnTie)) {
       return {
         ...existing,
         coverUrl: existingRealCover || incomingRealCover || existing.coverUrl || '',
@@ -1556,12 +1787,12 @@ function mergeBookRecordSafe(existing: any, incoming: any): any {
   }
 
   // Both unlocked (or incoming is explicitly newer unlock) -> prefer newer timestamp + preserve real cover
-  if (existingTime > incomingTime) {
+  if (existingTime > incomingTime || (existingTime === incomingTime && !preferIncomingOnTie)) {
     return {
       ...incoming,
       ...existing,
       coverUrl: existingRealCover || incomingRealCover || existing.coverUrl || incoming.coverUrl || '',
-      coverSource: bestCoverSource,
+      coverSource: existingRealCover ? existing.coverSource || incoming.coverSource : bestCoverSource,
     };
   }
 
@@ -7392,6 +7623,55 @@ async function startServer() {
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
+
+    // Serve a zero-WebSocket /@vite/client shim when HMR/WS is disabled so CSS
+    // style injection works cleanly without opening failing WebSockets on port 24678.
+    app.get('/@vite/client', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url) {
+  return url;
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+    });
+
     app.use(vite.middlewares);
 
     // Fallback handler for SPA in development

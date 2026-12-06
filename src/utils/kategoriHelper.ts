@@ -429,18 +429,19 @@ export function resolveBookKategoriId(
   // If the category matches a specific standard category (other than generic 'KAT-01' when misclassified),
   // check if it's already accurate
   if (currentKat && currentKat.nama && targetId) {
+    // Selalu hormati kategori yang sudah dikunci atau dipilih secara eksplisit oleh pustakawan
+    if (book.infoLocked || book.updatedAt) {
+      return targetId;
+    }
     const ddc = String(book.klasifikasiDdc || '').trim();
-    // If it was marked as Buku Teks Pelajaran but DDC is 800 (Novel) or 500 (Sains), auto-reclassify
+    // Hanya reklasifikasi otomatis jika masih data awal tanpa updatedAt dan DDC bertentangan
     if (
       currentKat.nama.toLowerCase().includes('teks') &&
       (ddc.startsWith('8') || ddc.startsWith('5') || ddc.startsWith('9') || ddc.startsWith('3') || ddc.startsWith('2') || ddc.startsWith('4') || ddc.startsWith('6') || ddc.startsWith('7'))
     ) {
       return classifyBookDetails(book).kategoriId;
     }
-    // If the category is valid standard category
-    if (STANDARD_KATEGORI.some((sk) => sk.id === targetId && sk.nama === currentKat.nama)) {
-      return targetId;
-    }
+    return targetId;
   }
 
   return classifyBookDetails(book).kategoriId;

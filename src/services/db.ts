@@ -359,6 +359,7 @@ export interface DatabaseState {
   ulasanBuku: UlasanBuku[];
   chatPesan?: ChatPesan[];
   logs: LogAktivitas[];
+  deletedRecords?: Record<string, Record<string, number>>;
   isDemoData: boolean;
 }
 
@@ -1236,23 +1237,276 @@ class DatabaseService {
     }
   }
 
+  private ensureDeletedRecords(targetState?: DatabaseState): Record<string, Record<string, number>> {
+    const st = targetState || this.state;
+    if (!st.deletedRecords || typeof st.deletedRecords !== 'object') {
+      st.deletedRecords = {};
+    }
+    return st.deletedRecords;
+  }
+
+  private mergeSingleTombstoneMap(
+    a?: Record<string, number>,
+    b?: Record<string, number>
+  ): Record<string, number> {
+    const out: Record<string, number> = {};
+    if (a && typeof a === 'object') {
+      for (const [k, v] of Object.entries(a)) {
+        const ts = Number(v || 0);
+        if (k && Number.isFinite(ts) && ts > 0) {
+          out[k] = Math.max(out[k] || 0, ts);
+        }
+      }
+    }
+    if (b && typeof b === 'object') {
+      for (const [k, v] of Object.entries(b)) {
+        const ts = Number(v || 0);
+        if (k && Number.isFinite(ts) && ts > 0) {
+          out[k] = Math.max(out[k] || 0, ts);
+        }
+      }
+    }
+    // Cap at 5000 most recent tombstones per collection to keep payloads fast
+    const entries = Object.entries(out);
+    if (entries.length > 5000) {
+      entries.sort((x, y) => y[1] - x[1]);
+      return Object.fromEntries(entries.slice(0, 5000));
+    }
+    return out;
+  }
+
+  private mergeTombstoneMaps(
+    a?: Record<string, Record<string, number>>,
+    b?: Record<string, Record<string, number>>
+  ): Record<string, Record<string, number>> {
+    const collections = new Set<string>([
+      ...Object.keys(a && typeof a === 'object' ? a : {}),
+      ...Object.keys(b && typeof b === 'object' ? b : {}),
+    ]);
+    const result: Record<string, Record<string, number>> = {};
+    collections.forEach((col) => {
+      const merged = this.mergeSingleTombstoneMap(a?.[col], b?.[col]);
+      if (Object.keys(merged).length > 0) {
+        result[col] = merged;
+      }
+    });
+    return result;
+  }
+
+  private markRecordDeleted(collection: string, keys: string | string[], deletedAtMs: number = Date.now()): void {
+    const dr = this.ensureDeletedRecords();
+    if (!dr[collection] || typeof dr[collection] !== 'object') {
+      dr[collection] = {};
+    }
+    const list = Array.isArray(keys) ? keys : [keys];
+    for (const rawKey of list) {
+      const key = String(rawKey || '').trim();
+      if (key) {
+        dr[collection][key] = Math.max(dr[collection][key] || 0, deletedAtMs);
+      }
+    }
+    const entries = Object.entries(dr[collection]);
+    if (entries.length > 5000) {
+      entries.sort((x, y) => y[1] - x[1]);
+      dr[collection] = Object.fromEntries(entries.slice(0, 5000));
+    }
+  }
+
+  private getRecordTimestampMs(item: any): number {
+    if (!item || typeof item !== 'object') return 0;
+    const parseIso = (val: any): number => {
+      if (!val) return 0;
+      if (typeof val === 'number' && Number.isFinite(val)) return val;
+      const ms = Date.parse(String(val));
+      return Number.isFinite(ms) ? ms : 0;
+    };
+    return Math.max(
+      parseIso(item.updatedAt),
+      parseIso(item.infoLockedAt),
+      parseIso(item.createdAt),
+      parseIso(item.tanggalBayar)
+    );
+  }
+
+  private getRecordKey(item: any): string {
+    return String(item?.id || item?.nomorKunjungan || item?.nomorPeminjaman || item?.username || '').trim();
+  }
+
+  private isRecordTombstoned(
+    item: any,
+    deletedMap?: Record<string, number>,
+    extraKeys?: string[]
+  ): boolean {
+    if (!item || !deletedMap || typeof deletedMap !== 'object') return false;
+    const itemTime = this.getRecordTimestampMs(item);
+    const keysToCheck: string[] = [];
+    const primary = this.getRecordKey(item);
+    if (primary) keysToCheck.push(primary);
+    if (item.id && String(item.id) !== primary) keysToCheck.push(String(item.id));
+    if (extraKeys && extraKeys.length > 0) {
+      for (const ek of extraKeys) {
+        if (ek) keysToCheck.push(ek);
+      }
+    }
+    for (const k of keysToCheck) {
+      const deletedAt = Number(deletedMap[k] || 0);
+      if (deletedAt > 0 && deletedAt >= itemTime) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private getMemberTombstoneKeys(m: Partial<Anggota>): string[] {
+    const keys: string[] = [];
+    if (m.id) keys.push(String(m.id));
+    if (m.nisNip && m.nisNip.trim()) keys.push(`nis:${m.nisNip.trim().toLowerCase()}`);
+    if (m.nama && m.nama.trim()) keys.push(`nama:${m.nama.trim().toLowerCase()}`);
+    return keys;
+  }
+
+  private getUserTombstoneKeys(u: Partial<User>): string[] {
+    const keys: string[] = [];
+    if (u.id) keys.push(String(u.id));
+    if (u.username && u.username.trim()) keys.push(`uname:${u.username.trim().toLowerCase()}`);
+    if (u.anggotaId && u.anggotaId.trim()) keys.push(`anggota:${u.anggotaId.trim()}`);
+    return keys;
+  }
+
+  private getExemplarTombstoneKeys(e: Partial<Eksemplar>): string[] {
+    const keys: string[] = [];
+    if (e.id) keys.push(String(e.id));
+    if (e.barcode && e.barcode.trim()) keys.push(`bc:${e.barcode.trim()}`);
+    return keys;
+  }
+
   public mergeCollectionsById<T extends { id?: string; nomorKunjungan?: string; nomorPeminjaman?: string; username?: string }>(
     localList: T[] = [],
-    incomingList: T[] = []
+    incomingList: T[] = [],
+    deletedMap?: Record<string, number>,
+    preferIncomingOnTie: boolean = true,
+    extraKeyFn?: (item: T) => string[]
   ): T[] {
     const map = new Map<string, T>();
     for (const item of localList || []) {
-      const key = item?.id || item?.nomorKunjungan || item?.nomorPeminjaman || item?.username;
-      if (key) map.set(String(key), item);
+      const key = this.getRecordKey(item);
+      if (!key) continue;
+      if (this.isRecordTombstoned(item, deletedMap, extraKeyFn ? extraKeyFn(item) : undefined)) continue;
+      map.set(key, item);
     }
     for (const item of incomingList || []) {
-      const key = item?.id || item?.nomorKunjungan || item?.nomorPeminjaman || item?.username;
-      if (key) {
-        const existing = map.get(String(key));
-        map.set(String(key), { ...(existing || {}), ...item });
+      const key = this.getRecordKey(item);
+      if (!key) continue;
+      if (this.isRecordTombstoned(item, deletedMap, extraKeyFn ? extraKeyFn(item) : undefined)) continue;
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, item);
+      } else {
+        const existingTime = this.getRecordTimestampMs(existing);
+        const incomingTime = this.getRecordTimestampMs(item);
+        if (incomingTime > existingTime) {
+          map.set(key, { ...existing, ...item });
+        } else if (existingTime > incomingTime) {
+          map.set(key, { ...item, ...existing });
+        } else {
+          map.set(key, preferIncomingOnTie ? { ...existing, ...item } : { ...item, ...existing });
+        }
       }
     }
     return Array.from(map.values());
+  }
+
+  private mergeBooksCollection(
+    localList: Buku[] = [],
+    incomingList: Buku[] = [],
+    deletedMap?: Record<string, number>,
+    preferIncomingOnTie: boolean = true
+  ): Buku[] {
+    const bookMap = new Map<string, Buku>();
+    const realCoverByTitle = new Map<string, string>();
+    for (const b of localList || []) {
+      if (!b || !b.id) continue;
+      if (this.isRecordTombstoned(b, deletedMap)) continue;
+      bookMap.set(b.id, b);
+      if (hasRealBookCover(b.coverUrl)) {
+        realCoverByTitle.set((b.judul || '').trim().toLowerCase(), (b.coverUrl || '').trim());
+      }
+    }
+    for (const pb of incomingList || []) {
+      if (!pb || !pb.id) continue;
+      if (this.isRecordTombstoned(pb, deletedMap)) continue;
+      if (hasRealBookCover(pb.coverUrl)) {
+        const titleKey = (pb.judul || '').trim().toLowerCase();
+        if (!realCoverByTitle.has(titleKey)) {
+          realCoverByTitle.set(titleKey, (pb.coverUrl || '').trim());
+        }
+      }
+      const existing = bookMap.get(pb.id);
+      let merged = this.mergeSingleBookRecord(existing, pb, preferIncomingOnTie);
+      if (!hasRealBookCover(merged.coverUrl)) {
+        const titleCover = realCoverByTitle.get((merged.judul || '').trim().toLowerCase());
+        if (titleCover) merged = { ...merged, coverUrl: titleCover };
+      }
+      bookMap.set(pb.id, merged);
+    }
+    return Array.from(bookMap.values());
+  }
+
+  private mergeMembersCollection(
+    localList: Anggota[] = [],
+    incomingList: Anggota[] = [],
+    deletedMap?: Record<string, number>,
+    preferIncomingOnTie: boolean = true
+  ): Anggota[] {
+    const fotoMap = new Map<string, string>();
+    const collectFoto = (a: Anggota) => {
+      if (a && a.foto && a.foto.trim()) {
+        const f = a.foto.trim();
+        if (a.id) fotoMap.set(a.id, f);
+        if (a.nisNip) fotoMap.set(a.nisNip.trim().toLowerCase(), f);
+        if (a.nama) fotoMap.set(a.nama.trim().toLowerCase(), f);
+      }
+    };
+    (localList || []).forEach(collectFoto);
+    (incomingList || []).forEach(collectFoto);
+
+    const merged = this.mergeCollectionsById<Anggota>(
+      localList,
+      incomingList,
+      deletedMap,
+      preferIncomingOnTie,
+      (m) => this.getMemberTombstoneKeys(m)
+    );
+    return merged.map((a) => ({
+      ...a,
+      foto:
+        (a.foto && a.foto.trim()) ||
+        fotoMap.get(a.id) ||
+        (a.nisNip ? fotoMap.get(a.nisNip.trim().toLowerCase()) : '') ||
+        (a.nama ? fotoMap.get(a.nama.trim().toLowerCase()) : '') ||
+        '',
+    }));
+  }
+
+  private mergeExemplarsCollection(
+    localList: Eksemplar[] = [],
+    incomingList: Eksemplar[] = [],
+    deletedMap?: Record<string, number>,
+    preferIncomingOnTie: boolean = true
+  ): Eksemplar[] {
+    const cleanIncoming = (incomingList || []).filter(
+      (e) => !String(e?.createdAt || '').startsWith('2026-10-11T14:09:25')
+    );
+    const cleanLocal = (localList || []).filter(
+      (e) => !String(e?.createdAt || '').startsWith('2026-10-11T14:09:25')
+    );
+    return this.mergeCollectionsById<Eksemplar>(
+      cleanLocal,
+      cleanIncoming,
+      deletedMap,
+      preferIncomingOnTie,
+      (e) => this.getExemplarTombstoneKeys(e)
+    );
   }
 
   private async initIndexedDbBackup() {
@@ -1260,16 +1514,15 @@ class DatabaseService {
     if (idbSaved && idbSaved.state) {
       const idbRevision = Number(idbSaved.revision || 0);
       const isIdbNewer = idbRevision > this.stateRevision;
-      const idbBooks = Array.isArray(idbSaved.state.buku) ? idbSaved.state.buku.length : 0;
-      const idbEx = Array.isArray(idbSaved.state.eksemplar) ? idbSaved.state.eksemplar.length : 0;
-      const idbMembers = Array.isArray(idbSaved.state.anggota) ? idbSaved.state.anggota.length : 0;
-
-      const curBooks = this.state.buku.length;
-      const curEx = this.state.eksemplar.length;
-      const curMembers = this.state.anggota.length;
 
       const localSettingsTime = Number(this.state.settings?._settingsUpdatedAt || 0);
       const idbSettingsTime = Number(idbSaved.state.settings?._settingsUpdatedAt || 0);
+
+      // Gabungkan tombstones (catatan penghapusan) dari LocalStorage dan IndexedDB terlebih dahulu
+      const mergedDeletedRecords = this.mergeTombstoneMaps(
+        this.state.deletedRecords,
+        idbSaved.state.deletedRecords
+      );
 
       // Selalu prioritaskan pengaturan yang paling mutakhir
       const resolvedSettings: Settings = {
@@ -1278,36 +1531,102 @@ class DatabaseService {
         _settingsUpdatedAt: Math.max(localSettingsTime, idbSettingsTime),
       };
 
-      if (
-        isIdbNewer ||
-        idbBooks > curBooks ||
-        idbEx > curEx ||
-        idbMembers > curMembers ||
-        idbSettingsTime > localSettingsTime ||
-        (Array.isArray(idbSaved.state.kunjungan) && idbSaved.state.kunjungan.length > this.state.kunjungan.length) ||
-        (Array.isArray(idbSaved.state.peminjaman) && idbSaved.state.peminjaman.length > this.state.peminjaman.length)
-      ) {
-        const currentLoggedIn = this.state.currentUser;
+      const mergedBuku = this.mergeBooksCollection(
+        this.state.buku,
+        idbSaved.state.buku || [],
+        mergedDeletedRecords.buku,
+        isIdbNewer
+      );
+      const mergedEksemplar = this.mergeExemplarsCollection(
+        this.state.eksemplar,
+        idbSaved.state.eksemplar || [],
+        mergedDeletedRecords.eksemplar,
+        isIdbNewer
+      );
+      const mergedAnggota = this.mergeMembersCollection(
+        this.state.anggota,
+        idbSaved.state.anggota || [],
+        mergedDeletedRecords.anggota,
+        isIdbNewer
+      );
+      const mergedUsers = this.mergeCollectionsById(
+        this.state.users,
+        idbSaved.state.users || [],
+        mergedDeletedRecords.users,
+        isIdbNewer,
+        (u) => this.getUserTombstoneKeys(u)
+      );
+      const mergedKunjungan = this.mergeCollectionsById(
+        this.state.kunjungan,
+        idbSaved.state.kunjungan || [],
+        mergedDeletedRecords.kunjungan,
+        isIdbNewer
+      );
+      const mergedPeminjaman = this.mergeCollectionsById(
+        this.state.peminjaman,
+        idbSaved.state.peminjaman || [],
+        mergedDeletedRecords.peminjaman,
+        isIdbNewer
+      );
+      const mergedPengembalian = this.mergeCollectionsById(
+        this.state.pengembalian,
+        idbSaved.state.pengembalian || [],
+        mergedDeletedRecords.pengembalian,
+        isIdbNewer
+      );
+      const mergedDenda = this.mergeCollectionsById(
+        this.state.denda,
+        idbSaved.state.denda || [],
+        mergedDeletedRecords.denda,
+        isIdbNewer
+      );
+      const mergedRequestBuku = this.mergeCollectionsById(
+        this.state.requestBuku || [],
+        idbSaved.state.requestBuku || [],
+        mergedDeletedRecords.requestBuku,
+        isIdbNewer
+      );
+      const mergedReservasiBuku = this.mergeCollectionsById(
+        this.state.reservasiBuku || [],
+        idbSaved.state.reservasiBuku || [],
+        mergedDeletedRecords.reservasiBuku,
+        isIdbNewer
+      );
+      const mergedUlasanBuku = this.mergeCollectionsById(
+        this.state.ulasanBuku || [],
+        idbSaved.state.ulasanBuku || [],
+        mergedDeletedRecords.ulasanBuku,
+        isIdbNewer
+      );
+
+      const currentLoggedIn = this.state.currentUser;
+      const nextCandidate = {
+        ...this.state,
+        ...(isIdbNewer ? idbSaved.state : {}),
+        deletedRecords: mergedDeletedRecords,
+        settings: resolvedSettings,
+        buku: mergedBuku,
+        eksemplar: mergedEksemplar,
+        anggota: mergedAnggota,
+        users: mergedUsers,
+        kunjungan: mergedKunjungan,
+        peminjaman: mergedPeminjaman,
+        pengembalian: mergedPengembalian,
+        denda: mergedDenda,
+        requestBuku: mergedRequestBuku,
+        reservasiBuku: mergedReservasiBuku,
+        ulasanBuku: mergedUlasanBuku,
+        logs: this.mergeCollectionsById(this.state.logs, idbSaved.state.logs || [], undefined, isIdbNewer),
+        currentUser: currentLoggedIn,
+      };
+
+      const prevFingerprint = this.computeShardFingerprint({ ...this.state, currentUser: null });
+      const nextSanitized = this.sanitizeState(nextCandidate);
+      const nextFingerprint = this.computeShardFingerprint({ ...nextSanitized, currentUser: null });
+
+      if (isIdbNewer || nextFingerprint !== prevFingerprint) {
         this.stateRevision = Math.max(this.stateRevision, idbRevision);
-        this.state = this.sanitizeState({
-          ...this.state,
-          ...idbSaved.state,
-          settings: resolvedSettings,
-          buku: idbBooks >= curBooks ? idbSaved.state.buku : this.state.buku,
-          eksemplar:
-            idbEx >= curEx && !(idbEx > 2015 && idbSaved.state.eksemplar?.[2015]?.createdAt?.startsWith('2026-10-11T14:09:25'))
-              ? idbSaved.state.eksemplar
-              : this.state.eksemplar,
-          anggota: idbMembers >= curMembers ? idbSaved.state.anggota : this.state.anggota,
-          kunjungan: this.mergeCollectionsById(this.state.kunjungan, idbSaved.state.kunjungan),
-          peminjaman: this.mergeCollectionsById(this.state.peminjaman, idbSaved.state.peminjaman),
-          pengembalian: this.mergeCollectionsById(this.state.pengembalian, idbSaved.state.pengembalian),
-          denda: this.mergeCollectionsById(this.state.denda, idbSaved.state.denda),
-          requestBuku: this.mergeCollectionsById(this.state.requestBuku, idbSaved.state.requestBuku),
-          reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku, idbSaved.state.reservasiBuku),
-          logs: this.mergeCollectionsById(this.state.logs, idbSaved.state.logs),
-          currentUser: currentLoggedIn,
-        });
+        this.state = nextSanitized;
         try {
           if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
             localStorage.setItem(SETTINGS_KEY, JSON.stringify(resolvedSettings));
@@ -1455,36 +1774,33 @@ class DatabaseService {
     }
 
     let changed = false;
+    const dr = this.ensureDeletedRecords();
+
+    const absorbTombstones = (col: string, incoming?: unknown) => {
+      if (incoming && typeof incoming === 'object') {
+        const before = JSON.stringify(dr[col] || {});
+        const merged = this.mergeSingleTombstoneMap(dr[col], incoming as Record<string, number>);
+        if (Object.keys(merged).length > 0) {
+          dr[col] = merged;
+        }
+        if (JSON.stringify(dr[col] || {}) !== before) {
+          changed = true;
+        }
+      }
+    };
 
     if (shardId === 'catalog') {
-      if (Array.isArray(payload.buku) && payload.buku.length > 0) {
-        const incomingBooks = payload.buku as Buku[];
-        const bookMap = new Map<string, Buku>();
-        this.state.buku.forEach((b) => {
-          if (b && b.id) bookMap.set(b.id, b);
-        });
-        const prevSize = bookMap.size;
-        incomingBooks.forEach((pb) => {
-          if (pb && pb.id) {
-            const existing = bookMap.get(pb.id);
-            const merged = this.mergeSingleBookRecord(existing, pb);
-            if (
-              !existing ||
-              existing.judul !== merged.judul ||
-              existing.coverUrl !== merged.coverUrl ||
-              existing.tahunTerbit !== merged.tahunTerbit ||
-              existing.kategoriId !== merged.kategoriId ||
-              existing.keterangan !== merged.keterangan ||
-              existing.infoLocked !== merged.infoLocked ||
-              existing.updatedAt !== merged.updatedAt
-            ) {
-              changed = true;
-            }
-            bookMap.set(pb.id, merged);
-          }
-        });
-        if (bookMap.size !== prevSize || changed) {
-          this.state.buku = Array.from(bookMap.values());
+      absorbTombstones('buku', payload.deletedBuku);
+      if (Array.isArray(payload.buku) && (payload.buku.length > 0 || Object.keys(dr.buku || {}).length > 0)) {
+        const prevFp = this.computeShardFingerprint(this.state.buku);
+        const mergedBooks = this.mergeBooksCollection(
+          this.state.buku,
+          payload.buku as Buku[],
+          dr.buku,
+          false // Jangan timpa editan lokal saat timestamp sama
+        );
+        if (this.computeShardFingerprint(mergedBooks) !== prevFp) {
+          this.state.buku = mergedBooks;
           changed = true;
         }
       }
@@ -1496,11 +1812,11 @@ class DatabaseService {
         this.state.penerbit = payload.penerbit as Penerbit[];
         changed = true;
       }
-      if (Array.isArray(payload.kategori) && payload.kategori.length > 0 && payload.kategori.length >= this.state.kategori.length) {
+      if (Array.isArray(payload.kategori) && payload.kategori.length > 0 && payload.kategori.length > this.state.kategori.length) {
         this.state.kategori = payload.kategori as Kategori[];
         changed = true;
       }
-      if (Array.isArray(payload.subjek) && payload.subjek.length > 0 && payload.subjek.length >= this.state.subjek.length) {
+      if (Array.isArray(payload.subjek) && payload.subjek.length > 0 && payload.subjek.length > this.state.subjek.length) {
         this.state.subjek = payload.subjek as Subjek[];
         changed = true;
       }
@@ -1509,101 +1825,108 @@ class DatabaseService {
         changed = true;
       }
     } else if (shardId === 'circulation') {
-      if (Array.isArray(payload.peminjaman) && payload.peminjaman.length > 0) {
-        const mergedLoans = this.mergeCollectionsById(this.state.peminjaman, payload.peminjaman as Peminjaman[]);
+      absorbTombstones('peminjaman', payload.deletedPeminjaman);
+      absorbTombstones('pengembalian', payload.deletedPengembalian);
+      absorbTombstones('denda', payload.deletedDenda);
+      absorbTombstones('reservasiBuku', payload.deletedReservasiBuku);
+
+      if (Array.isArray(payload.peminjaman) && (payload.peminjaman.length > 0 || Object.keys(dr.peminjaman || {}).length > 0)) {
+        const mergedLoans = this.mergeCollectionsById(
+          this.state.peminjaman,
+          payload.peminjaman as Peminjaman[],
+          dr.peminjaman,
+          false
+        );
         if (JSON.stringify(mergedLoans) !== JSON.stringify(this.state.peminjaman)) {
           this.state.peminjaman = mergedLoans;
           changed = true;
         }
       }
-      if (Array.isArray(payload.pengembalian) && payload.pengembalian.length > 0) {
-        const mergedRet = this.mergeCollectionsById(this.state.pengembalian, payload.pengembalian as Pengembalian[]);
+      if (Array.isArray(payload.pengembalian) && (payload.pengembalian.length > 0 || Object.keys(dr.pengembalian || {}).length > 0)) {
+        const mergedRet = this.mergeCollectionsById(
+          this.state.pengembalian,
+          payload.pengembalian as Pengembalian[],
+          dr.pengembalian,
+          false
+        );
         if (JSON.stringify(mergedRet) !== JSON.stringify(this.state.pengembalian)) {
           this.state.pengembalian = mergedRet;
           changed = true;
         }
       }
-      if (Array.isArray(payload.denda) && payload.denda.length > 0) {
-        const mergedDenda = this.mergeCollectionsById(this.state.denda, payload.denda as Denda[]);
+      if (Array.isArray(payload.denda) && (payload.denda.length > 0 || Object.keys(dr.denda || {}).length > 0)) {
+        const mergedDenda = this.mergeCollectionsById(
+          this.state.denda,
+          payload.denda as Denda[],
+          dr.denda,
+          false
+        );
         if (JSON.stringify(mergedDenda) !== JSON.stringify(this.state.denda)) {
           this.state.denda = mergedDenda;
           changed = true;
         }
       }
-      if (Array.isArray(payload.reservasiBuku) && payload.reservasiBuku.length > 0) {
-        const mergedRes = this.mergeCollectionsById(this.state.reservasiBuku || [], payload.reservasiBuku as ReservasiBuku[]);
+      if (Array.isArray(payload.reservasiBuku) && (payload.reservasiBuku.length > 0 || Object.keys(dr.reservasiBuku || {}).length > 0)) {
+        const mergedRes = this.mergeCollectionsById(
+          this.state.reservasiBuku || [],
+          payload.reservasiBuku as ReservasiBuku[],
+          dr.reservasiBuku,
+          false
+        );
         if (JSON.stringify(mergedRes) !== JSON.stringify(this.state.reservasiBuku || [])) {
           this.state.reservasiBuku = mergedRes;
           changed = true;
         }
       }
     } else if (shardId === 'exemplars') {
-      if (Array.isArray(payload.eksemplar) && payload.eksemplar.length > 0) {
-        const incomingEx = payload.eksemplar as Eksemplar[];
-        const exMap = new Map<string, Eksemplar>();
-        this.state.eksemplar.forEach((e) => {
-          if (e && e.id) exMap.set(e.id, e);
-        });
-        const prevSize = exMap.size;
-        incomingEx.forEach((pe) => {
-          if (pe && pe.id) {
-            const existing = exMap.get(pe.id);
-            if (!existing || existing.status !== pe.status || existing.kondisi !== pe.kondisi) {
-              changed = true;
-            }
-            exMap.set(pe.id, { ...(existing || {}), ...pe });
+      absorbTombstones('eksemplar', payload.deletedEksemplar);
+      if (Array.isArray(payload.eksemplar) && (payload.eksemplar.length > 0 || Object.keys(dr.eksemplar || {}).length > 0)) {
+        const prevFp = this.computeShardFingerprint(this.state.eksemplar);
+        const mergedRawEx = this.mergeExemplarsCollection(
+          this.state.eksemplar,
+          payload.eksemplar as Eksemplar[],
+          dr.eksemplar,
+          false
+        );
+        const activeBarcodes = new Set<string>();
+        const activeExIds = new Set<string>();
+        this.state.peminjaman.forEach((p) => {
+          if (p.status === 'AKTIF' && Array.isArray(p.items)) {
+            p.items.forEach((item) => {
+              if (item.status === 'DIPINJAM') {
+                if (item.barcode) activeBarcodes.add(item.barcode);
+                if (item.eksemplarId) activeExIds.add(item.eksemplarId);
+              }
+            });
           }
         });
-        if (exMap.size !== prevSize || changed) {
-          const activeBarcodes = new Set<string>();
-          const activeExIds = new Set<string>();
-          this.state.peminjaman.forEach((p) => {
-            if (p.status === 'AKTIF' && Array.isArray(p.items)) {
-              p.items.forEach((item) => {
-                if (item.status === 'DIPINJAM') {
-                  if (item.barcode) activeBarcodes.add(item.barcode);
-                  if (item.eksemplarId) activeExIds.add(item.eksemplarId);
-                }
-              });
-            }
-          });
-          this.state.eksemplar = Array.from(exMap.values()).map((e) => {
-            const bc = e.barcode || e.id;
-            const isBorrowed = activeBarcodes.has(bc) || activeExIds.has(e.id);
-            return {
-              ...e,
-              barcode: bc,
-              nomorInduk: bc,
-              status: isBorrowed ? 'DIPINJAM' : e.status === 'DIPINJAM' ? 'TERSEDIA' : e.status,
-            };
-          });
+        const normalizedEx = mergedRawEx.map((e) => {
+          const bc = e.barcode || e.id;
+          const isBorrowed = activeBarcodes.has(bc) || activeExIds.has(e.id);
+          return {
+            ...e,
+            barcode: bc,
+            nomorInduk: bc,
+            status: (isBorrowed ? 'DIPINJAM' : e.status === 'DIPINJAM' ? 'TERSEDIA' : e.status) as StatusEksemplar,
+          };
+        });
+        if (this.computeShardFingerprint(normalizedEx) !== prevFp) {
+          this.state.eksemplar = normalizedEx;
           changed = true;
         }
       }
     } else if (shardId === 'members') {
-      if (Array.isArray(payload.anggota) && payload.anggota.length > 0) {
-        const incomingMembers = payload.anggota as Anggota[];
-        const memMap = new Map<string, Anggota>();
-        this.state.anggota.forEach((m) => {
-          if (m && m.id) memMap.set(m.id, m);
-        });
-        const prevSize = memMap.size;
-        incomingMembers.forEach((pm) => {
-          if (pm && pm.id) {
-            const existing = memMap.get(pm.id);
-            const mergedFoto = pm.foto || existing?.foto || '';
-            if (!existing || existing.nama !== pm.nama || existing.status !== pm.status || existing.kelas !== pm.kelas) {
-              changed = true;
-            }
-            memMap.set(pm.id, {
-              ...(existing || {}),
-              ...pm,
-              foto: mergedFoto,
-            });
-          }
-        });
-        if (memMap.size !== prevSize || changed) {
-          this.state.anggota = Array.from(memMap.values());
+      absorbTombstones('anggota', payload.deletedAnggota);
+      if (Array.isArray(payload.anggota) && (payload.anggota.length > 0 || Object.keys(dr.anggota || {}).length > 0)) {
+        const prevFp = this.computeShardFingerprint(this.state.anggota);
+        const mergedMembers = this.mergeMembersCollection(
+          this.state.anggota,
+          payload.anggota as Anggota[],
+          dr.anggota,
+          false
+        );
+        if (this.computeShardFingerprint(mergedMembers) !== prevFp) {
+          this.state.anggota = mergedMembers;
           changed = true;
         }
       }
@@ -1613,62 +1936,78 @@ class DatabaseService {
       }
       // Backwards compatibility for legacy members shard that still embeds users
       if (Array.isArray(payload.users) && payload.users.length > 0) {
-        const mergedUsers = this.mergeCollectionsById(this.state.users, payload.users as User[]);
+        const mergedUsers = this.mergeCollectionsById(
+          this.state.users,
+          payload.users as User[],
+          dr.users,
+          false,
+          (u) => this.getUserTombstoneKeys(u)
+        );
         if (JSON.stringify(mergedUsers) !== JSON.stringify(this.state.users)) {
           this.state.users = mergedUsers;
           changed = true;
         }
       }
     } else if (shardId === 'users_data') {
-      if (Array.isArray(payload.users) && payload.users.length > 0) {
-        const mergedUsers = this.mergeCollectionsById(this.state.users, payload.users as User[]);
+      absorbTombstones('users', payload.deletedUsers);
+      if (Array.isArray(payload.users) && (payload.users.length > 0 || Object.keys(dr.users || {}).length > 0)) {
+        const mergedUsers = this.mergeCollectionsById(
+          this.state.users,
+          payload.users as User[],
+          dr.users,
+          false,
+          (u) => this.getUserTombstoneKeys(u)
+        );
         if (JSON.stringify(mergedUsers) !== JSON.stringify(this.state.users)) {
           this.state.users = mergedUsers;
           changed = true;
         }
       }
     } else if (shardId === 'visits') {
-      if (Array.isArray(payload.kunjungan) && payload.kunjungan.length > 0) {
-        const prevVisitCount = this.state.kunjungan.length;
-        const visitMap = new Map<string, Kunjungan>();
-        this.state.kunjungan.forEach((v) => {
-          if (v && v.id) visitMap.set(v.id, v);
-        });
-        (payload.kunjungan as Kunjungan[]).forEach((pv) => {
-          if (pv && pv.id) {
-            if (!visitMap.has(pv.id)) changed = true;
-            const ex = visitMap.get(pv.id);
-            visitMap.set(pv.id, { ...(ex || {}), ...pv });
-          }
-        });
-        if (visitMap.size !== prevVisitCount || changed) {
-          this.state.kunjungan = Array.from(visitMap.values()).sort((a, b) =>
-            String(b.createdAt || `${b.tanggal}T${b.waktuMasuk}`).localeCompare(
-              String(a.createdAt || `${a.tanggal}T${a.waktuMasuk}`)
-            )
-          );
+      absorbTombstones('kunjungan', payload.deletedKunjungan);
+      absorbTombstones('requestBuku', payload.deletedRequestBuku);
+      absorbTombstones('ulasanBuku', payload.deletedUlasanBuku);
+
+      if (Array.isArray(payload.kunjungan) && (payload.kunjungan.length > 0 || Object.keys(dr.kunjungan || {}).length > 0)) {
+        const prevFp = this.computeShardFingerprint(this.state.kunjungan);
+        const mergedVisits = this.mergeCollectionsById(
+          this.state.kunjungan,
+          payload.kunjungan as Kunjungan[],
+          dr.kunjungan,
+          false
+        ).sort((a, b) =>
+          String(b.createdAt || `${b.tanggal}T${b.waktuMasuk}`).localeCompare(
+            String(a.createdAt || `${a.tanggal}T${a.waktuMasuk}`)
+          )
+        );
+        if (this.computeShardFingerprint(mergedVisits) !== prevFp) {
+          this.state.kunjungan = mergedVisits;
           changed = true;
         }
       }
-      if (Array.isArray(payload.requestBuku) && payload.requestBuku.length > 0) {
-        const prevReqCount = (this.state.requestBuku || []).length;
-        const reqMap = new Map<string, RequestBuku>();
-        (this.state.requestBuku || []).forEach((r) => {
-          if (r && r.id) reqMap.set(r.id, r);
-        });
-        (payload.requestBuku as RequestBuku[]).forEach((pr) => {
-          if (pr && pr.id) {
-            const ex = reqMap.get(pr.id);
-            if (!ex || ex.updatedAt !== pr.updatedAt || ex.status !== pr.status) {
-              changed = true;
-            }
-            reqMap.set(pr.id, { ...(ex || {}), ...pr });
-          }
-        });
-        if (reqMap.size !== prevReqCount || changed) {
-          this.state.requestBuku = Array.from(reqMap.values()).sort((a, b) =>
-            String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
-          );
+      if (Array.isArray(payload.requestBuku) && (payload.requestBuku.length > 0 || Object.keys(dr.requestBuku || {}).length > 0)) {
+        const prevFp = this.computeShardFingerprint(this.state.requestBuku || []);
+        const mergedReqs = this.mergeCollectionsById(
+          this.state.requestBuku || [],
+          payload.requestBuku as RequestBuku[],
+          dr.requestBuku,
+          false
+        ).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        if (this.computeShardFingerprint(mergedReqs) !== prevFp) {
+          this.state.requestBuku = mergedReqs;
+          changed = true;
+        }
+      }
+      if (Array.isArray(payload.ulasanBuku) && (payload.ulasanBuku.length > 0 || Object.keys(dr.ulasanBuku || {}).length > 0)) {
+        const prevFp = this.computeShardFingerprint(this.state.ulasanBuku || []);
+        const mergedRev = this.mergeCollectionsById(
+          this.state.ulasanBuku || [],
+          payload.ulasanBuku as UlasanBuku[],
+          dr.ulasanBuku,
+          false
+        );
+        if (this.computeShardFingerprint(mergedRev) !== prevFp) {
+          this.state.ulasanBuku = mergedRev;
           changed = true;
         }
       }
@@ -1911,6 +2250,7 @@ class DatabaseService {
         compactSettings.ruangBacaCoverOverrides = safeOverrides;
       }
 
+      const dr = this.ensureDeletedRecords();
       const shardPayloads: Array<{
         id: LibraryShardId;
         count: number;
@@ -1926,6 +2266,7 @@ class DatabaseService {
             kategori: this.state.kategori,
             subjek: this.state.subjek,
             rak: this.state.rak,
+            deletedBuku: dr.buku || {},
           },
         },
         {
@@ -1933,6 +2274,7 @@ class DatabaseService {
           count: this.state.eksemplar.length,
           payload: {
             eksemplar: this.state.eksemplar,
+            deletedEksemplar: dr.eksemplar || {},
           },
         },
         {
@@ -1941,6 +2283,7 @@ class DatabaseService {
           payload: {
             anggota: stripMemberPhotos(this.state.anggota),
             kelas: this.state.kelas,
+            deletedAnggota: dr.anggota || {},
           },
         },
         {
@@ -1948,6 +2291,7 @@ class DatabaseService {
           count: this.state.users.length,
           payload: {
             users: this.state.users,
+            deletedUsers: dr.users || {},
           },
         },
         {
@@ -1958,6 +2302,10 @@ class DatabaseService {
             pengembalian: this.state.pengembalian,
             denda: this.state.denda,
             reservasiBuku: this.state.reservasiBuku || [],
+            deletedPeminjaman: dr.peminjaman || {},
+            deletedPengembalian: dr.pengembalian || {},
+            deletedDenda: dr.denda || {},
+            deletedReservasiBuku: dr.reservasiBuku || {},
           },
         },
         {
@@ -1966,7 +2314,11 @@ class DatabaseService {
           payload: {
             kunjungan: this.state.kunjungan,
             requestBuku: this.state.requestBuku || [],
+            ulasanBuku: this.state.ulasanBuku || [],
             logs: (this.state.logs || []).slice(0, 500),
+            deletedKunjungan: dr.kunjungan || {},
+            deletedRequestBuku: dr.requestBuku || {},
+            deletedUlasanBuku: dr.ulasanBuku || {},
           },
         },
         {
@@ -2162,17 +2514,21 @@ class DatabaseService {
         if (json.success && json.data) {
           serverCounts = json.counts;
           const currentLoggedIn = this.state.currentUser;
+          const mergedDeleted = this.mergeTombstoneMaps(this.state.deletedRecords, json.data.deletedRecords);
           this.state = this.sanitizeState({
             ...json.data,
-            buku: json.data.buku?.length >= this.state.buku.length ? json.data.buku : this.state.buku,
-            eksemplar: json.data.eksemplar?.length >= this.state.eksemplar.length ? json.data.eksemplar : this.state.eksemplar,
-            anggota: json.data.anggota?.length >= this.state.anggota.length ? json.data.anggota : this.state.anggota,
-            kunjungan: this.mergeCollectionsById(this.state.kunjungan, json.data.kunjungan),
-            peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman),
-            pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian),
-            denda: this.mergeCollectionsById(this.state.denda, json.data.denda),
-            requestBuku: this.mergeCollectionsById(this.state.requestBuku, json.data.requestBuku),
-            reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku, json.data.reservasiBuku),
+            deletedRecords: mergedDeleted,
+            buku: this.mergeBooksCollection(this.state.buku, json.data.buku || [], mergedDeleted.buku, false),
+            eksemplar: this.mergeExemplarsCollection(this.state.eksemplar, json.data.eksemplar || [], mergedDeleted.eksemplar, false),
+            anggota: this.mergeMembersCollection(this.state.anggota, json.data.anggota || [], mergedDeleted.anggota, false),
+            users: this.mergeCollectionsById(this.state.users, json.data.users || [], mergedDeleted.users, false, (u) => this.getUserTombstoneKeys(u)),
+            kunjungan: this.mergeCollectionsById(this.state.kunjungan, json.data.kunjungan || [], mergedDeleted.kunjungan, false),
+            peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman || [], mergedDeleted.peminjaman, false),
+            pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian || [], mergedDeleted.pengembalian, false),
+            denda: this.mergeCollectionsById(this.state.denda, json.data.denda || [], mergedDeleted.denda, false),
+            requestBuku: this.mergeCollectionsById(this.state.requestBuku || [], json.data.requestBuku || [], mergedDeleted.requestBuku, false),
+            reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku || [], json.data.reservasiBuku || [], mergedDeleted.reservasiBuku, false),
+            ulasanBuku: this.mergeCollectionsById(this.state.ulasanBuku || [], json.data.ulasanBuku || [], mergedDeleted.ulasanBuku, false),
             currentUser: currentLoggedIn,
           });
           this.persistRemoteStateLocally();
@@ -2308,93 +2664,49 @@ class DatabaseService {
           const serverMembers = Array.isArray(json.data.anggota) ? json.data.anggota : [];
           const serverExplicitlyClearedAt = Number(json.data._clearedAt || 0);
           const localClearedAt = Number((this.state as any)._clearedAt || 0);
+          const preferServerOnTie = serverRevision >= this.stateRevision;
 
-          const localHasMoreBooks =
-            this.state.buku.length > serverBooks.length && localClearedAt >= serverExplicitlyClearedAt;
-          const serverRestored2015 = Boolean(json.data._exemplarsRestoredAt);
-          const localHasMoreEx =
-            !serverRestored2015 &&
-            this.state.eksemplar.length > serverEx.length &&
-            localClearedAt >= serverExplicitlyClearedAt;
-          const localHasMoreMembers =
-            this.state.anggota.length > serverMembers.length && localClearedAt >= serverExplicitlyClearedAt;
+          const mergedDeletedRecords = this.mergeTombstoneMaps(
+            this.state.deletedRecords,
+            json.data.deletedRecords
+          );
 
-          // Merge non-destructively so locked books, enriched metadata, and real photographic covers are NEVER lost
-          const localBookMap = new Map<string, Buku>();
-          const realCoverByTitle = new Map<string, string>();
-          this.state.buku.forEach((b) => {
-            if (b && b.id) {
-              localBookMap.set(b.id, b);
-              if (hasRealBookCover(b.coverUrl)) {
-                realCoverByTitle.set((b.judul || '').trim().toLowerCase(), (b.coverUrl || '').trim());
-              }
-            }
-          });
-          serverBooks.forEach((b: Buku) => {
-            if (b && hasRealBookCover(b.coverUrl)) {
-              realCoverByTitle.set((b.judul || '').trim().toLowerCase(), (b.coverUrl || '').trim());
-            }
-          });
+          const mergedBuku =
+            serverExplicitlyClearedAt > localClearedAt && serverBooks.length === 0
+              ? []
+              : localClearedAt > serverExplicitlyClearedAt && this.state.buku.length === 0
+              ? []
+              : this.mergeBooksCollection(this.state.buku, serverBooks, mergedDeletedRecords.buku, preferServerOnTie);
 
-          const rawMergedBuku = localHasMoreBooks ? this.state.buku : serverBooks;
-          const mergedBuku = rawMergedBuku.map((b: Buku) => {
-            const localRec = localBookMap.get(b.id);
-            const merged = localHasMoreBooks
-              ? this.mergeSingleBookRecord(serverBooks.find((sb: Buku) => sb.id === b.id), b)
-              : this.mergeSingleBookRecord(localRec, b);
-            if (!hasRealBookCover(merged.coverUrl)) {
-              const titleCover = realCoverByTitle.get((merged.judul || '').trim().toLowerCase());
-              if (titleCover) return { ...merged, coverUrl: titleCover };
-            }
-            return merged;
-          });
-          const localFotoMap = new Map<string, string>();
-          this.state.anggota.forEach((a) => {
-            if (a && a.foto && a.foto.trim()) {
-              localFotoMap.set(a.id, a.foto.trim());
-              if (a.nisNip) localFotoMap.set(a.nisNip.trim().toLowerCase(), a.foto.trim());
-              if (a.nama) localFotoMap.set(a.nama.trim().toLowerCase(), a.foto.trim());
-            }
-          });
-          serverMembers.forEach((a: Anggota) => {
-            if (a && a.foto && a.foto.trim()) {
-              localFotoMap.set(a.id, a.foto.trim());
-              if (a.nisNip) localFotoMap.set(a.nisNip.trim().toLowerCase(), a.foto.trim());
-              if (a.nama) localFotoMap.set(a.nama.trim().toLowerCase(), a.foto.trim());
-            }
-          });
+          const mergedEksemplar =
+            serverExplicitlyClearedAt > localClearedAt && serverEx.length === 0
+              ? []
+              : localClearedAt > serverExplicitlyClearedAt && this.state.eksemplar.length === 0
+              ? []
+              : this.mergeExemplarsCollection(this.state.eksemplar, serverEx, mergedDeletedRecords.eksemplar, preferServerOnTie);
 
-          const mergedEksemplar = localHasMoreEx ? this.state.eksemplar : serverEx;
-          const rawMergedAnggota = localHasMoreMembers ? this.state.anggota : serverMembers;
-          const mergedAnggota = rawMergedAnggota.map((a: Anggota) => ({
-            ...a,
-            foto:
-              (a.foto && a.foto.trim()) ||
-              localFotoMap.get(a.id) ||
-              (a.nisNip ? localFotoMap.get(a.nisNip.trim().toLowerCase()) : '') ||
-              (a.nama ? localFotoMap.get(a.nama.trim().toLowerCase()) : '') ||
-              '',
-          }));
+          const mergedAnggota = this.mergeMembersCollection(
+            this.state.anggota,
+            serverMembers,
+            mergedDeletedRecords.anggota,
+            preferServerOnTie
+          );
 
           const localSettingsTime = Number(this.state.settings?._settingsUpdatedAt || 0);
           const serverSettingsTime = Number(json.data.settings?._settingsUpdatedAt || 0);
+          let needPushBackToServer = false;
 
           // Sinkronisasi Pengaturan Dua Arah: Selalu ambil yang paling mutakhir
           let resolvedInitSettings: Settings;
           if (localSettingsTime > serverSettingsTime && this.state.settings) {
-            // Pengaturan lokal lebih baru (misal baru disimpan di tab/browser ini)
             resolvedInitSettings = {
               ...DEFAULT_SETTINGS,
               ...(json.data.settings || {}),
               ...this.state.settings,
               _settingsUpdatedAt: localSettingsTime,
             };
-            // Sinkronkan ke server di latar belakang agar server tetap mutakhir
-            setTimeout(() => {
-              this.pushToServer(true);
-            }, 300);
+            needPushBackToServer = true;
           } else {
-            // Pengaturan di server lebih baru atau sama
             resolvedInitSettings = {
               ...DEFAULT_SETTINGS,
               ...this.state.settings,
@@ -2403,8 +2715,17 @@ class DatabaseService {
             };
           }
 
+          // Jika lokal punya catatan penghapusan (tombstone) yang belum ada di server, dorong balik ke server
+          if (
+            JSON.stringify(mergedDeletedRecords) !==
+            JSON.stringify(this.mergeTombstoneMaps(json.data.deletedRecords, undefined))
+          ) {
+            needPushBackToServer = true;
+          }
+
           this.state = this.sanitizeState({
             ...json.data,
+            deletedRecords: mergedDeletedRecords,
             buku: mergedBuku,
             eksemplar: mergedEksemplar,
             anggota: mergedAnggota,
@@ -2421,16 +2742,23 @@ class DatabaseService {
                 ? this.state.rak
                 : json.data.rak || INITIAL_RAK,
             settings: resolvedInitSettings,
-            kunjungan: this.mergeCollectionsById(this.state.kunjungan, json.data.kunjungan),
-            peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman),
-            pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian),
-            denda: this.mergeCollectionsById(this.state.denda, json.data.denda),
-            requestBuku: this.mergeCollectionsById(this.state.requestBuku, json.data.requestBuku),
-            reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku, json.data.reservasiBuku),
-            logs: this.mergeCollectionsById(this.state.logs, json.data.logs),
-            users: this.mergeCollectionsById(this.state.users, json.data.users),
+            kunjungan: this.mergeCollectionsById(this.state.kunjungan, json.data.kunjungan || [], mergedDeletedRecords.kunjungan, preferServerOnTie),
+            peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman || [], mergedDeletedRecords.peminjaman, preferServerOnTie),
+            pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian || [], mergedDeletedRecords.pengembalian, preferServerOnTie),
+            denda: this.mergeCollectionsById(this.state.denda, json.data.denda || [], mergedDeletedRecords.denda, preferServerOnTie),
+            requestBuku: this.mergeCollectionsById(this.state.requestBuku || [], json.data.requestBuku || [], mergedDeletedRecords.requestBuku, preferServerOnTie),
+            reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku || [], json.data.reservasiBuku || [], mergedDeletedRecords.reservasiBuku, preferServerOnTie),
+            ulasanBuku: this.mergeCollectionsById(this.state.ulasanBuku || [], json.data.ulasanBuku || [], mergedDeletedRecords.ulasanBuku, preferServerOnTie),
+            logs: this.mergeCollectionsById(this.state.logs, json.data.logs || [], undefined, preferServerOnTie),
+            users: this.mergeCollectionsById(this.state.users, json.data.users || [], mergedDeletedRecords.users, preferServerOnTie, (u) => this.getUserTombstoneKeys(u)),
             currentUser: currentLoggedIn || null,
           });
+
+          if (needPushBackToServer) {
+            setTimeout(() => {
+              this.pushToServer(true).catch(() => {});
+            }, 300);
+          }
 
           this.stateRevision = Math.max(this.stateRevision, serverRevision);
           (this.state as any)._revision = this.stateRevision;
@@ -2602,64 +2930,47 @@ class DatabaseService {
             };
           }
 
-          // Preserve locked book records & authentic photographic covers across server pulls
-          const localBookById = new Map<string, Buku>();
-          const localRealCoverByTitle = new Map<string, string>();
-          this.state.buku.forEach((b) => {
-            if (b && b.id) {
-              localBookById.set(b.id, b);
-              if (hasRealBookCover(b.coverUrl)) {
-                localRealCoverByTitle.set((b.judul || '').trim().toLowerCase(), (b.coverUrl || '').trim());
-              }
-            }
-          });
+          const mergedDeletedRecords = this.mergeTombstoneMaps(
+            this.state.deletedRecords,
+            json.data.deletedRecords
+          );
+          const preferServerOnTie = serverRevision >= this.stateRevision;
 
-          const mergedBooksFromServer = Array.isArray(json.data.buku)
-            ? json.data.buku.map((b: Buku) => {
-                const merged = this.mergeSingleBookRecord(localBookById.get(b.id), b);
-                if (!hasRealBookCover(merged.coverUrl)) {
-                  const titleCover = localRealCoverByTitle.get((merged.judul || '').trim().toLowerCase());
-                  if (titleCover) return { ...merged, coverUrl: titleCover };
-                }
-                return merged;
-              })
-            : this.state.buku;
-
-          // Preserve any local member fotos if server record has empty foto
-          const localFotos = new Map<string, string>();
-          this.state.anggota.forEach((a) => {
-            if (a && a.foto && a.foto.trim()) {
-              localFotos.set(a.id, a.foto.trim());
-              if (a.nisNip) localFotos.set(a.nisNip.trim().toLowerCase(), a.foto.trim());
-              if (a.nama) localFotos.set(a.nama.trim().toLowerCase(), a.foto.trim());
-            }
-          });
-
-          const mergedMembersFromServer = Array.isArray(json.data.anggota)
-            ? json.data.anggota.map((a: Anggota) => ({
-                ...a,
-                foto:
-                  (a.foto && a.foto.trim()) ||
-                  localFotos.get(a.id) ||
-                  (a.nisNip ? localFotos.get(a.nisNip.trim().toLowerCase()) : '') ||
-                  (a.nama ? localFotos.get(a.nama.trim().toLowerCase()) : '') ||
-                  '',
-              }))
-            : this.state.anggota;
+          const mergedBooksFromServer = this.mergeBooksCollection(
+            this.state.buku,
+            Array.isArray(json.data.buku) ? json.data.buku : [],
+            mergedDeletedRecords.buku,
+            preferServerOnTie
+          );
+          const mergedExFromServer = this.mergeExemplarsCollection(
+            this.state.eksemplar,
+            Array.isArray(json.data.eksemplar) ? json.data.eksemplar : [],
+            mergedDeletedRecords.eksemplar,
+            preferServerOnTie
+          );
+          const mergedMembersFromServer = this.mergeMembersCollection(
+            this.state.anggota,
+            Array.isArray(json.data.anggota) ? json.data.anggota : [],
+            mergedDeletedRecords.anggota,
+            preferServerOnTie
+          );
 
           const serverState = {
             ...json.data,
+            deletedRecords: mergedDeletedRecords,
             buku: mergedBooksFromServer,
+            eksemplar: mergedExFromServer,
             anggota: mergedMembersFromServer,
             settings: mergedServerSettings,
-            kunjungan: this.mergeCollectionsById(this.state.kunjungan, json.data.kunjungan),
-            peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman),
-            pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian),
-            denda: this.mergeCollectionsById(this.state.denda, json.data.denda),
-            requestBuku: this.mergeCollectionsById(this.state.requestBuku, json.data.requestBuku),
-            reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku, json.data.reservasiBuku),
-            logs: this.mergeCollectionsById(this.state.logs, json.data.logs),
-            users: this.mergeCollectionsById(this.state.users, json.data.users),
+            kunjungan: this.mergeCollectionsById(this.state.kunjungan, json.data.kunjungan || [], mergedDeletedRecords.kunjungan, preferServerOnTie),
+            peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman || [], mergedDeletedRecords.peminjaman, preferServerOnTie),
+            pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian || [], mergedDeletedRecords.pengembalian, preferServerOnTie),
+            denda: this.mergeCollectionsById(this.state.denda, json.data.denda || [], mergedDeletedRecords.denda, preferServerOnTie),
+            requestBuku: this.mergeCollectionsById(this.state.requestBuku || [], json.data.requestBuku || [], mergedDeletedRecords.requestBuku, preferServerOnTie),
+            reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku || [], json.data.reservasiBuku || [], mergedDeletedRecords.reservasiBuku, preferServerOnTie),
+            ulasanBuku: this.mergeCollectionsById(this.state.ulasanBuku || [], json.data.ulasanBuku || [], mergedDeletedRecords.ulasanBuku, preferServerOnTie),
+            logs: this.mergeCollectionsById(this.state.logs, json.data.logs || [], undefined, preferServerOnTie),
+            users: this.mergeCollectionsById(this.state.users, json.data.users || [], mergedDeletedRecords.users, preferServerOnTie, (u) => this.getUserTombstoneKeys(u)),
           };
 
           const serverStr = JSON.stringify({ ...serverState, currentUser: null, _revision: 0 });
@@ -2745,6 +3056,11 @@ class DatabaseService {
 
   private sanitizeState(raw: DatabaseState): DatabaseState {
     if (!raw) return raw;
+    if (!raw.deletedRecords || typeof raw.deletedRecords !== 'object') {
+      raw.deletedRecords = {};
+    }
+    const deletedAnggotaMap = raw.deletedRecords.anggota || {};
+    const deletedUsersMap = raw.deletedRecords.users || {};
 
     // Deduplicate pengarang by id
     if (Array.isArray(raw.pengarang)) {
@@ -2997,6 +3313,11 @@ class DatabaseService {
 
       const nowIso = '2026-01-05T08:00:00Z';
       for (const gt of OFFICIAL_GURU_TENDIK_SMASA) {
+        const gtNisKey = `nis:${gt.nisNip.trim().toLowerCase()}`;
+        const gtNamaKey = `nama:${gt.nama.trim().toLowerCase()}`;
+        if (deletedAnggotaMap[gtNisKey] || deletedAnggotaMap[gtNamaKey]) {
+          continue;
+        }
         const existingIdx = raw.anggota.findIndex(
           (a) =>
             (a?.nisNip && a.nisNip.trim().toLowerCase() === gt.nisNip.trim().toLowerCase()) ||
@@ -3055,8 +3376,14 @@ class DatabaseService {
           });
         }
 
-        // Ensure corresponding user account exists
+        // Ensure corresponding user account exists unless explicitly deleted
         const cleanUname = gt.nisNip.replace(/\s+/g, '');
+        if (
+          deletedUsersMap[`uname:${cleanUname.toLowerCase()}`] ||
+          deletedUsersMap[`anggota:${memberId}`]
+        ) {
+          continue;
+        }
         const existingUsr = raw.users.find(
           (u) =>
             (u?.username && u.username.toLowerCase() === cleanUname.toLowerCase()) ||
@@ -3121,13 +3448,18 @@ class DatabaseService {
       },
     ];
     for (const staff of coreStaffAccounts) {
+      const isDeletedStaff =
+        staff.role !== 'ADMIN' &&
+        (Boolean(deletedUsersMap[staff.id]) || Boolean(deletedUsersMap[`uname:${staff.username.toLowerCase()}`]));
+      if (isDeletedStaff) continue;
       const existingStaff = raw.users.find(
         (u) => u && (u.username || '').trim().toLowerCase() === staff.username.toLowerCase()
       );
       if (!existingStaff) {
-        raw.users.unshift(staff);
+        if (staff.role === 'ADMIN' || !raw.users.some((u) => u.id === staff.id)) {
+          raw.users.unshift(staff);
+        }
       } else {
-        existingStaff.status = 'AKTIF';
         if (!existingStaff.password) existingStaff.password = staff.password;
       }
     }
@@ -3317,6 +3649,12 @@ class DatabaseService {
           }
 
           if (!username) return;
+          if (
+            deletedUsersMap[`uname:${username.toLowerCase()}`] ||
+            deletedUsersMap[`anggota:${m.id}`]
+          ) {
+            return;
+          }
           const exists = raw.users.some(
             (u) =>
               (u.anggotaId && u.anggotaId === m.id) ||
@@ -3382,17 +3720,27 @@ class DatabaseService {
           if (!b) return b;
           const currentCover = (b.coverUrl || '').trim();
 
-          const effectiveKatId = resolveBookKategoriId(b, raw.kategori);
+          const effectiveKatId = b.infoLocked || b.updatedAt ? (b.kategoriId || resolveBookKategoriId(b, raw.kategori)) : resolveBookKategoriId(b, raw.kategori);
           const autoSubj = classifyBookDetails(b).subjekId;
-          const effectiveSubjId = b.subjekId && b.subjekId !== 'SBJ-01' && b.subjekId !== 'SBJ-10' ? b.subjekId : autoSubj;
+          const effectiveSubjId =
+            b.infoLocked || b.updatedAt
+              ? b.subjekId || autoSubj
+              : b.subjekId && b.subjekId !== 'SBJ-01' && b.subjekId !== 'SBJ-10'
+              ? b.subjekId
+              : autoSubj;
 
-          // 1. Check curated authentic non-Drive cover FIRST (SIBI Kemdikbud / verified CDN)
+          // 1. Jika buku sudah dikunci atau sudah memiliki sampul asli pilihan admin, JANGAN timpa lagi!
+          if (currentCover && hasRealBookCover(currentCover)) {
+            return { ...b, coverUrl: formatDriveCoverUrl(currentCover), kategoriId: effectiveKatId, subjekId: effectiveSubjId };
+          }
+
+          // 2. Fallback: Check curated authentic non-Drive cover (SIBI Kemdikbud / verified CDN)
           const curatedCover = getCuratedNonDriveCover(b.judul, b.isbn);
           if (curatedCover) {
             return { ...b, coverUrl: curatedCover, kategoriId: effectiveKatId, subjekId: effectiveSubjId };
           }
 
-          // 2. Check matched non-Drive preset/csv cover
+          // 3. Fallback: Check matched non-Drive preset/csv cover
           const normTitle = (b.judul || '').trim().toLowerCase();
           const normIsbn = (b.isbn || '').replace(/[^0-9xX]/g, '').toLowerCase();
           const matchedCover =
@@ -3401,11 +3749,6 @@ class DatabaseService {
             '';
           if (matchedCover && hasRealBookCover(matchedCover)) {
             return { ...b, coverUrl: matchedCover, kategoriId: effectiveKatId, subjekId: effectiveSubjId };
-          }
-
-          // 3. If existing cover is genuinely authentic (including Google Drive thumbnails), retain it
-          if (currentCover && hasRealBookCover(currentCover)) {
-            return { ...b, coverUrl: formatDriveCoverUrl(currentCover), kategoriId: effectiveKatId, subjekId: effectiveSubjId };
           }
 
           // 4. Generate guaranteed vector SVG cover tailored to book title, author, category, and DDC
@@ -3834,11 +4177,18 @@ class DatabaseService {
   }
 
   public clearAllCatalogAndExemplars(): { booksDeleted: number; exemplarsDeleted: number } {
+    const nowMs = Date.now();
     const booksDeleted = this.state.buku.length;
     const exemplarsDeleted = this.state.eksemplar.length;
+    this.state.buku.forEach((b) => {
+      if (b?.id) this.markRecordDeleted('buku', b.id, nowMs);
+    });
+    this.state.eksemplar.forEach((e) => {
+      if (e) this.markRecordDeleted('eksemplar', this.getExemplarTombstoneKeys(e), nowMs);
+    });
     this.state.buku = [];
     this.state.eksemplar = [];
-    (this.state as any)._clearedAt = Date.now();
+    (this.state as any)._clearedAt = nowMs;
     this.log(
       'HAPUS_SELURUH_KATALOG_EKSEMPLAR',
       'KOLEKSI',
@@ -4338,7 +4688,11 @@ class DatabaseService {
     return newBook;
   }
 
-  private mergeSingleBookRecord(existing: Buku | undefined, incoming: Buku): Buku {
+  private mergeSingleBookRecord(
+    existing: Buku | undefined,
+    incoming: Buku,
+    preferIncomingOnTie: boolean = true
+  ): Buku {
     if (!existing) return incoming;
 
     const parseTime = (iso?: string) => {
@@ -4347,8 +4701,8 @@ class DatabaseService {
       return Number.isFinite(ms) ? ms : 0;
     };
 
-    const existingTime = Math.max(parseTime(existing.updatedAt), parseTime(existing.infoLockedAt));
-    const incomingTime = Math.max(parseTime(incoming.updatedAt), parseTime(incoming.infoLockedAt));
+    const existingTime = Math.max(parseTime(existing.updatedAt), parseTime(existing.infoLockedAt), parseTime(existing.createdAt));
+    const incomingTime = Math.max(parseTime(incoming.updatedAt), parseTime(incoming.infoLockedAt), parseTime(incoming.createdAt));
 
     const existingRealCover = hasRealBookCover(existing.coverUrl) ? (existing.coverUrl || '').trim() : '';
     const incomingRealCover = hasRealBookCover(incoming.coverUrl) ? (incoming.coverUrl || '').trim() : '';
@@ -4371,7 +4725,7 @@ class DatabaseService {
     }
 
     // If incoming is locked and existing is unlocked (or incoming is newer/equal), prefer incoming
-    if (incoming.infoLocked && (!existing.infoLocked || incomingTime >= existingTime)) {
+    if (incoming.infoLocked && (!existing.infoLocked || incomingTime > existingTime || (incomingTime === existingTime && preferIncomingOnTie))) {
       bestCover = incomingRealCover || existingRealCover || incoming.coverUrl || existing.coverUrl || '';
       return {
         ...existing,
@@ -4383,7 +4737,7 @@ class DatabaseService {
 
     // If both are locked, keep whichever has the newer lock/update timestamp
     if (existing.infoLocked && incoming.infoLocked) {
-      if (existingTime > incomingTime) {
+      if (existingTime > incomingTime || (existingTime === incomingTime && !preferIncomingOnTie)) {
         return {
           ...existing,
           coverUrl: existingRealCover || incomingRealCover || existing.coverUrl || '',
@@ -4399,12 +4753,12 @@ class DatabaseService {
     }
 
     // Both unlocked (or incoming is explicitly newer unlock): keep newer record while preserving real cover
-    if (existingTime > incomingTime) {
+    if (existingTime > incomingTime || (existingTime === incomingTime && !preferIncomingOnTie)) {
       return {
         ...incoming,
         ...existing,
         coverUrl: existingRealCover || incomingRealCover || existing.coverUrl || incoming.coverUrl || '',
-        coverSource: bestCoverSource,
+        coverSource: existingRealCover ? existing.coverSource || incoming.coverSource : bestCoverSource,
       };
     }
 
@@ -4504,7 +4858,12 @@ class DatabaseService {
       throw new Error(`Tidak dapat menghapus buku "${book.judul}" karena masih ada eksemplar yang sedang DIPINJAM.`);
     }
 
-    // Remove book and exemplars
+    // Remove book and exemplars + catat tombstone permanen agar tidak muncul kembali saat sinkronisasi
+    const nowMs = Date.now();
+    this.markRecordDeleted('buku', id, nowMs);
+    this.state.eksemplar
+      .filter((e) => e.bukuId === id)
+      .forEach((e) => this.markRecordDeleted('eksemplar', this.getExemplarTombstoneKeys(e), nowMs));
     this.state.buku = this.state.buku.filter((b) => b.id !== id);
     this.state.eksemplar = this.state.eksemplar.filter((e) => e.bukuId !== id);
 
@@ -4599,6 +4958,7 @@ class DatabaseService {
       throw new Error(`Eksemplar ${item.barcode} tidak dapat dihapus karena berstatus DIPINJAM.`);
     }
 
+    this.markRecordDeleted('eksemplar', this.getExemplarTombstoneKeys(item));
     this.state.eksemplar = this.state.eksemplar.filter((e) => e.id !== id);
     this.log('HAPUS_EKSEMPLAR', 'KOLEKSI', `Menghapus eksemplar ${item.barcode}`, id);
     this.saveToStorage();
@@ -4858,6 +5218,7 @@ class DatabaseService {
         kelas: updatedMember.kelas,
         email: updatedMember.email || this.state.users[linkedUserIdx].email,
         status: updatedMember.status === 'AKTIF' ? 'AKTIF' : 'NONAKTIF',
+        ...( { updatedAt: new Date().toISOString() } as any ),
       };
     }
 
@@ -4876,8 +5237,16 @@ class DatabaseService {
       throw new Error(`Anggota ${member.nama} masih memiliki transaksi peminjaman aktif yang belum dikembalikan!`);
     }
 
+    const nowMs = Date.now();
+    this.markRecordDeleted('anggota', this.getMemberTombstoneKeys(member), nowMs);
     this.state.anggota = this.state.anggota.filter((a) => a.id !== id);
-    // Remove non-admin linked user account so accounts stay in sync
+    // Remove non-admin linked user account so accounts stay in sync + catat tombstone
+    const linkedUsersToDelete = this.state.users.filter(
+      (u) => u.anggotaId === id && !['ADMIN', 'PETUGAS', 'PIMPINAN'].includes(u.role)
+    );
+    linkedUsersToDelete.forEach((u) => {
+      this.markRecordDeleted('users', this.getUserTombstoneKeys(u), nowMs);
+    });
     this.state.users = this.state.users.filter(
       (u) => !(u.anggotaId === id && !['ADMIN', 'PETUGAS', 'PIMPINAN'].includes(u.role))
     );
@@ -5117,6 +5486,7 @@ class DatabaseService {
       if (allReturned) {
         targetLoan.status = 'SELESAI';
       }
+      (targetLoan as any).updatedAt = new Date().toISOString();
 
       const currentUser = this.state.currentUser || this.state.users[0];
       const kbId = this.getNextTransactionId('KB', this.state.pengembalian);
@@ -5243,6 +5613,7 @@ class DatabaseService {
     if (item.tanggalJatuhTempo > loan.tanggalJatuhTempo) {
       loan.tanggalJatuhTempo = item.tanggalJatuhTempo;
     }
+    (loan as any).updatedAt = new Date().toISOString();
 
     this.log('PERPANJANG_PINJAMAN', 'SIRKULASI', `Perpanjangan buku "${item.judul}" (${item.barcode}) sampai ${item.tanggalJatuhTempo} (${item.jumlahPerpanjangan}x)`, loan.id);
     this.saveToStorage();
@@ -5280,7 +5651,16 @@ class DatabaseService {
       }
     });
 
-    // Hapus denda dan pengembalian terkait transaksi yang dibatalkan jika ada
+    // Hapus denda dan pengembalian terkait transaksi yang dibatalkan jika ada + catat tombstone
+    const nowMs = Date.now();
+    this.state.denda
+      .filter((d) => d.peminjamanId === loan.id)
+      .forEach((d) => this.markRecordDeleted('denda', d.id, nowMs));
+    this.state.pengembalian
+      .filter((r) => r.peminjamanId === loan.id)
+      .forEach((r) => this.markRecordDeleted('pengembalian', r.id, nowMs));
+    this.markRecordDeleted('peminjaman', [loan.id, loan.nomorPeminjaman].filter(Boolean) as string[], nowMs);
+
     this.state.denda = this.state.denda.filter((d) => d.peminjamanId !== loan.id);
     this.state.pengembalian = this.state.pengembalian.filter((r) => r.peminjamanId !== loan.id);
 
@@ -5325,6 +5705,7 @@ class DatabaseService {
     loan.jumlahBuku = loan.items.length;
 
     if (loan.items.length === 0) {
+      this.markRecordDeleted('peminjaman', [loan.id, loan.nomorPeminjaman].filter(Boolean) as string[]);
       this.state.peminjaman.splice(loanIdx, 1);
       this.log(
         'BATALKAN_PINJAMAN',
@@ -5342,6 +5723,7 @@ class DatabaseService {
     if (allReturned) {
       loan.status = 'SELESAI';
     }
+    (loan as any).updatedAt = new Date().toISOString();
 
     this.log(
       'BATALKAN_ITEM_PINJAMAN',
@@ -5403,6 +5785,7 @@ class DatabaseService {
       loan.tanggalPinjam
     );
     loan.tanggalJatuhTempo = latestDue;
+    (loan as any).updatedAt = new Date().toISOString();
 
     this.log(
       'EDIT_WAKTU_PERPANJANGAN',
@@ -5471,6 +5854,7 @@ class DatabaseService {
     const currentUser = this.state.currentUser || this.state.users[0];
     fine.petugasId = currentUser.id;
     fine.petugasNama = currentUser.nama;
+    (fine as any).updatedAt = new Date().toISOString();
 
     this.log('BAYAR_DENDA', 'DENDA', `Pembayaran denda ${fine.nomorDenda} oleh ${fine.namaAnggota} sebesar Rp${bayarSekarang.toLocaleString('id-ID')}. Status: ${fine.status}`, fine.id);
     this.saveToStorage();
@@ -5615,6 +5999,7 @@ class DatabaseService {
     this.state.kunjungan[idx] = {
       ...this.state.kunjungan[idx],
       ...updateData,
+      ...( { updatedAt: new Date().toISOString() } as any ),
     };
     this.log('UPDATE_KUNJUNGAN', 'KUNJUNGAN', `Memperbarui rekaman kunjungan: ${this.state.kunjungan[idx].nama}`, id);
     this.saveToStorage();
@@ -5624,6 +6009,7 @@ class DatabaseService {
   public deleteVisit(id: string): void {
     const item = this.state.kunjungan.find((k) => k.id === id);
     if (!item) throw new Error(`Data kunjungan ID ${id} tidak ditemukan.`);
+    this.markRecordDeleted('kunjungan', [item.id, item.nomorKunjungan].filter(Boolean) as string[]);
     this.state.kunjungan = this.state.kunjungan.filter((k) => k.id !== id);
     this.log('HAPUS_KUNJUNGAN', 'KUNJUNGAN', `Menghapus rekaman kunjungan: ${item.nama}`, id);
     this.saveToStorage();
@@ -5631,6 +6017,10 @@ class DatabaseService {
 
   public deleteVisitsBatch(ids: string[]): { deleted: number } {
     const countBefore = this.state.kunjungan.length;
+    const nowMs = Date.now();
+    this.state.kunjungan
+      .filter((k) => ids.includes(k.id))
+      .forEach((k) => this.markRecordDeleted('kunjungan', [k.id, k.nomorKunjungan].filter(Boolean) as string[], nowMs));
     this.state.kunjungan = this.state.kunjungan.filter((k) => !ids.includes(k.id));
     const deleted = countBefore - this.state.kunjungan.length;
     this.log('BATCH_HAPUS_KUNJUNGAN', 'KUNJUNGAN', `Hapus massal kunjungan: ${deleted} rekaman.`);
@@ -5656,6 +6046,10 @@ class DatabaseService {
   }
 
   public clearAllVisits(): void {
+    const nowMs = Date.now();
+    this.state.kunjungan.forEach((k) => {
+      this.markRecordDeleted('kunjungan', [k.id, k.nomorKunjungan].filter(Boolean) as string[], nowMs);
+    });
     this.state.kunjungan = [];
     this.log('RESET_KUNJUNGAN', 'KUNJUNGAN', 'Seluruh data presensi kunjungan perpustakaan telah dikosongkan.');
     this.saveToStorage();
@@ -6190,6 +6584,7 @@ class DatabaseService {
     this.state.users[idx] = {
       ...this.state.users[idx],
       ...updateData,
+      ...( { updatedAt: new Date().toISOString() } as any ),
     };
 
     const updatedUser = this.state.users[idx];
@@ -6234,6 +6629,7 @@ class DatabaseService {
       throw new Error('Tidak dapat menghapus administrator terakhir. Sistem membutuhkan minimal 1 akun ADMIN.');
     }
 
+    this.markRecordDeleted('users', this.getUserTombstoneKeys(user));
     this.state.users = this.state.users.filter((u) => u.id !== id);
     this.log('HAPUS_PENGGUNA', 'PENGGUNA', `Menghapus akun pengguna: ${user.nama} (@${user.username})`, id);
     this.saveToStorage();
@@ -6249,10 +6645,12 @@ class DatabaseService {
       throw new Error('Tidak dapat menghapus seluruh akun ADMIN. Sistem memerlukan minimal 1 akun ADMIN aktif.');
     }
 
+    const nowMs = Date.now();
     ids.forEach((id) => {
       if (id === currentUserId) return;
       const user = this.state.users.find((u) => u.id === id);
       if (user) {
+        this.markRecordDeleted('users', this.getUserTombstoneKeys(user), nowMs);
         this.state.users = this.state.users.filter((u) => u.id !== id);
         deletedCount++;
       }
@@ -7701,6 +8099,7 @@ class DatabaseService {
     if (!Array.isArray(this.state.requestBuku)) return;
     const target = this.state.requestBuku.find((r) => r.id === id);
     if (!target) return;
+    this.markRecordDeleted('requestBuku', id);
     this.state.requestBuku = this.state.requestBuku.filter((r) => r.id !== id);
     this.log(
       'HAPUS_REQUEST_BUKU',
@@ -8025,6 +8424,7 @@ class DatabaseService {
     if (!Array.isArray(this.state.reservasiBuku)) return;
     const target = this.state.reservasiBuku.find((r) => r.id === id);
     if (!target) return;
+    this.markRecordDeleted('reservasiBuku', id);
     this.state.reservasiBuku = this.state.reservasiBuku.filter((r) => r.id !== id);
     this.log(
       'HAPUS_RESERVASI_BUKU',
@@ -8094,6 +8494,7 @@ class DatabaseService {
 
   public deleteBookReview(id: string): void {
     if (!Array.isArray(this.state.ulasanBuku)) return;
+    this.markRecordDeleted('ulasanBuku', id);
     this.state.ulasanBuku = this.state.ulasanBuku.filter((r) => r.id !== id);
     this.saveToStorage();
     this.pushToServer(true).catch(() => {});
