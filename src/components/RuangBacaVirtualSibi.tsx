@@ -56,7 +56,7 @@ import {
 import * as XLSX from 'xlsx';
 import { BookCover, hasRealBookCover } from './BookCover';
 import { ProgressivePdfReader } from './ProgressivePdfReader';
-import { formatDriveCoverUrl } from '../services/pdfThumbnailService';
+import { formatDriveCoverUrl, loadPdfJs, prewarmPdfUrl } from '../services/pdfThumbnailService';
 import { Settings, User, UserRole, CustomEbookRuangBaca } from '../types';
 import { db } from '../services/db';
 import { RuangBacaBulkImportSection } from './RuangBacaBulkImportSection';
@@ -627,6 +627,22 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [selectedBook, readingBook, modalOnly, onCloseModalOnly]);
+
+  // Pre-warm PDF.js engine quietly in idle time so opening any book (including 500MB+ files) is instant
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadPdfJs().catch(() => {});
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Pre-warm server-side resolved URL & byte-range metadata as soon as user inspects a book
+  useEffect(() => {
+    if (selectedBook?.attachment) {
+      loadPdfJs().catch(() => {});
+      prewarmPdfUrl(selectedBook.attachment, selectedBook.title);
+    }
+  }, [selectedBook]);
   const [readerEngine, setReaderEngine] = useState<'stream' | 'native' | 'gview' | 'pdfjs' | 'proxy' | 'text'>(
     settings?.ruangBacaDefaultViewer === 'text' ? 'stream' : (settings?.ruangBacaDefaultViewer || 'stream')
   );
@@ -2145,14 +2161,11 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
         <div className="relative z-10 space-y-5">
           {/* Full-width Title & Description Row */}
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-            <div className="space-y-1.5 max-w-3xl">
-              <div className="text-[11px] sm:text-xs font-semibold text-blue-200 tracking-wide">
-                SIBI Kemdikbud · D-Buku Isparmo · Sejarah Indonesia · Repositori Literasi Digital
-              </div>
-              <h2 className="text-xl sm:text-2xl lg:text-3xl font-extrabold tracking-tight text-white leading-tight text-balance">
+            <div className="space-y-1.5 flex-1 min-w-0">
+              <h2 className="text-xl sm:text-2xl lg:text-3xl font-extrabold tracking-tight text-white leading-tight">
                 {settings?.ruangBacaJudul || 'Ruang Baca Virtual & Perpustakaan E-Book Digital'}
               </h2>
-              <p className="text-xs sm:text-sm text-blue-100/85 leading-relaxed max-w-2xl">
+              <p className="text-xs sm:text-sm text-blue-100/85 leading-relaxed">
                 {settings?.ruangBacaSubjudul ||
                   'Koleksi buku elektronik terpadu dari SIBI Kemdikbud, D-Buku Isparmo (dbuku.isparmo.com), Sejarah Indonesia, SMAN 2 PPU, UI Medan, dan Pustaka Rowland Pasaribu. Klik cover buku untuk langsung membaca atau mengunduh PDF.'}
               </p>

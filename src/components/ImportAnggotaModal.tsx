@@ -18,6 +18,10 @@ import {
   parseUploadedFile,
   downloadMemberTemplateExcel,
   downloadMemberTemplateCSV,
+  findMemberColumnIndexes,
+  normalizeJenisAnggota,
+  normalizeStatusAnggota,
+  normalizeJenisKelamin,
 } from '../utils/exportImport';
 import { db, getStudentExpiryByKelas, normalizeDateInput } from '../services/db';
 import { voiceNotifier } from '../utils/voiceNotifier';
@@ -53,6 +57,7 @@ export const ImportAnggotaModal: React.FC<ImportAnggotaModalProps> = ({ isOpen, 
   const [parsedRows, setParsedRows] = useState<any[]>([]);
   const [selectedFileRowIndices, setSelectedFileRowIndices] = useState<number[]>([]);
   const [parsingError, setParsingError] = useState('');
+  const [uploadedHasBiodataCols, setUploadedHasBiodataCols] = useState(true);
 
   const handleTogglePreset = (idx: number) => {
     setSelectedPresetIndices((prev) =>
@@ -110,36 +115,45 @@ export const ImportAnggotaModal: React.FC<ImportAnggotaModalProps> = ({ isOpen, 
       const parsed = await parseUploadedFile(file);
       if (parsed.rows.length === 0 && parsed.headers.length === 0) throw new Error('File kosong.');
 
-      const normHeaders = parsed.headers.map((h) =>
-        String(h || '')
-          .toUpperCase()
-          .replace(/[^A-Z0-9]/g, '_')
-      );
-      const findColIdx = (patterns: string[]) =>
-        normHeaders.findIndex((h) => patterns.some((p) => h.includes(p)));
+      const colsMap = findMemberColumnIndexes(parsed.headers);
+      const {
+        nomorAnggotaCol,
+        nisCol,
+        nisnCol,
+        namaCol: nameCol,
+        jenisCol,
+        kelasCol,
+        noAbsenCol,
+        tempatLahirCol: tempatCol,
+        tanggalLahirCol: tglLahirCol,
+        emailCol,
+        fotoCol,
+        alamatCol,
+        noHpCol: hpCol,
+        jkCol,
+        statusCol,
+        waliKelasCol,
+        guruBkCol,
+        tanggalDaftarCol,
+        masaBerlakuCol,
+        tahunAjaranCol,
+        hasAnyBiodataCol,
+      } = colsMap;
+      setUploadedHasBiodataCols(hasAnyBiodataCol);
 
-      const nameCol = findColIdx(['NAMA', 'SISWA', 'ANGGOTA']);
-      const nisCol = findColIdx(['NIS', 'NIP', 'NOMOR_INDUK', 'NO_ANGGOTA']);
-      const nisnCol = findColIdx(['NISN', 'NOMOR_INDUK_SISWA_NASIONAL', 'NO_NISN']);
-      const jenisCol = findColIdx(['JENIS_ANGGOTA', 'KATEGORI', 'TIPE']);
-      const kelasCol = findColIdx(['KELAS', 'ROMBEL', 'UNIT', 'TINGKAT']);
-      const jkCol = findColIdx(['KELAMIN', 'JK', 'L_P', 'GENDER']);
-      const tempatCol = findColIdx(['TEMPAT_LAHIR', 'TMP_LAHIR', 'TEMPAT', 'KOTA_LAHIR', 'TMPAT']);
-      const tglLahirCol = findColIdx(['TANGGAL_LAHIR', 'TGL_LAHIR', 'TGL_LHR', 'LAHIR', 'DOB']);
-      const alamatCol = findColIdx(['ALAMAT', 'DOMISILI', 'ALAMAT_TINGGAL', 'TEMPAT_TINGGAL', 'JALAN']);
-      const hpCol = findColIdx(['HP', 'WA', 'TELEPON', 'TELP', 'WHATSAPP', 'NO_HP']);
-      const emailCol = findColIdx(['EMAIL', 'SUREL', 'E_MAIL', 'MAIL']);
-      const statusCol = findColIdx(['STATUS']);
-      const fotoCol = findColIdx(['FOTO', 'LINK', 'URL', 'DRIVE', 'GAMBAR', 'PHOTO', 'IMAGE']);
+      const getVal = (cols: any[], colIdx: number) =>
+        colIdx !== -1 && cols[colIdx] !== undefined && cols[colIdx] !== null
+          ? String(cols[colIdx]).trim()
+          : '';
 
       const mapped = parsed.rows
         .map((cols, idx) => {
           if (!cols || cols.every((c) => !c || !String(c).trim())) return null;
 
           // Detect photo URL in any column if fotoCol wasn't matched
-          let rawFoto = fotoCol !== -1 && cols[fotoCol] ? String(cols[fotoCol]).trim() : '';
+          let rawFoto = getVal(cols, fotoCol);
           let detectedFotoIdx = fotoCol;
-          if (!rawFoto) {
+          if (!rawFoto && fotoCol === -1) {
             const urlIdx = cols.findIndex((c) => {
               const v = String(c || '').trim();
               return /^https?:\/\//i.test(v) || v.includes('drive.google.com') || v.startsWith('data:image/');
@@ -150,21 +164,31 @@ export const ImportAnggotaModal: React.FC<ImportAnggotaModalProps> = ({ isOpen, 
             }
           }
 
-          let nama = nameCol !== -1 && cols[nameCol] !== undefined ? String(cols[nameCol]).trim() : '';
-          let nisNip = nisCol !== -1 && cols[nisCol] !== undefined ? String(cols[nisCol]).trim() : '';
-          let nisn = nisnCol !== -1 && cols[nisnCol] !== undefined ? String(cols[nisnCol]).trim() : '';
-          let kelas = kelasCol !== -1 && cols[kelasCol] !== undefined ? String(cols[kelasCol]).trim() : '';
-          let tempatLahir = tempatCol !== -1 && cols[tempatCol] !== undefined ? String(cols[tempatCol]).trim() : '';
-          let tanggalLahir = tglLahirCol !== -1 && cols[tglLahirCol] !== undefined ? normalizeDateInput(String(cols[tglLahirCol]).trim()) : '';
-          let alamat = alamatCol !== -1 && cols[alamatCol] !== undefined ? String(cols[alamatCol]).trim() : '';
-          let email = emailCol !== -1 && cols[emailCol] !== undefined ? String(cols[emailCol]).trim() : '';
+          const nomorAnggota = getVal(cols, nomorAnggotaCol);
+          let nama = getVal(cols, nameCol);
+          let nisNip = getVal(cols, nisCol);
+          const nisn = getVal(cols, nisnCol);
+          let kelas = getVal(cols, kelasCol);
+          const noAbsen = getVal(cols, noAbsenCol);
+          const tempatLahir = getVal(cols, tempatCol);
+          const rawTglLahir = getVal(cols, tglLahirCol);
+          const tanggalLahir = rawTglLahir ? normalizeDateInput(rawTglLahir) : '';
+          const alamat = getVal(cols, alamatCol);
+          const email = getVal(cols, emailCol);
+          const waliKelas = getVal(cols, waliKelasCol);
+          const guruBk = getVal(cols, guruBkCol);
+          const rawTglDaftar = getVal(cols, tanggalDaftarCol);
+          const tanggalDaftar = rawTglDaftar ? normalizeDateInput(rawTglDaftar) : '';
+          const rawMasaBerlaku = getVal(cols, masaBerlakuCol);
+          const masaBerlaku = rawMasaBerlaku ? normalizeDateInput(rawMasaBerlaku) : '';
+          const tahunAjaran = getVal(cols, tahunAjaranCol);
 
-          // Fallback positional or smart column detection
-          if (!nama) {
-            if (nameCol === -1 && fotoCol === -1 && cols.length >= 2 && !/^https?:\/\//i.test(cols[1] || '')) {
+          // Fallback positional or smart column detection only when headers were not recognized
+          if (!nama && nameCol === -1) {
+            if (!hasAnyBiodataCol && fotoCol === -1 && cols.length >= 2 && !/^https?:\/\//i.test(cols[1] || '')) {
               nama = String(cols[0] || '').trim();
-              nisNip = String(cols[1] || '').trim();
-              kelas = String(cols[3] || '').trim();
+              nisNip = nisNip || String(cols[1] || '').trim();
+              kelas = kelas || String(cols[3] || '').trim();
             } else {
               for (let c = 0; c < cols.length; c++) {
                 if (c === detectedFotoIdx) continue;
@@ -186,35 +210,47 @@ export const ImportAnggotaModal: React.FC<ImportAnggotaModalProps> = ({ isOpen, 
             }
           }
 
-          const jenis =
-            jenisCol !== -1 && cols[jenisCol]
-              ? String(cols[jenisCol]).trim()
-              : cols[2] && ['Siswa', 'Guru', 'Tenaga Kependidikan', 'Umum'].includes(String(cols[2]).trim())
+          const rawJenis =
+            jenisCol !== -1
+              ? getVal(cols, jenisCol)
+              : !hasAnyBiodataCol && cols[2] && ['Siswa', 'Guru', 'Tenaga Kependidikan', 'Umum'].includes(String(cols[2]).trim())
               ? String(cols[2]).trim()
               : 'Siswa';
+          const jenis = normalizeJenisAnggota(rawJenis);
+
           const rawJk =
-            jkCol !== -1 && cols[jkCol]
-              ? String(cols[jkCol]).trim()
-              : cols[4] && ['L', 'P', 'Laki-laki', 'Perempuan'].includes(String(cols[4]).trim())
+            jkCol !== -1
+              ? getVal(cols, jkCol)
+              : !hasAnyBiodataCol && cols[4] && ['L', 'P', 'Laki-laki', 'Perempuan'].includes(String(cols[4]).trim())
               ? String(cols[4]).trim()
               : 'L';
-          const jk = rawJk.toUpperCase().startsWith('P') ? 'P' : 'L';
-          const noHp = hpCol !== -1 && cols[hpCol] ? String(cols[hpCol]).trim() : cols[5] && !/^https?:\/\//i.test(cols[5]) ? String(cols[5]).trim() : '';
-          const status =
-            statusCol !== -1 && cols[statusCol]
-              ? String(cols[statusCol]).trim()
-              : cols[6] && ['AKTIF', 'NONAKTIF', 'BLOKIR'].includes(String(cols[6]).trim().toUpperCase())
+          const jk = normalizeJenisKelamin(rawJk);
+
+          const noHp =
+            hpCol !== -1
+              ? getVal(cols, hpCol)
+              : !hasAnyBiodataCol && cols[5] && !/^https?:\/\//i.test(cols[5])
+              ? String(cols[5]).trim()
+              : '';
+
+          const rawStatus =
+            statusCol !== -1
+              ? getVal(cols, statusCol)
+              : !hasAnyBiodataCol && cols[6] && ['AKTIF', 'NONAKTIF', 'BLOKIR'].includes(String(cols[6]).trim().toUpperCase())
               ? String(cols[6]).trim().toUpperCase()
               : 'AKTIF';
+          const status = normalizeStatusAnggota(rawStatus);
 
           const isValid = Boolean((nama && nama.trim().length > 0) || (nisNip && nisNip.trim().length > 0));
           return {
             rowNum: idx + 2,
+            nomorAnggota,
             nama,
             nisNip,
             nisn,
             jenis,
             kelas: kelas || '-',
+            noAbsen,
             jk,
             tempatLahir,
             tanggalLahir,
@@ -223,6 +259,11 @@ export const ImportAnggotaModal: React.FC<ImportAnggotaModalProps> = ({ isOpen, 
             email,
             status,
             foto: rawFoto,
+            waliKelas,
+            guruBk,
+            tanggalDaftar,
+            masaBerlaku,
+            tahunAjaran,
             isValid,
           };
         })
@@ -274,8 +315,9 @@ export const ImportAnggotaModal: React.FC<ImportAnggotaModalProps> = ({ isOpen, 
       photoMatchedCount = photoRes.matchedCount;
     }
 
-    // If this was purely a photo-index file (no NIS/Kategori columns or all matched existing members), finish cleanly
+    // Only treat as a photo-index-only file when there are NO biodata columns in the uploaded sheet
     const isPhotoIndexOnly =
+      !uploadedHasBiodataCols &&
       rowsWithPhoto.length === selectedRows.length &&
       selectedRows.every((r) => !r.nisNip || photoMatchedCount > 0);
 
@@ -288,12 +330,13 @@ export const ImportAnggotaModal: React.FC<ImportAnggotaModalProps> = ({ isOpen, 
     }
 
     const toImport = selectedRows.map((r) => ({
-      nomorAnggota: '',
+      nomorAnggota: r.nomorAnggota || '',
       nisNip: r.nisNip,
       nisn: r.nisn || '',
       nama: r.nama,
       jenisAnggota: r.jenis,
-      kelas: r.kelas === '-' ? 'X-A' : r.kelas,
+      kelas: r.kelas && r.kelas !== '-' ? r.kelas : r.jenis === 'Siswa' ? 'X-A' : '-',
+      noAbsen: r.noAbsen || '',
       rombel: '1',
       jenisKelamin: r.jk,
       tempatLahir: r.tempatLahir || 'Kudus',
@@ -302,8 +345,13 @@ export const ImportAnggotaModal: React.FC<ImportAnggotaModalProps> = ({ isOpen, 
       noHp: r.noHp,
       email: r.email || '',
       foto: r.foto || '',
-      tanggalDaftar: new Date().toISOString().split('T')[0],
-      masaBerlaku: getStudentExpiryByKelas(r.kelas === '-' ? 'X-A' : r.kelas, r.jenis, '1'),
+      waliKelas: r.waliKelas || '',
+      guruBk: r.guruBk || '',
+      tanggalDaftar: r.tanggalDaftar || new Date().toISOString().split('T')[0],
+      masaBerlaku:
+        r.masaBerlaku ||
+        getStudentExpiryByKelas(r.kelas === '-' ? 'X-A' : r.kelas, r.jenis, '1'),
+      tahunAjaran: r.tahunAjaran || '',
       status: r.status,
       keterangan: 'Import file ' + uploadedFileName,
     }));
@@ -499,8 +547,8 @@ export const ImportAnggotaModal: React.FC<ImportAnggotaModalProps> = ({ isOpen, 
                   <h4 className="font-bold text-sm text-slate-900">
                     {uploadedFileName ? uploadedFileName : 'Pilih atau Tarik File Excel (.xlsx) / CSV ke sini'}
                   </h4>
-                  <p className="text-slate-500 text-[11px] mt-1 max-w-md">
-                    Format: Nama Lengkap, NIS/NIP, Jenis Anggota, Kelas, Jenis Kelamin, No HP, Status
+                  <p className="text-slate-500 text-[11px] mt-1 max-w-2xl">
+                    Format 20 Kolom: Nomor Anggota, NIS, NISN, Nama, Jenis Anggota, Kelas, No Absen, Tempat Lahir, Tanggal Lahir, Email, Foto, ALAMAT, NO_HP, JENIS_KELAMIN, Status, Wali Kelas, Guru BK, Tanggal Daftar, Masa Berlaku, Tahun Ajaran
                   </p>
                 </div>
               </div>
@@ -565,12 +613,12 @@ export const ImportAnggotaModal: React.FC<ImportAnggotaModalProps> = ({ isOpen, 
                       <thead className="bg-slate-100 font-bold text-slate-700 text-[11px]">
                         <tr>
                           <th className="py-1.5 px-2 text-center w-8">#</th>
-                          <th className="py-1.5 px-2">Nama Lengkap</th>
+                          <th className="py-1.5 px-2">No. Anggota & Nama</th>
                           <th className="py-1.5 px-2">NIS / NISN</th>
-                          <th className="py-1.5 px-2">Kategori & Kelas</th>
-                          <th className="py-1.5 px-2">Tempat & Tgl Lahir</th>
-                          <th className="py-1.5 px-2">Alamat</th>
-                          <th className="py-1.5 px-2">No HP / Email</th>
+                          <th className="py-1.5 px-2">Kategori, Kelas & Absen</th>
+                          <th className="py-1.5 px-2">TTL & Alamat</th>
+                          <th className="py-1.5 px-2">Kontak (HP & Email)</th>
+                          <th className="py-1.5 px-2">Wali Kelas, BK & TA</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-[11px]">
@@ -588,8 +636,13 @@ export const ImportAnggotaModal: React.FC<ImportAnggotaModalProps> = ({ isOpen, 
                                 />
                               </td>
                               <td className="py-1.5 px-2 font-bold text-slate-900">
+                                {r.nomorAnggota && (
+                                  <div className="font-mono text-[10px] text-blue-700">{r.nomorAnggota}</div>
+                                )}
                                 <div>{r.nama}</div>
-                                <div className="text-[10px] text-slate-500 font-normal">JK: {r.jk}</div>
+                                <div className="text-[10px] text-slate-500 font-normal">
+                                  JK: {r.jk} • {r.status}
+                                </div>
                               </td>
                               <td className="py-1.5 px-2 font-mono text-[10px]">
                                 <div className="text-slate-800">NIS: {r.nisNip || '-'}</div>
@@ -597,18 +650,26 @@ export const ImportAnggotaModal: React.FC<ImportAnggotaModalProps> = ({ isOpen, 
                               </td>
                               <td className="py-1.5 px-2 text-slate-600">
                                 <div>{r.jenis}</div>
-                                <div className="text-[10px] text-slate-500">{r.kelas}</div>
+                                <div className="text-[10px] text-slate-500">
+                                  {r.kelas}{r.noAbsen ? ` • Absen ${r.noAbsen}` : ''}
+                                </div>
                               </td>
-                              <td className="py-1.5 px-2 text-slate-700">
-                                <div>{r.tempatLahir || '-'}</div>
-                                <div className="text-[10px] text-slate-500">{r.tanggalLahir || '-'}</div>
-                              </td>
-                              <td className="py-1.5 px-2 text-slate-700 max-w-[140px] truncate" title={r.alamat}>
-                                {r.alamat || '-'}
+                              <td className="py-1.5 px-2 text-slate-700 max-w-[150px]">
+                                <div className="truncate">{r.tempatLahir || '-'}{r.tanggalLahir ? `, ${r.tanggalLahir}` : ''}</div>
+                                <div className="text-[10px] text-slate-500 truncate" title={r.alamat}>{r.alamat || '-'}</div>
                               </td>
                               <td className="py-1.5 px-2 text-slate-700">
                                 <div className="font-mono">{r.noHp || '-'}</div>
                                 {r.email && <div className="text-[10px] text-blue-600 truncate max-w-[120px]">{r.email}</div>}
+                              </td>
+                              <td className="py-1.5 px-2 text-slate-700 text-[10px]">
+                                {r.waliKelas && <div className="truncate max-w-[120px]">Wali: {r.waliKelas}</div>}
+                                {r.guruBk && <div className="truncate max-w-[120px] text-slate-500">BK: {r.guruBk}</div>}
+                                {(r.tahunAjaran || r.masaBerlaku) && (
+                                  <div className="text-emerald-700 font-mono">
+                                    {r.tahunAjaran ? `TA ${r.tahunAjaran}` : ''}{r.tahunAjaran && r.masaBerlaku ? ' • ' : ''}{r.masaBerlaku || ''}
+                                  </div>
+                                )}
                               </td>
                             </tr>
                           );

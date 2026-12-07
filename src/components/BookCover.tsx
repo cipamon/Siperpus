@@ -619,13 +619,15 @@ export const BookCover: React.FC<BookCoverProps> = ({
       if (driveId) {
         list.push(getGoogleDriveThumbnailUrl(driveId));
         list.push(getGoogleDriveAlternateThumbnailUrl(driveId));
+      } else if (trimmed.includes('upload.wikimedia.org/')) {
+        list.push(trimmed);
+        list.push(`/api/sibi/image-raw?url=${encodeURIComponent(trimmed)}`);
       } else if (
         trimmed.includes('static.sc.cloudapp.web.id/') ||
         trimmed.includes('static-sc.cloudapp.web.id/') ||
         trimmed.includes('static.buku.kemdikbud.go.id/') ||
         trimmed.includes('static.buku.kemendikdasmen.go.id/') ||
-        trimmed.includes('files.cloudapp.web.id/') ||
-        trimmed.includes('upload.wikimedia.org/')
+        trimmed.includes('files.cloudapp.web.id/')
       ) {
         list.push(`/api/sibi/image-raw?url=${encodeURIComponent(trimmed)}`);
         list.push(trimmed);

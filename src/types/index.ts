@@ -28,6 +28,7 @@ export interface Anggota {
   nama: string;
   jenisAnggota: JenisAnggota;
   kelas?: string;
+  noAbsen?: string;
   rombel?: string;
   jenisKelamin: 'L' | 'P';
   tempatLahir?: string;
@@ -37,8 +38,11 @@ export interface Anggota {
   noHp: string;
   email: string;
   foto?: string;
+  waliKelas?: string;
+  guruBk?: string;
   tanggalDaftar: string;
   masaBerlaku: string;
+  tahunAjaran?: string;
   status: StatusAnggota;
   keterangan?: string;
   createdAt: string;

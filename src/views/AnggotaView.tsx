@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Users,
   Plus,
@@ -19,6 +19,15 @@ import {
   UploadCloud,
   X,
   GraduationCap,
+  BookOpen,
+  Clock,
+  RotateCcw,
+  Receipt,
+  CheckCircle2,
+  BookmarkPlus,
+  Activity,
+  Star,
+  MapPin,
 } from 'lucide-react';
 import { DatabaseState, db, getStudentExpiryByKelas, formatMasaBerlakuDisplay } from '../services/db';
 import { Anggota, JenisAnggota, StatusAnggota } from '../types';
@@ -27,6 +36,7 @@ import {
   exportToCSV,
   downloadMemberTemplateExcel,
   downloadMemberTemplateCSV,
+  MEMBER_TEMPLATE_HEADERS,
 } from '../utils/exportImport';
 import { voiceNotifier } from '../utils/voiceNotifier';
 import { ImportAnggotaModal } from '../components/ImportAnggotaModal';
@@ -44,10 +54,22 @@ interface AnggotaViewProps {
 }
 
 export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToPrintCard }) => {
-  const { anggota, kelas, settings } = dbState;
+  const {
+    anggota,
+    kelas,
+    buku = [],
+    peminjaman = [],
+    pengembalian = [],
+    denda = [],
+    kunjungan = [],
+    requestBuku = [],
+    reservasiBuku = [],
+    ulasanBuku = [],
+  } = dbState;
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterJenis, setFilterJenis] = useState('');
+  const [filterKelas, setFilterKelas] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
 
   // Multi-select state
@@ -62,7 +84,347 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
   const [isPromoteModalOpen, setIsPromoteModalOpen] = useState(false);
   const [isTemplatePreviewOpen, setIsTemplatePreviewOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<Anggota | null>(null);
+  const [detailMemberId, setDetailMemberId] = useState<string | null>(null);
+  const [detailPopupTab, setDetailPopupTab] = useState<
+    'biodata' | 'sirkulasi' | 'aktivitas' | 'request' | 'all'
+  >('biodata');
   const [createAccountForMember, setCreateAccountForMember] = useState(true);
+
+  const detailMember = useMemo(
+    () => (detailMemberId ? anggota.find((a) => a.id === detailMemberId) || null : null),
+    [detailMemberId, anggota]
+  );
+
+  const detailMemberCirculation = useMemo(() => {
+    if (!detailMember) {
+      return {
+        activeItems: [] as Array<{
+          key: string;
+          nomorPeminjaman: string;
+          judul: string;
+          barcode: string;
+          tanggalPinjam: string;
+          tanggalJatuhTempo: string;
+          jumlahPerpanjangan: number;
+          status: 'DIPINJAM' | 'TERLAMBAT';
+          overdueDays: number;
+          petugasNama: string;
+        }>,
+        historyItems: [] as Array<{
+          key: string;
+          nomorReferensi: string;
+          judul: string;
+          barcode: string;
+          tanggalPinjam: string;
+          tanggalKembali: string;
+          keterlambatanHari: number;
+          totalDenda: number;
+          statusDenda: string;
+          kondisiBuku: string;
+          statusItem: string;
+        }>,
+        fines: [] as typeof denda,
+        requests: [] as typeof requestBuku,
+        reservations: [] as typeof reservasiBuku,
+        visits: [] as typeof kunjungan,
+        visitPurposes: [] as Array<{ keperluan: string; count: number }>,
+        reviews: [] as Array<(typeof ulasanBuku)[number] & { judulBuku: string }>,
+        allBorrowedBooks: [] as Array<{
+          key: string;
+          nomorReferensi: string;
+          judul: string;
+          barcode: string;
+          tanggalPinjam: string;
+          tanggalKembaliAtauTempo: string;
+          status: 'DIPINJAM' | 'TERLAMBAT' | 'KEMBALI' | 'HILANG';
+          overdueDays: number;
+          kondisiBuku: string;
+        }>,
+        totalTransactions: 0,
+        totalBooksBorrowed: 0,
+        overdueCount: 0,
+        unpaidFinesTotal: 0,
+        totalVisits: 0,
+        lastVisitDate: '',
+        isBebasTanggungan: true,
+      };
+    }
+
+    const todayStr = new Date().toISOString().split('T')[0];
+    const todayMs = new Date(`${todayStr}T00:00:00`).getTime();
+
+    const memberLoans = peminjaman
+      .filter(
+        (p) =>
+          p.anggotaId === detailMember.id ||
+          (detailMember.nomorAnggota && p.nomorAnggota === detailMember.nomorAnggota)
+      )
+      .sort((a, b) => (b.tanggalPinjam || '').localeCompare(a.tanggalPinjam || ''));
+
+    const activeItems: Array<{
+      key: string;
+      nomorPeminjaman: string;
+      judul: string;
+      barcode: string;
+      tanggalPinjam: string;
+      tanggalJatuhTempo: string;
+      jumlahPerpanjangan: number;
+      status: 'DIPINJAM' | 'TERLAMBAT';
+      overdueDays: number;
+      petugasNama: string;
+    }> = [];
+
+    const returnedFromLoans: Array<{
+      key: string;
+      nomorReferensi: string;
+      judul: string;
+      barcode: string;
+      tanggalPinjam: string;
+      tanggalKembali: string;
+      keterlambatanHari: number;
+      totalDenda: number;
+      statusDenda: string;
+      kondisiBuku: string;
+      statusItem: string;
+    }> = [];
+
+    let totalBooksBorrowed = 0;
+
+    memberLoans.forEach((loan) => {
+      const items = loan.items || [];
+      totalBooksBorrowed += items.length || loan.jumlahBuku || 0;
+      items.forEach((item, idx) => {
+        if (item.status === 'DIPINJAM' || item.status === 'TERLAMBAT') {
+          const dueMs = item.tanggalJatuhTempo
+            ? new Date(`${item.tanggalJatuhTempo}T00:00:00`).getTime()
+            : todayMs;
+          const overdueDays =
+            !Number.isNaN(dueMs) && todayMs > dueMs
+              ? Math.floor((todayMs - dueMs) / (1000 * 60 * 60 * 24))
+              : 0;
+          activeItems.push({
+            key: `${loan.id}-${item.idDetail || idx}`,
+            nomorPeminjaman: loan.nomorPeminjaman,
+            judul: item.judul,
+            barcode: item.barcode,
+            tanggalPinjam: item.tanggalPinjam || loan.tanggalPinjam,
+            tanggalJatuhTempo: item.tanggalJatuhTempo || loan.tanggalJatuhTempo,
+            jumlahPerpanjangan: item.jumlahPerpanjangan || 0,
+            status: overdueDays > 0 || item.status === 'TERLAMBAT' ? 'TERLAMBAT' : 'DIPINJAM',
+            overdueDays,
+            petugasNama: loan.petugasNama || '-',
+          });
+        } else {
+          returnedFromLoans.push({
+            key: `loan-${loan.id}-${item.idDetail || idx}`,
+            nomorReferensi: loan.nomorPeminjaman,
+            judul: item.judul,
+            barcode: item.barcode,
+            tanggalPinjam: item.tanggalPinjam || loan.tanggalPinjam,
+            tanggalKembali: item.tanggalKembali || '-',
+            keterlambatanHari: 0,
+            totalDenda: item.denda || 0,
+            statusDenda: item.denda > 0 ? 'ADA DENDA' : 'TIDAK ADA',
+            kondisiBuku: item.status === 'HILANG' ? 'HILANG' : 'BAIK',
+            statusItem: item.status,
+          });
+        }
+      });
+    });
+
+    const memberReturns = pengembalian
+      .filter((r) => r.anggotaId === detailMember.id)
+      .sort((a, b) => (b.tanggalKembali || '').localeCompare(a.tanggalKembali || ''));
+
+    const returnKeys = new Set(
+      memberReturns.map((r) => `${r.peminjamanId}|${r.eksemplarId || r.barcode}`)
+    );
+
+    const historyItems = [
+      ...memberReturns.map((r) => {
+        const linkedLoan = memberLoans.find((l) => l.id === r.peminjamanId);
+        return {
+          key: r.id,
+          nomorReferensi: r.nomorPengembalian || linkedLoan?.nomorPeminjaman || '-',
+          judul: r.judulBuku,
+          barcode: r.barcode,
+          tanggalPinjam: linkedLoan?.tanggalPinjam || '-',
+          tanggalKembali: r.tanggalKembali || '-',
+          keterlambatanHari: r.keterlambatanHari || 0,
+          totalDenda: r.totalDenda || 0,
+          statusDenda: r.statusDenda || 'TIDAK ADA',
+          kondisiBuku: r.kondisiBuku || 'BAIK',
+          statusItem: 'KEMBALI',
+        };
+      }),
+      ...returnedFromLoans.filter((item) => {
+        const loanMatch = memberLoans.find((l) => l.nomorPeminjaman === item.nomorReferensi);
+        if (!loanMatch) return true;
+        return !returnKeys.has(`${loanMatch.id}|${item.barcode}`);
+      }),
+    ].sort((a, b) => (b.tanggalKembali || '').localeCompare(a.tanggalKembali || ''));
+
+    const memberFines = denda
+      .filter((d) => d.anggotaId === detailMember.id)
+      .sort((a, b) => (b.tanggalDenda || '').localeCompare(a.tanggalDenda || ''));
+
+    const unpaidFinesTotal = memberFines
+      .filter((d) => d.status !== 'LUNAS')
+      .reduce((acc, d) => acc + Number(d.sisaDenda || 0), 0);
+
+    const overdueCount = activeItems.filter((i) => i.status === 'TERLAMBAT').length;
+
+    const normText = (s?: string) =>
+      String(s || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ');
+    const memberNormName = normText(detailMember.nama);
+    const memberNis = normText(detailMember.nisNip);
+    const memberNisn = normText(detailMember.nisn);
+    const memberNoAgt = normText(detailMember.nomorAnggota);
+
+    // 1. Buku yang di-request oleh anggota
+    const memberRequests = requestBuku
+      .filter((req) => {
+        if (req.anggotaId && req.anggotaId === detailMember.id) return true;
+        const reqIdent = normText(req.identitasPengusul || req.nomorIdentitas);
+        if (
+          reqIdent &&
+          ((memberNis && reqIdent === memberNis) ||
+            (memberNisn && reqIdent === memberNisn) ||
+            (memberNoAgt && reqIdent === memberNoAgt))
+        ) {
+          return true;
+        }
+        if (memberNormName && normText(req.namaPengusul) === memberNormName) return true;
+        return false;
+      })
+      .sort((a, b) =>
+        (b.tanggal || b.createdAt || '').localeCompare(a.tanggal || a.createdAt || '')
+      );
+
+    // 2. Reservasi / antrean buku oleh anggota
+    const memberReservations = reservasiBuku
+      .filter(
+        (rsv) =>
+          rsv.anggotaId === detailMember.id ||
+          (memberNoAgt && normText(rsv.nomorAnggota) === memberNoAgt) ||
+          (memberNis && normText(rsv.nisNip) === memberNis)
+      )
+      .sort((a, b) =>
+        (b.tanggalReservasi || b.createdAt || '').localeCompare(
+          a.tanggalReservasi || a.createdAt || ''
+        )
+      );
+
+    // 3. Riwayat kunjungan ke perpustakaan
+    const memberVisits = kunjungan
+      .filter(
+        (k) =>
+          k.anggotaId === detailMember.id ||
+          (memberNoAgt && normText(k.nomorAnggota) === memberNoAgt) ||
+          (memberNormName && normText(k.nama) === memberNormName)
+      )
+      .sort((a, b) =>
+        `${b.tanggal || ''} ${b.waktuMasuk || ''}`.localeCompare(
+          `${a.tanggal || ''} ${a.waktuMasuk || ''}`
+        )
+      );
+
+    // Rekap keperluan kunjungan
+    const visitPurposeMap = new Map<string, number>();
+    memberVisits.forEach((v) => {
+      const purpose = (v.keperluan || 'Kunjungan Umum').trim();
+      visitPurposeMap.set(purpose, (visitPurposeMap.get(purpose) || 0) + 1);
+    });
+    const visitPurposes = Array.from(visitPurposeMap.entries())
+      .map(([keperluan, count]) => ({ keperluan, count }))
+      .sort((a, b) => b.count - a.count);
+
+    // 4. Ulasan buku oleh anggota
+    const memberReviews = ulasanBuku
+      .filter(
+        (u) =>
+          u.anggotaId === detailMember.id ||
+          (memberNoAgt && normText(u.nomorAnggota) === memberNoAgt)
+      )
+      .map((u) => {
+        const matchedBook = buku.find((b) => b.id === u.bukuId);
+        return {
+          ...u,
+          judulBuku: matchedBook?.judul || `Buku (${u.bukuId})`,
+        };
+      })
+      .sort((a, b) =>
+        (b.tanggal || b.createdAt || '').localeCompare(a.tanggal || a.createdAt || '')
+      );
+
+    // 5. Gabungan seluruh riwayat buku yang pernah dipinjam (aktif + sudah kembali)
+    const allBorrowedBooks: Array<{
+      key: string;
+      nomorReferensi: string;
+      judul: string;
+      barcode: string;
+      tanggalPinjam: string;
+      tanggalKembaliAtauTempo: string;
+      status: 'DIPINJAM' | 'TERLAMBAT' | 'KEMBALI' | 'HILANG';
+      overdueDays: number;
+      kondisiBuku: string;
+    }> = [
+      ...activeItems.map((item) => ({
+        key: `active-${item.key}`,
+        nomorReferensi: item.nomorPeminjaman,
+        judul: item.judul,
+        barcode: item.barcode,
+        tanggalPinjam: item.tanggalPinjam || '-',
+        tanggalKembaliAtauTempo: item.tanggalJatuhTempo || '-',
+        status: item.status,
+        overdueDays: item.overdueDays,
+        kondisiBuku: '-',
+      })),
+      ...historyItems.map((item) => ({
+        key: `hist-${item.key}`,
+        nomorReferensi: item.nomorReferensi,
+        judul: item.judul,
+        barcode: item.barcode,
+        tanggalPinjam: item.tanggalPinjam || '-',
+        tanggalKembaliAtauTempo: item.tanggalKembali || '-',
+        status: (item.statusItem === 'HILANG' ? 'HILANG' : 'KEMBALI') as 'KEMBALI' | 'HILANG',
+        overdueDays: item.keterlambatanHari || 0,
+        kondisiBuku: item.kondisiBuku || 'BAIK',
+      })),
+    ].sort((a, b) => (b.tanggalPinjam || '').localeCompare(a.tanggalPinjam || ''));
+
+    return {
+      activeItems,
+      historyItems,
+      fines: memberFines,
+      requests: memberRequests,
+      reservations: memberReservations,
+      visits: memberVisits,
+      visitPurposes,
+      reviews: memberReviews,
+      allBorrowedBooks,
+      totalTransactions: memberLoans.length,
+      totalBooksBorrowed,
+      overdueCount,
+      unpaidFinesTotal,
+      totalVisits: memberVisits.length,
+      lastVisitDate: memberVisits[0]?.tanggal || '',
+      isBebasTanggungan: activeItems.length === 0 && unpaidFinesTotal === 0,
+    };
+  }, [
+    detailMember,
+    buku,
+    peminjaman,
+    pengembalian,
+    denda,
+    kunjungan,
+    requestBuku,
+    reservasiBuku,
+    ulasanBuku,
+  ]);
 
   const [formMember, setFormMember] = useState<{
     nomorAnggota: string;
@@ -71,6 +433,7 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
     nama: string;
     jenisAnggota: JenisAnggota;
     kelas: string;
+    noAbsen: string;
     rombel: string;
     jenisKelamin: 'L' | 'P';
     tempatLahir: string;
@@ -80,8 +443,11 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
     noHp: string;
     email: string;
     foto: string;
+    waliKelas: string;
+    guruBk: string;
     tanggalDaftar: string;
     masaBerlaku: string;
+    tahunAjaran: string;
     status: StatusAnggota;
     keterangan: string;
   }>({
@@ -91,6 +457,7 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
     nama: '',
     jenisAnggota: 'Siswa',
     kelas: 'X-A',
+    noAbsen: '',
     rombel: '1',
     jenisKelamin: 'L',
     tempatLahir: 'Kudus',
@@ -100,8 +467,11 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
     noHp: '081234567890',
     email: '',
     foto: '',
+    waliKelas: '',
+    guruBk: '',
     tanggalDaftar: new Date().toISOString().split('T')[0],
     masaBerlaku: '2029-06-30',
+    tahunAjaran: '',
     status: 'AKTIF',
     keterangan: '',
   });
@@ -119,14 +489,58 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
     }
   }, [errorMessage]);
 
+  const { availableStudentClasses, totalStudentCount } = useMemo(() => {
+    const classMap = new Map<string, { name: string; count: number }>();
+    let studentTotal = 0;
+
+    anggota.forEach((m) => {
+      if (m.jenisAnggota !== 'Siswa') return;
+      studentTotal += 1;
+      const rawClass = (m.kelas || '').trim();
+      if (!rawClass) return;
+      const key = rawClass.toLowerCase();
+      const existing = classMap.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        classMap.set(key, { name: rawClass, count: 1 });
+      }
+    });
+
+    (kelas || []).forEach((k) => {
+      const rawName = (k?.namaKelas || '').trim();
+      if (!rawName) return;
+      const key = rawName.toLowerCase();
+      if (!classMap.has(key)) {
+        classMap.set(key, { name: rawName, count: 0 });
+      }
+    });
+
+    const sorted = Array.from(classMap.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, 'id', { numeric: true, sensitivity: 'base' })
+    );
+
+    return {
+      availableStudentClasses: sorted,
+      totalStudentCount: studentTotal,
+    };
+  }, [anggota, kelas]);
+
   const filteredMembers = anggota.filter((m) => {
+    const q = searchQuery.toLowerCase();
     const matchQuery =
-      m.nama.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      m.nomorAnggota.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      m.nisNip.includes(searchQuery);
+      m.nama.toLowerCase().includes(q) ||
+      m.nomorAnggota.toLowerCase().includes(q) ||
+      m.nisNip.includes(searchQuery) ||
+      (m.nisn || '').includes(searchQuery) ||
+      (m.waliKelas || '').toLowerCase().includes(q);
     const matchJenis = !filterJenis || m.jenisAnggota === filterJenis;
+    const matchKelas =
+      filterJenis !== 'Siswa' ||
+      !filterKelas ||
+      (m.kelas || '').trim().toLowerCase() === filterKelas.trim().toLowerCase();
     const matchStatus = !filterStatus || m.status === filterStatus;
-    return matchQuery && matchJenis && matchStatus;
+    return matchQuery && matchJenis && matchKelas && matchStatus;
   });
 
   // Toggle selection
@@ -188,21 +602,28 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
       return;
     }
 
-    const headers = ['Nomor Anggota', 'NIS/NIP', 'Nama Lengkap', 'Jenis Anggota', 'Kelas', 'Jenis Kelamin', 'Tanggal Lahir', 'No HP', 'Email', 'Alamat', 'Tanggal Daftar', 'Masa Berlaku', 'Status'];
+    const headers = [...MEMBER_TEMPLATE_HEADERS];
     const data = targetList.map((m) => [
-      m.nomorAnggota,
-      m.nisNip,
-      m.nama,
-      m.jenisAnggota,
+      m.nomorAnggota || '',
+      m.nisNip || '',
+      m.nisn || '',
+      m.nama || '',
+      m.jenisAnggota || 'Siswa',
       m.kelas || '-',
-      m.jenisKelamin === 'L' ? 'Laki-laki' : 'Perempuan',
-      m.tanggalLahir,
-      m.noHp,
-      m.email,
-      m.alamat,
-      m.tanggalDaftar,
-      formatMasaBerlakuDisplay(m.masaBerlaku, m.kelas, m.jenisAnggota, m.rombel),
-      m.status,
+      m.noAbsen || '',
+      m.tempatLahir || '',
+      m.tanggalLahir || '',
+      m.email || '',
+      m.foto || '',
+      m.alamat || '',
+      m.noHp || '',
+      m.jenisKelamin || 'L',
+      m.status || 'AKTIF',
+      m.waliKelas || '',
+      m.guruBk || '',
+      m.tanggalDaftar || '',
+      m.masaBerlaku || '',
+      m.tahunAjaran || '',
     ]);
 
     const filename = `Data_Anggota_SMASA_${new Date().toISOString().split('T')[0]}`;
@@ -225,6 +646,7 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
       nama: '',
       jenisAnggota: 'Siswa',
       kelas: defaultKelas,
+      noAbsen: '',
       rombel: '1',
       jenisKelamin: 'L',
       tempatLahir: 'Kudus',
@@ -234,8 +656,11 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
       noHp: '',
       email: '',
       foto: '',
+      waliKelas: '',
+      guruBk: '',
       tanggalDaftar: new Date().toISOString().split('T')[0],
       masaBerlaku: getStudentExpiryByKelas(defaultKelas, 'Siswa', '1'),
+      tahunAjaran: '',
       status: 'AKTIF',
       keterangan: '',
     });
@@ -252,6 +677,7 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
       nama: m.nama,
       jenisAnggota: m.jenisAnggota,
       kelas: m.kelas || '',
+      noAbsen: m.noAbsen || '',
       rombel: m.rombel || '',
       jenisKelamin: m.jenisKelamin,
       tempatLahir: m.tempatLahir || 'Kudus',
@@ -261,8 +687,11 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
       noHp: m.noHp,
       email: m.email,
       foto: m.foto || '',
+      waliKelas: m.waliKelas || '',
+      guruBk: m.guruBk || '',
       tanggalDaftar: m.tanggalDaftar,
       masaBerlaku: m.masaBerlaku,
+      tahunAjaran: m.tahunAjaran || '',
       status: m.status,
       keterangan: m.keterangan || '',
     });
@@ -561,8 +990,14 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
 
         <select
           value={filterJenis}
-          onChange={(e) => setFilterJenis(e.target.value)}
-          className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 focus:outline-blue-500"
+          onChange={(e) => {
+            const nextJenis = e.target.value;
+            setFilterJenis(nextJenis);
+            if (nextJenis !== 'Siswa') {
+              setFilterKelas('');
+            }
+          }}
+          className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 focus:outline-blue-500 cursor-pointer"
         >
           <option value="">Semua Kategori</option>
           <option value="Siswa">Siswa</option>
@@ -570,6 +1005,22 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
           <option value="Tenaga Kependidikan">Tenaga Kependidikan</option>
           <option value="Umum">Umum / Tamu</option>
         </select>
+
+        {filterJenis === 'Siswa' && (
+          <select
+            value={filterKelas}
+            onChange={(e) => setFilterKelas(e.target.value)}
+            aria-label="Filter Kelas Siswa"
+            className="px-3 py-1.5 bg-blue-50/70 border border-blue-200 rounded-lg text-xs font-semibold text-blue-900 focus:outline-blue-500 cursor-pointer"
+          >
+            <option value="">Semua Kelas ({totalStudentCount})</option>
+            {availableStudentClasses.map((kls) => (
+              <option key={kls.name} value={kls.name}>
+                {kls.name} ({kls.count})
+              </option>
+            ))}
+          </select>
+        )}
 
         <select
           value={filterStatus}
@@ -630,7 +1081,15 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
                     </td>
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-3">
-                        <div className="w-9 h-11 rounded bg-slate-200 border border-slate-300 overflow-hidden shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDetailPopupTab('biodata');
+                            setDetailMemberId(m.id);
+                          }}
+                          className="w-9 h-11 rounded bg-slate-200 border border-slate-300 overflow-hidden shrink-0 cursor-pointer hover:ring-2 hover:ring-blue-500 transition-all"
+                          title={`Lihat profil, sirkulasi & informasi ${m.nama}`}
+                        >
                           <MemberPhoto
                             foto={m.foto}
                             jenisAnggota={m.jenisAnggota}
@@ -639,9 +1098,19 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
                             className="w-full h-full object-cover object-top"
                             loading="lazy"
                           />
-                        </div>
+                        </button>
                         <div>
-                          <div className="font-bold text-slate-900 text-xs">{m.nama}</div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDetailPopupTab('biodata');
+                              setDetailMemberId(m.id);
+                            }}
+                            className="text-left font-bold text-slate-900 hover:text-blue-700 hover:underline text-xs cursor-pointer transition-colors"
+                            title="Klik untuk melihat detail informasi, sirkulasi & menu edit anggota"
+                          >
+                            {m.nama}
+                          </button>
                           <div className="text-[10px] text-slate-500">
                             JK: {m.jenisKelamin === 'L' ? 'Laki-laki' : 'Perempuan'}
                           </div>
@@ -657,10 +1126,22 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
                     </td>
                     <td className="py-3 px-3">
                       <div className="font-semibold text-slate-800">{m.jenisAnggota}</div>
-                      <div className="text-[10px] text-slate-500">{m.kelas || '-'}</div>
+                      <div className="text-[10px] text-slate-500">
+                        {m.kelas || '-'}{m.noAbsen ? ` • Absen ${m.noAbsen}` : ''}
+                      </div>
                       {(m.tempatLahir || m.tanggalLahir) && (
                         <div className="text-[10px] text-slate-400 mt-0.5">
                           {m.tempatLahir ? `${m.tempatLahir}, ` : ''}{m.tanggalLahir || ''}
+                        </div>
+                      )}
+                      {m.waliKelas && m.waliKelas !== '-' && (
+                        <div className="text-[10px] text-indigo-700 truncate max-w-[160px]" title={`Wali Kelas: ${m.waliKelas}`}>
+                          Wali: {m.waliKelas}
+                        </div>
+                      )}
+                      {m.guruBk && m.guruBk !== '-' && (
+                        <div className="text-[10px] text-slate-500 truncate max-w-[160px]" title={`Guru BK: ${m.guruBk}`}>
+                          BK: {m.guruBk}
                         </div>
                       )}
                     </td>
@@ -670,7 +1151,10 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
                       <div className="text-[10px] text-slate-400 truncate max-w-[150px]" title={m.alamat}>{m.alamat || '-'}</div>
                     </td>
                     <td className="py-3 px-3 font-mono text-[11px] font-semibold text-emerald-700">
-                      {formatMasaBerlakuDisplay(m.masaBerlaku, m.kelas, m.jenisAnggota, m.rombel)}
+                      <div>{formatMasaBerlakuDisplay(m.masaBerlaku, m.kelas, m.jenisAnggota, m.rombel)}</div>
+                      {m.tahunAjaran && (
+                        <div className="text-[10px] font-normal text-slate-500">TA {m.tahunAjaran}</div>
+                      )}
                     </td>
                     <td className="py-3 px-3">
                       <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${statusBadge}`}>
@@ -917,6 +1401,60 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
                 </div>
 
                 <div>
+                  <label className="block font-semibold text-slate-700 mb-1">No. Absen</label>
+                  <input
+                    type="text"
+                    value={formMember.noAbsen}
+                    onChange={(e) => setFormMember({ ...formMember, noAbsen: e.target.value })}
+                    placeholder="Contoh: 01"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Tahun Ajaran</label>
+                  <input
+                    type="text"
+                    value={formMember.tahunAjaran}
+                    onChange={(e) => setFormMember({ ...formMember, tahunAjaran: e.target.value })}
+                    placeholder="Contoh: 2025/2026"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Wali Kelas</label>
+                  <input
+                    type="text"
+                    value={formMember.waliKelas}
+                    onChange={(e) => setFormMember({ ...formMember, waliKelas: e.target.value })}
+                    placeholder="Nama Wali Kelas"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Guru BK</label>
+                  <input
+                    type="text"
+                    value={formMember.guruBk}
+                    onChange={(e) => setFormMember({ ...formMember, guruBk: e.target.value })}
+                    placeholder="Nama Guru BK"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Tanggal Daftar</label>
+                  <input
+                    type="date"
+                    value={formMember.tanggalDaftar}
+                    onChange={(e) => setFormMember({ ...formMember, tanggalDaftar: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+
+                <div>
                   <label className="block font-semibold text-slate-700 mb-1">
                     Masa Berlaku KTA{' '}
                     <span className="text-[10px] font-mono text-emerald-700">
@@ -936,7 +1474,7 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
                   )}
                 </div>
 
-                <div>
+                <div className="sm:col-span-2">
                   <label className="block font-semibold text-slate-700 mb-1">Status Keanggotaan</label>
                   <select
                     value={formMember.status}
@@ -1027,6 +1565,938 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: POPUP INFORMASI DETAIL & SIRKULASI ANGGOTA */}
+      {detailMember && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto"
+          onClick={() => setDetailMemberId(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl overflow-hidden my-6 flex flex-col max-h-[92vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="px-6 py-4 bg-gradient-to-r from-slate-900 to-blue-950 text-white flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="font-bold text-sm sm:text-base">Informasi Lengkap & Sirkulasi Anggota</h3>
+                <p className="text-[11px] text-blue-200">Perpustakaan SMA Negeri 1 Kudus</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailMemberId(null)}
+                className="p-1.5 text-slate-300 hover:text-white rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
+                aria-label="Tutup popup informasi anggota"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-6 overflow-y-auto flex-1 space-y-5 text-xs">
+              {/* Top Profile Summary */}
+              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-4 bg-slate-50 border border-slate-200 rounded-xl">
+                <div className="w-20 h-24 rounded-xl bg-slate-200 border-2 border-white shadow-sm overflow-hidden shrink-0">
+                  <MemberPhoto
+                    foto={detailMember.foto}
+                    jenisAnggota={detailMember.jenisAnggota}
+                    jenisKelamin={detailMember.jenisKelamin}
+                    alt={detailMember.nama}
+                    className="w-full h-full object-cover object-top"
+                  />
+                </div>
+                <div className="flex-1 min-w-0 space-y-1.5 w-full">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="font-extrabold text-base text-slate-900 leading-tight">
+                      {detailMember.nama}
+                    </h4>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                        detailMember.status === 'AKTIF'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : detailMember.status === 'BLOKIR'
+                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {detailMember.status}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                        detailMemberCirculation.isBebasTanggungan
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-300'
+                      }`}
+                    >
+                      {detailMemberCirculation.isBebasTanggungan ? 'Bebas Tanggungan' : 'Ada Tanggungan Sirkulasi'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                    <span className="font-mono font-bold text-blue-900">{detailMember.nomorAnggota}</span>
+                    <span>•</span>
+                    <span className="font-semibold text-slate-800">{detailMember.jenisAnggota}</span>
+                    {detailMember.kelas && detailMember.kelas !== '-' && (
+                      <>
+                        <span>•</span>
+                        <span>
+                          Kelas <strong>{detailMember.kelas}</strong>
+                          {detailMember.noAbsen ? ` (Absen ${detailMember.noAbsen})` : ''}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Quick Circulation, Request & Visit Counters */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1.5">
+                    <div className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg">
+                      <div className="text-[10px] text-slate-500">Sedang Dipinjam</div>
+                      <div className="flex items-baseline gap-1">
+                        <span className="font-extrabold text-sm text-blue-700">
+                          {detailMemberCirculation.activeItems.length}
+                        </span>
+                        {detailMemberCirculation.overdueCount > 0 && (
+                          <span className="text-[10px] font-bold text-rose-600">
+                            ({detailMemberCirculation.overdueCount} telat)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg">
+                      <div className="text-[10px] text-slate-500">Total Dipinjam</div>
+                      <div className="font-extrabold text-sm text-slate-800">
+                        {detailMemberCirculation.totalBooksBorrowed}{' '}
+                        <span className="text-[10px] font-normal text-slate-500">buku</span>
+                      </div>
+                    </div>
+                    <div className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg">
+                      <div className="text-[10px] text-slate-500">Request Buku</div>
+                      <div className="font-extrabold text-sm text-indigo-700">
+                        {detailMemberCirculation.requests.length}
+                        {detailMemberCirculation.reservations.length > 0 && (
+                          <span className="text-[10px] font-normal text-slate-500">
+                            {' '}+{detailMemberCirculation.reservations.length} rsv
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg">
+                      <div className="text-[10px] text-slate-500">Kunjungan</div>
+                      <div className="font-extrabold text-sm text-emerald-700">
+                        {detailMemberCirculation.totalVisits}
+                      </div>
+                    </div>
+                    <div className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg col-span-2 sm:col-span-1">
+                      <div className="text-[10px] text-slate-500">Tagihan Denda</div>
+                      <div
+                        className={`font-extrabold text-sm truncate ${
+                          detailMemberCirculation.unpaidFinesTotal > 0 ? 'text-rose-600' : 'text-emerald-700'
+                        }`}
+                      >
+                        Rp{detailMemberCirculation.unpaidFinesTotal.toLocaleString('id-ID')}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Section Filter Tabs (Horizontal Single Row): Biodata, Sirkulasi, Aktivitas, Request, Semua Informasi */}
+              <div className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-200 pb-2.5">
+                <button
+                  type="button"
+                  onClick={() => setDetailPopupTab('biodata')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    detailPopupTab === 'biodata'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  Biodata
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailPopupTab('sirkulasi')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                    detailPopupTab === 'sirkulasi'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>
+                    Sirkulasi ({detailMemberCirculation.activeItems.length}/{detailMemberCirculation.historyItems.length})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailPopupTab('aktivitas')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                    detailPopupTab === 'aktivitas'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  <span>
+                    Aktivitas ({detailMemberCirculation.visits.length + detailMemberCirculation.totalTransactions})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailPopupTab('request')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                    detailPopupTab === 'request'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                  <span>
+                    Request ({detailMemberCirculation.requests.length + detailMemberCirculation.reservations.length})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailPopupTab('all')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    detailPopupTab === 'all'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  Semua Informasi
+                </button>
+              </div>
+
+              {/* 1. BIODATA SECTION */}
+              {(detailPopupTab === 'all' || detailPopupTab === 'biodata') && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* Identitas & Akademik */}
+                  <div className="p-4 bg-white border border-slate-200 rounded-xl space-y-2.5">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-900 border-b border-slate-100 pb-1.5">
+                      Identitas & Akademik
+                    </div>
+                    <dl className="space-y-2 text-xs">
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">Nomor Anggota</dt>
+                        <dd className="font-mono font-bold text-slate-900 text-right">{detailMember.nomorAnggota || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">NIS / NIP</dt>
+                        <dd className="font-mono font-semibold text-slate-800 text-right">{detailMember.nisNip || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">NISN</dt>
+                        <dd className="font-mono font-semibold text-indigo-700 text-right">{detailMember.nisn || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">Kelas / Unit</dt>
+                        <dd className="font-semibold text-slate-800 text-right">{detailMember.kelas || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">No. Absen</dt>
+                        <dd className="font-mono text-slate-800 text-right">{detailMember.noAbsen || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">Wali Kelas</dt>
+                        <dd className="font-medium text-slate-800 text-right">{detailMember.waliKelas || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">Guru BK</dt>
+                        <dd className="font-medium text-slate-800 text-right">{detailMember.guruBk || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">Tahun Ajaran</dt>
+                        <dd className="font-mono text-slate-800 text-right">{detailMember.tahunAjaran || '-'}</dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  {/* Biodata & Kontak */}
+                  <div className="p-4 bg-white border border-slate-200 rounded-xl space-y-2.5">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-900 border-b border-slate-100 pb-1.5">
+                      Biodata & Kontak
+                    </div>
+                    <dl className="space-y-2 text-xs">
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">Jenis Kelamin</dt>
+                        <dd className="font-medium text-slate-800 text-right">
+                          {detailMember.jenisKelamin === 'P' ? 'Perempuan (P)' : 'Laki-laki (L)'}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">Tempat, Tgl Lahir</dt>
+                        <dd className="font-medium text-slate-800 text-right">
+                          {detailMember.tempatLahir || '-'}
+                          {detailMember.tanggalLahir ? `, ${detailMember.tanggalLahir}` : ''}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">Agama</dt>
+                        <dd className="font-medium text-slate-800 text-right">{detailMember.agama || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">No. HP / WA</dt>
+                        <dd className="font-mono font-semibold text-slate-800 text-right">{detailMember.noHp || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">Email</dt>
+                        <dd className="text-blue-700 font-medium text-right break-all">{detailMember.email || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">Tanggal Daftar</dt>
+                        <dd className="font-mono text-slate-800 text-right">{detailMember.tanggalDaftar || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">Masa Berlaku</dt>
+                        <dd className="font-mono font-bold text-emerald-700 text-right">
+                          {formatMasaBerlakuDisplay(
+                            detailMember.masaBerlaku,
+                            detailMember.kelas,
+                            detailMember.jenisAnggota,
+                            detailMember.rombel
+                          )}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  {/* Alamat & Keterangan */}
+                  <div className="sm:col-span-2 p-4 bg-white border border-slate-200 rounded-xl space-y-2">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-900 border-b border-slate-100 pb-1.5">
+                      Alamat & Keterangan
+                    </div>
+                    <div className="text-slate-800 leading-relaxed">{detailMember.alamat || '-'}</div>
+                    {detailMember.keterangan && (
+                      <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-100">
+                        <span className="font-semibold text-slate-600">Keterangan:</span> {detailMember.keterangan}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 2. SIRKULASI SECTION */}
+              {(detailPopupTab === 'all' || detailPopupTab === 'sirkulasi') && (
+                <div className="space-y-4">
+                  {/* Status Bebas Tanggungan Banner */}
+                  <div
+                    className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
+                      detailMemberCirculation.isBebasTanggungan
+                        ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+                        : 'bg-amber-50 border-amber-300 text-amber-950'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      {detailMemberCirculation.isBebasTanggungan ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                      )}
+                      <div className="text-[11px] leading-snug">
+                        {detailMemberCirculation.isBebasTanggungan ? (
+                          <span>
+                            <strong>Status Sirkulasi Aman:</strong> Anggota tidak memiliki buku yang belum dikembalikan dan bebas dari tagihan denda.
+                          </span>
+                        ) : (
+                          <span>
+                            <strong>Perhatian Sirkulasi:</strong> Anggota memiliki{' '}
+                            <strong>{detailMemberCirculation.activeItems.length} buku sedang dipinjam</strong>
+                            {detailMemberCirculation.overdueCount > 0
+                              ? ` (${detailMemberCirculation.overdueCount} terlambat)`
+                              : ''}
+                            {detailMemberCirculation.unpaidFinesTotal > 0
+                              ? ` serta sisa denda Rp${detailMemberCirculation.unpaidFinesTotal.toLocaleString('id-ID')}`
+                              : ''}
+                            .
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Buku Sedang Dipinjam */}
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                      <div className="font-extrabold text-[11px] uppercase tracking-wider text-blue-900 flex items-center gap-1.5">
+                        <BookOpen className="w-3.5 h-3.5 text-blue-600" />
+                        <span>Buku Sedang Dipinjam ({detailMemberCirculation.activeItems.length})</span>
+                      </div>
+                      <span className="text-[10px] text-slate-500">
+                        Total {detailMemberCirculation.totalTransactions} transaksi peminjaman
+                      </span>
+                    </div>
+
+                    {detailMemberCirculation.activeItems.length === 0 ? (
+                      <div className="px-4 py-4 text-center text-slate-400 text-[11px]">
+                        Tidak ada buku yang sedang dipinjam saat ini.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-100">
+                        {detailMemberCirculation.activeItems.map((item) => (
+                          <div
+                            key={item.key}
+                            className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50/70"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 text-xs">{item.judul}</div>
+                              <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 font-mono">
+                                <span>Barcode: {item.barcode}</span>
+                                <span>•</span>
+                                <span>No: {item.nomorPeminjaman}</span>
+                                {item.jumlahPerpanjangan > 0 && (
+                                  <>
+                                    <span>•</span>
+                                    <span className="text-indigo-700 font-sans font-semibold">
+                                      Diperpanjang {item.jumlahPerpanjangan}x
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="text-right text-[10px] text-slate-600 font-mono">
+                                <div>Pinjam: {item.tanggalPinjam}</div>
+                                <div
+                                  className={
+                                    item.status === 'TERLAMBAT'
+                                      ? 'text-rose-600 font-bold'
+                                      : 'text-slate-700 font-semibold'
+                                  }
+                                >
+                                  Tempo: {item.tanggalJatuhTempo}
+                                </div>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${
+                                  item.status === 'TERLAMBAT'
+                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                    : 'bg-blue-50 text-blue-700 border-blue-200'
+                                }`}
+                              >
+                                {item.status === 'TERLAMBAT'
+                                  ? `TELAT ${item.overdueDays} HARI`
+                                  : 'DIPINJAM'}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Riwayat Pengembalian */}
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                      <div className="font-extrabold text-[11px] uppercase tracking-wider text-blue-900 flex items-center gap-1.5">
+                        <RotateCcw className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Riwayat Pengembalian ({detailMemberCirculation.historyItems.length})</span>
+                      </div>
+                    </div>
+
+                    {detailMemberCirculation.historyItems.length === 0 ? (
+                      <div className="px-4 py-4 text-center text-slate-400 text-[11px]">
+                        Belum ada riwayat pengembalian buku.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto max-h-52 overflow-y-auto">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="bg-slate-50 text-slate-600 border-b border-slate-200 sticky top-0">
+                            <tr>
+                              <th className="py-2 px-3 font-bold">Judul Buku & Barcode</th>
+                              <th className="py-2 px-3 font-bold whitespace-nowrap">Tgl Pinjam</th>
+                              <th className="py-2 px-3 font-bold whitespace-nowrap">Tgl Kembali</th>
+                              <th className="py-2 px-3 font-bold whitespace-nowrap">Kondisi</th>
+                              <th className="py-2 px-3 font-bold text-right whitespace-nowrap">Denda</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {detailMemberCirculation.historyItems.slice(0, 15).map((item) => (
+                              <tr key={item.key} className="hover:bg-slate-50/70">
+                                <td className="py-2 px-3">
+                                  <div className="font-semibold text-slate-800">{item.judul}</div>
+                                  <div className="text-[10px] font-mono text-slate-400">
+                                    {item.barcode} • {item.nomorReferensi}
+                                  </div>
+                                </td>
+                                <td className="py-2 px-3 font-mono text-slate-600 whitespace-nowrap">
+                                  {item.tanggalPinjam}
+                                </td>
+                                <td className="py-2 px-3 font-mono text-slate-700 whitespace-nowrap">
+                                  <div>{item.tanggalKembali}</div>
+                                  {item.keterlambatanHari > 0 && (
+                                    <div className="text-[10px] text-rose-600 font-sans font-semibold">
+                                      Telat {item.keterlambatanHari} hr
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2 px-3 whitespace-nowrap">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                      item.kondisiBuku === 'BAIK'
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                                    }`}
+                                  >
+                                    {item.kondisiBuku}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono whitespace-nowrap">
+                                  {item.totalDenda > 0 ? (
+                                    <span
+                                      className={
+                                        item.statusDenda === 'LUNAS'
+                                          ? 'text-emerald-700 font-bold'
+                                          : 'text-rose-600 font-bold'
+                                      }
+                                    >
+                                      Rp{item.totalDenda.toLocaleString('id-ID')}{' '}
+                                      <span className="text-[9px] font-sans">({item.statusDenda})</span>
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">-</span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Catatan Denda (tampil jika ada riwayat denda) */}
+                  {detailMemberCirculation.fines.length > 0 && (
+                    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                      <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                        <div className="font-extrabold text-[11px] uppercase tracking-wider text-rose-800 flex items-center gap-1.5">
+                          <Receipt className="w-3.5 h-3.5 text-rose-600" />
+                          <span>Catatan Denda ({detailMemberCirculation.fines.length})</span>
+                        </div>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {detailMemberCirculation.fines.map((d) => (
+                          <div
+                            key={d.id}
+                            className="px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                          >
+                            <div>
+                              <div className="font-semibold text-slate-800">
+                                {d.jenisDenda}{' '}
+                                <span className="font-mono text-[10px] text-slate-500">({d.nomorDenda})</span>
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                Tanggal: {d.tanggalDenda}
+                                {d.jumlahHari > 0 ? ` • ${d.jumlahHari} hari` : ''}
+                                {d.keterangan ? ` • ${d.keterangan}` : ''}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <div className="text-right font-mono">
+                                <div className="font-bold text-slate-800">
+                                  Rp{Number(d.besarDenda || 0).toLocaleString('id-ID')}
+                                </div>
+                                {d.sisaDenda > 0 && (
+                                  <div className="text-[10px] text-rose-600 font-bold">
+                                    Sisa: Rp{Number(d.sisaDenda).toLocaleString('id-ID')}
+                                  </div>
+                                )}
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                  d.status === 'LUNAS'
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                                }`}
+                              >
+                                {d.status}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 3. AKTIVITAS DI PERPUSTAKAAN SECTION */}
+              {(detailPopupTab === 'all' || detailPopupTab === 'aktivitas') && (
+                <div className="space-y-4">
+                  {/* Ringkasan Jumlah Kedatangan & Jumlah Peminjaman Buku */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 flex items-center gap-1">
+                          <MapPin className="w-3.5 h-3.5" />
+                          <span>Total Kedatangan ke Perpustakaan</span>
+                        </div>
+                        <div className="mt-1 flex items-baseline gap-1.5">
+                          <span className="text-2xl font-extrabold text-emerald-900">
+                            {detailMemberCirculation.visits.length}
+                          </span>
+                          <span className="text-xs font-semibold text-emerald-700">kali kunjungan</span>
+                        </div>
+                        <div className="text-[10px] text-emerald-700/80 mt-0.5">
+                          {detailMemberCirculation.lastVisitDate
+                            ? `Terakhir datang: ${detailMemberCirculation.lastVisitDate}`
+                            : 'Belum ada riwayat kedatangan'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 bg-blue-50/70 border border-blue-200 rounded-xl flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-blue-700 flex items-center gap-1">
+                          <BookOpen className="w-3.5 h-3.5" />
+                          <span>Total Peminjaman Buku</span>
+                        </div>
+                        <div className="mt-1 flex items-baseline gap-1.5">
+                          <span className="text-2xl font-extrabold text-blue-900">
+                            {detailMemberCirculation.totalTransactions}
+                          </span>
+                          <span className="text-xs font-semibold text-blue-700">kali peminjaman</span>
+                        </div>
+                        <div className="text-[10px] text-blue-700/80 mt-0.5">
+                          {detailMemberCirculation.totalBooksBorrowed} eksemplar dipinjam •{' '}
+                          {detailMemberCirculation.activeItems.length} sedang dipinjam
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Kedatangannya Ngapain Saja & Riwayat Kunjungan */}
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-[11px] uppercase tracking-wider text-emerald-900 flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>
+                          Aktivitas Kedatangan & Keperluan ({detailMemberCirculation.visits.length}x datang)
+                        </span>
+                      </div>
+                      {detailMemberCirculation.lastVisitDate && (
+                        <span className="text-[10px] text-slate-500 font-mono">
+                          Terakhir: <strong className="text-slate-700">{detailMemberCirculation.lastVisitDate}</strong>
+                        </span>
+                      )}
+                    </div>
+
+                    {detailMemberCirculation.visitPurposes.length > 0 && (
+                      <div className="px-4 py-2.5 bg-emerald-50/40 border-b border-slate-100 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-bold text-slate-600 mr-1">
+                          Kegiatan saat datang:
+                        </span>
+                        {detailMemberCirculation.visitPurposes.map((vp) => (
+                          <span
+                            key={vp.keperluan}
+                            className="px-2 py-0.5 bg-white border border-emerald-200 text-emerald-800 rounded text-[10px] font-semibold"
+                          >
+                            {vp.keperluan} ({vp.count}x)
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {detailMemberCirculation.visits.length === 0 ? (
+                      <div className="px-4 py-4 text-center text-slate-400 text-[11px]">
+                        Belum ada catatan kedatangan ke perpustakaan untuk anggota ini.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto max-h-48 overflow-y-auto">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="bg-slate-50 text-slate-600 border-b border-slate-200 sticky top-0">
+                            <tr>
+                              <th className="py-2 px-3 font-bold whitespace-nowrap">Tanggal</th>
+                              <th className="py-2 px-3 font-bold whitespace-nowrap">Jam Masuk</th>
+                              <th className="py-2 px-3 font-bold">Kegiatan / Keperluan di Perpus</th>
+                              <th className="py-2 px-3 font-bold text-right whitespace-nowrap">No. Kunjungan</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {detailMemberCirculation.visits.slice(0, 20).map((v) => (
+                              <tr key={v.id} className="hover:bg-slate-50/70">
+                                <td className="py-2 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                                  {v.tanggal}
+                                </td>
+                                <td className="py-2 px-3 font-mono text-slate-600 whitespace-nowrap">
+                                  {v.waktuMasuk || '-'}
+                                </td>
+                                <td className="py-2 px-3 text-slate-800 font-medium">
+                                  {v.keperluan || 'Kunjungan Perpustakaan'}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono text-[10px] text-slate-400 whitespace-nowrap">
+                                  {v.nomorKunjungan || '-'}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Riwayat Buku yang Dipinjam */}
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-[11px] uppercase tracking-wider text-blue-900 flex items-center gap-1.5">
+                        <BookOpen className="w-3.5 h-3.5 text-blue-600" />
+                        <span>
+                          Riwayat Buku yang Dipinjam ({detailMemberCirculation.allBorrowedBooks.length} buku)
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-slate-500">
+                        Total {detailMemberCirculation.totalTransactions}x transaksi peminjaman
+                      </span>
+                    </div>
+
+                    {detailMemberCirculation.allBorrowedBooks.length === 0 ? (
+                      <div className="px-4 py-4 text-center text-slate-400 text-[11px]">
+                        Anggota ini belum pernah meminjam buku di perpustakaan.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="bg-slate-50 text-slate-600 border-b border-slate-200 sticky top-0">
+                            <tr>
+                              <th className="py-2 px-3 font-bold">Judul Buku & Barcode</th>
+                              <th className="py-2 px-3 font-bold whitespace-nowrap">Tgl Pinjam</th>
+                              <th className="py-2 px-3 font-bold whitespace-nowrap">Tgl Kembali / Tempo</th>
+                              <th className="py-2 px-3 font-bold text-right whitespace-nowrap">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {detailMemberCirculation.allBorrowedBooks.map((item) => {
+                              const statusBadge =
+                                item.status === 'TERLAMBAT'
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : item.status === 'DIPINJAM'
+                                  ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                  : item.status === 'HILANG'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+                              const statusLabel =
+                                item.status === 'TERLAMBAT'
+                                  ? `TELAT ${item.overdueDays} HR`
+                                  : item.status === 'DIPINJAM'
+                                  ? 'SEDANG DIPINJAM'
+                                  : item.status === 'HILANG'
+                                  ? 'HILANG'
+                                  : 'SUDAH KEMBALI';
+                              return (
+                                <tr key={item.key} className="hover:bg-slate-50/70">
+                                  <td className="py-2 px-3">
+                                    <div className="font-semibold text-slate-800">{item.judul}</div>
+                                    <div className="text-[10px] font-mono text-slate-400">
+                                      {item.barcode} • {item.nomorReferensi}
+                                    </div>
+                                  </td>
+                                  <td className="py-2 px-3 font-mono text-slate-600 whitespace-nowrap">
+                                    {item.tanggalPinjam}
+                                  </td>
+                                  <td className="py-2 px-3 font-mono text-slate-700 whitespace-nowrap">
+                                    <div>{item.tanggalKembaliAtauTempo}</div>
+                                    {item.status === 'KEMBALI' && item.overdueDays > 0 && (
+                                      <div className="text-[10px] text-rose-600 font-sans font-semibold">
+                                        Telat {item.overdueDays} hr
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-3 text-right whitespace-nowrap">
+                                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${statusBadge}`}>
+                                      {statusLabel}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Ulasan Buku oleh Anggota (tampil jika ada) */}
+                  {detailMemberCirculation.reviews.length > 0 && (
+                    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                      <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                        <div className="font-extrabold text-[11px] uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+                          <Star className="w-3.5 h-3.5 text-amber-500" />
+                          <span>Ulasan Buku yang Ditulis ({detailMemberCirculation.reviews.length})</span>
+                        </div>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {detailMemberCirculation.reviews.map((rev) => (
+                          <div key={rev.id} className="px-4 py-2.5 space-y-1 text-[11px]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-900">{rev.judulBuku}</span>
+                              <span className="font-mono text-[10px] text-amber-700 font-bold bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                                ★ {rev.rating}/5 • {rev.tanggal}
+                              </span>
+                            </div>
+                            <p className="text-slate-600 italic">"{rev.komentar}"</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 4. REQUEST & RESERVASI BUKU SECTION */}
+              {(detailPopupTab === 'all' || detailPopupTab === 'request') && (
+                <div className="space-y-4">
+                  {/* Daftar Buku yang Di-Request */}
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                      <div className="font-extrabold text-[11px] uppercase tracking-wider text-indigo-900 flex items-center gap-1.5">
+                        <BookmarkPlus className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Buku yang Di-Request / Diusulkan ({detailMemberCirculation.requests.length})</span>
+                      </div>
+                    </div>
+
+                    {detailMemberCirculation.requests.length === 0 ? (
+                      <div className="px-4 py-4 text-center text-slate-400 text-[11px]">
+                        Anggota ini belum pernah mengajukan request pengadaan buku.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-100">
+                        {detailMemberCirculation.requests.map((req) => {
+                          const reqBadge =
+                            req.status === 'TERSEDIA'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : req.status === 'DISETUJUI' || req.status === 'DALAM_PENGADAAN'
+                              ? 'bg-blue-50 text-blue-700 border-blue-200'
+                              : req.status === 'DITOLAK'
+                              ? 'bg-rose-50 text-rose-700 border-rose-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200';
+                          return (
+                            <div
+                              key={req.id}
+                              className="px-4 py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-2 hover:bg-slate-50/70"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="font-bold text-slate-900 text-xs">{req.judulBuku}</div>
+                                <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <span className="font-mono">{req.nomorRequest}</span>
+                                  {req.pengarang && (
+                                    <>
+                                      <span>•</span>
+                                      <span>Pengarang: {req.pengarang}</span>
+                                    </>
+                                  )}
+                                  {req.penerbit && (
+                                    <>
+                                      <span>•</span>
+                                      <span>Penerbit: {req.penerbit}</span>
+                                    </>
+                                  )}
+                                  {req.kategoriUsulan && (
+                                    <>
+                                      <span>•</span>
+                                      <span className="text-indigo-700 font-semibold">{req.kategoriUsulan}</span>
+                                    </>
+                                  )}
+                                </div>
+                                {req.alasanUsulan && (
+                                  <div className="text-[11px] text-slate-600 italic pt-0.5">
+                                    "{req.alasanUsulan}"
+                                  </div>
+                                )}
+                                {req.catatanPetugas && (
+                                  <div className="text-[10px] text-blue-700 bg-blue-50/70 px-2 py-1 rounded border border-blue-100 mt-1">
+                                    <strong>Catatan Petugas:</strong> {req.catatanPetugas}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex sm:flex-col items-center sm:items-end gap-1.5 shrink-0">
+                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${reqBadge}`}>
+                                  {req.status.replace(/_/g, ' ')}
+                                </span>
+                                <span className="text-[10px] font-mono text-slate-400">
+                                  {req.tanggal || (req.createdAt ? req.createdAt.split('T')[0] : '-')}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Reservasi / Antrean Buku (tampil jika ada) */}
+                  {detailMemberCirculation.reservations.length > 0 && (
+                    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                      <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                        <div className="font-extrabold text-[11px] uppercase tracking-wider text-blue-900 flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5 text-blue-600" />
+                          <span>Reservasi & Antrean Buku ({detailMemberCirculation.reservations.length})</span>
+                        </div>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {detailMemberCirculation.reservations.map((rsv) => (
+                          <div
+                            key={rsv.id}
+                            className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 text-xs">{rsv.judulBuku}</div>
+                              <div className="text-[10px] text-slate-500 font-mono">
+                                {rsv.nomorReservasi} • Tgl: {rsv.tanggalReservasi} • Antrean #{rsv.urutanAntrean || 1}
+                                {rsv.batasAmbil ? ` • Batas Ambil: ${rsv.batasAmbil}` : ''}
+                              </div>
+                            </div>
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold border bg-indigo-50 text-indigo-700 border-indigo-200 whitespace-nowrap">
+                              {rsv.status.replace(/_/g, ' ')}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Footer with Edit & KTA actions */}
+            <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setDetailMemberId(null)}
+                className="px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold cursor-pointer transition-colors"
+              >
+                Tutup
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = detailMember.id;
+                    setDetailMemberId(null);
+                    onNavigateToPrintCard(id);
+                  }}
+                  className="px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <CreditCard className="w-4 h-4" />
+                  <span>Cetak KTA</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const memberToEdit = detailMember;
+                    setDetailMemberId(null);
+                    handleOpenEdit(memberToEdit);
+                  }}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Edit2 className="w-4 h-4" />
+                  <span>Edit Data Anggota</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

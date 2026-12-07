@@ -5,6 +5,7 @@ import path from 'path';
 import dns from 'dns';
 import net from 'net';
 import crypto from 'crypto';
+import zlib from 'zlib';
 import { Readable } from 'stream';
 import { GoogleGenAI } from '@google/genai';
 import * as XLSX from 'xlsx';
@@ -950,13 +951,14 @@ if (!fs.existsSync(BACKUP_DIR)) {
 // -------------------------------------------------------------
 // REAL-TIME SERVER-SENT EVENTS (SSE) FOR MULTI-DEVICE SYNC
 // -------------------------------------------------------------
-const sseClients = new Set();
+const sseClients = new Set<any>();
 
-function broadcastDatabaseUpdate(source = 'server', summary = 'DB_UPDATED') {
+function broadcastDatabaseUpdate(source = 'server', summary = 'DB_UPDATED', revision?: number) {
   const payload = JSON.stringify({
     type: 'DB_UPDATED',
     source,
     summary,
+    revision: revision ?? Number(inMemoryDb?._revision || 0),
     timestamp: new Date().toISOString(),
   });
   for (const client of sseClients) {
@@ -968,12 +970,88 @@ function broadcastDatabaseUpdate(source = 'server', summary = 'DB_UPDATED') {
   }
 }
 
-// Helper: Read dedicated settings safely
+// -------------------------------------------------------------
+// FAST IN-MEMORY CACHE + NON-BLOCKING ATOMIC DISK PERSISTENCE
+// -------------------------------------------------------------
+let inMemoryDb: any = null;
+let inMemorySettings: any = null;
+let cachedDbEtag = '';
+let cachedDbResponseJson: string | null = null;
+let cachedDbResponseGzip: Buffer | null = null;
+
+let pendingSettingsJson: string | null = null;
+let isSettingsWriteInFlight = false;
+let pendingDbJson: string | null = null;
+let pendingDbCreateDailyBackup = false;
+let isDbWriteInFlight = false;
+
+function invalidateDbResponseCache(revision?: number) {
+  cachedDbResponseJson = null;
+  cachedDbResponseGzip = null;
+  const rev = Number(revision || inMemoryDb?._revision || Date.now());
+  cachedDbEtag = `W/"siperpus-rev-${rev}"`;
+}
+
+function flushSettingsWriteQueue() {
+  if (isSettingsWriteInFlight || pendingSettingsJson === null) return;
+  const jsonToWrite = pendingSettingsJson;
+  pendingSettingsJson = null;
+  isSettingsWriteInFlight = true;
+  fs.promises
+    .writeFile(SETTINGS_TMP_FILE, jsonToWrite, 'utf-8')
+    .then(() => fs.promises.rename(SETTINGS_TMP_FILE, SETTINGS_FILE))
+    .catch((err) => {
+      console.error('[SIPERPUS SETTINGS] Async write error:', err);
+    })
+    .finally(() => {
+      isSettingsWriteInFlight = false;
+      if (pendingSettingsJson !== null) {
+        flushSettingsWriteQueue();
+      }
+    });
+}
+
+function flushDbWriteQueue() {
+  if (isDbWriteInFlight || pendingDbJson === null) return;
+  const jsonToWrite = pendingDbJson;
+  const shouldBackup = pendingDbCreateDailyBackup;
+  pendingDbJson = null;
+  pendingDbCreateDailyBackup = false;
+  isDbWriteInFlight = true;
+
+  fs.promises
+    .writeFile(DB_TMP_FILE, jsonToWrite, 'utf-8')
+    .then(() => fs.promises.rename(DB_TMP_FILE, DB_FILE))
+    .then(async () => {
+      if (shouldBackup) {
+        try {
+          const today = new Date().toISOString().split('T')[0];
+          const dailyBackupFile = path.join(BACKUP_DIR, `auto-backup-${today}.json`);
+          if (!fs.existsSync(dailyBackupFile)) {
+            await fs.promises.copyFile(DB_FILE, dailyBackupFile);
+          }
+        } catch {}
+      }
+    })
+    .catch((err) => {
+      console.error('[SIPERPUS DB] Async write error:', err);
+    })
+    .finally(() => {
+      isDbWriteInFlight = false;
+      if (pendingDbJson !== null) {
+        flushDbWriteQueue();
+      }
+    });
+}
+
+// Helper: Read dedicated settings safely (instant RAM cache hit after first load)
 function readSettings() {
+  if (inMemorySettings) return inMemorySettings;
   if (fs.existsSync(SETTINGS_FILE)) {
     try {
       const content = fs.readFileSync(SETTINGS_FILE, 'utf-8');
-      return JSON.parse(content);
+      inMemorySettings = JSON.parse(content);
+      return inMemorySettings;
     } catch (err) {
       console.error('[SIPERPUS SETTINGS] Read error:', err);
     }
@@ -981,19 +1059,21 @@ function readSettings() {
   return null;
 }
 
-// Helper: Atomic write dedicated settings safely
+// Helper: Atomic write dedicated settings safely (non-blocking)
 function writeSettings(settings: any) {
   if (!settings || typeof settings !== 'object') return;
+  inMemorySettings = settings;
   try {
-    fs.writeFileSync(SETTINGS_TMP_FILE, JSON.stringify(settings, null, 2), 'utf-8');
-    fs.renameSync(SETTINGS_TMP_FILE, SETTINGS_FILE);
+    pendingSettingsJson = JSON.stringify(settings);
+    flushSettingsWriteQueue();
   } catch (err) {
-    console.error('[SIPERPUS SETTINGS] Write error:', err);
+    console.error('[SIPERPUS SETTINGS] Serialize error:', err);
   }
 }
 
-// Helper: Read database safely, merging with authoritative dedicated settings
+// Helper: Read database safely (instant RAM cache hit after cold start)
 function readDatabase() {
+  if (inMemoryDb) return inMemoryDb;
   if (!fs.existsSync(DB_FILE)) return null;
   try {
     const content = fs.readFileSync(DB_FILE, 'utf-8');
@@ -1010,7 +1090,6 @@ function readDatabase() {
           ),
         };
       } else if (db.settings) {
-        // Initialize settings.json if not present
         writeSettings(db.settings);
       }
       if (db.settings && typeof db.settings.bukuTamuGasUrl === 'undefined') {
@@ -1019,16 +1098,18 @@ function readDatabase() {
       if (db.settings && typeof db.settings.bukuTamuGasAutoSync === 'undefined') {
         db.settings.bukuTamuGasAutoSync = true;
       }
+      inMemoryDb = db;
+      invalidateDbResponseCache(db._revision);
     }
-    return db;
+    return inMemoryDb;
   } catch (err) {
     console.error('[SIPERPUS DB] Read error:', err);
     return null;
   }
 }
 
-// Helper: Atomic write database safely and persist dedicated settings file
-function writeDatabase(data, createDailyBackup = true) {
+// Helper: Atomic write database safely (instant RAM update + compact non-blocking disk persist)
+function writeDatabase(data: any, createDailyBackup = true) {
   if (!data.settings) data.settings = {};
   if (!data.settings.googleAppsScriptUrl) {
     data.settings.googleAppsScriptUrl = DEFAULT_GOOGLE_APPS_SCRIPT_URL;
@@ -1040,21 +1121,16 @@ function writeDatabase(data, createDailyBackup = true) {
     data.settings.bukuTamuGasAutoSync = true;
   }
 
-  // Atomically mirror settings to dedicated settings.json so settings can never be lost
+  inMemoryDb = data;
+  invalidateDbResponseCache(data._revision);
+
+  // Atomically mirror settings to dedicated settings.json asynchronously
   writeSettings(data.settings);
 
-  fs.writeFileSync(DB_TMP_FILE, JSON.stringify(data, null, 2), 'utf-8');
-  fs.renameSync(DB_TMP_FILE, DB_FILE);
-
-  if (createDailyBackup) {
-    try {
-      const today = new Date().toISOString().split('T')[0];
-      const dailyBackupFile = path.join(BACKUP_DIR, `auto-backup-${today}.json`);
-      if (!fs.existsSync(dailyBackupFile)) {
-        fs.copyFileSync(DB_FILE, dailyBackupFile);
-      }
-    } catch {}
-  }
+  // Compact JSON serialization (cuts size ~35% & avoids pretty-print CPU overhead) + non-blocking async atomic disk write
+  pendingDbJson = JSON.stringify(data);
+  if (createDailyBackup) pendingDbCreateDailyBackup = true;
+  flushDbWriteQueue();
 
   // Automatically forward all updated data to Google Apps Script / Google Sheets in background
   scheduleAutoGasSync(data);
@@ -1177,17 +1253,49 @@ app.post('/api/settings', (req, res) => {
   }
 });
 
-// GET /api/db - Read current authoritative shared database
+// GET /api/db - Read current authoritative shared database (ETag + cached Gzip for ultra-fast sync)
 app.get('/api/db', (req, res) => {
   try {
     const parsed = readDatabase();
-    return res.json({
-      success: true,
-      data: parsed,
-      connectedClients: sseClients.size,
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err) {
+    if (!cachedDbEtag) {
+      invalidateDbResponseCache(parsed?._revision);
+    }
+
+    res.setHeader('ETag', cachedDbEtag);
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Vary', 'Accept-Encoding');
+
+    // Instant 304 Not Modified when client already has the latest revision (0 bytes transferred!)
+    const clientEtag = req.headers['if-none-match'];
+    const clientRev = req.query.rev ? Number(req.query.rev) : 0;
+    const serverRev = Number(parsed?._revision || 0);
+    if ((clientEtag && clientEtag === cachedDbEtag) || (clientRev > 0 && serverRev > 0 && clientRev === serverRev)) {
+      return res.status(304).end();
+    }
+
+    if (cachedDbResponseJson === null) {
+      cachedDbResponseJson = JSON.stringify({
+        success: true,
+        data: parsed,
+        connectedClients: sseClients.size,
+        timestamp: new Date().toISOString(),
+      });
+      cachedDbResponseGzip = null;
+    }
+
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    if (acceptEncoding.includes('gzip')) {
+      if (!cachedDbResponseGzip) {
+        cachedDbResponseGzip = zlib.gzipSync(Buffer.from(cachedDbResponseJson, 'utf-8'), { level: 5 });
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      return res.status(200).send(cachedDbResponseGzip);
+    }
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    return res.status(200).send(cachedDbResponseJson);
+  } catch (err: any) {
     console.error('Error reading central database:', err);
     return res.status(500).json({
       success: false,
@@ -1460,10 +1568,11 @@ app.post('/api/db', (req, res) => {
     }
 
     writeDatabase(payload, true);
-    broadcastDatabaseUpdate('client-sync', 'FULL_SYNC');
+    broadcastDatabaseUpdate('client-sync', 'FULL_SYNC', payload._revision);
 
     return res.json({
       success: true,
+      revision: payload._revision,
       message: 'Database server berhasil disimpan secara atomik',
       timestamp: new Date().toISOString(),
     });
@@ -5896,16 +6005,329 @@ app.get('/api/sibi/books', async (req, res) => {
   }
 });
 
-// Shared zero-RAM streaming + HTTP Range (206 Partial Content) PDF proxy handler
+// -------------------------------------------------------------
+// ULTRA-FAST 500MB+ BYTE-RANGE PDF STREAMING PROXY CACHE
+// -------------------------------------------------------------
+interface PdfResolvedMeta {
+  finalUrl: string;
+  contentLength: number;
+  acceptRanges: boolean;
+  contentType: string;
+  etag: string;
+  lastModified: string;
+  cookieHeader: string;
+  isHtml: boolean;
+  expiresAt: number;
+}
+
+interface PdfHotChunkEntry {
+  buffer: Buffer;
+  contentRange: string;
+  contentType: string;
+  etag: string;
+  lastModified: string;
+  size: number;
+}
+
+const PDF_META_TTL_MS = 8 * 60 * 1000; // 8 minutes (safe for signed Google Drive URLs)
+const PDF_META_MAX_ENTRIES = 120;
+const PDF_CHUNK_CACHE_MAX_BYTES = 24 * 1024 * 1024; // 24 MB strict RAM cap
+const PDF_CHUNK_CACHE_MAX_SINGLE = 1536 * 1024; // Cache individual Range chunks up to 1.5 MB
+
+const pdfResolvedMetaCache = new Map<string, PdfResolvedMeta>();
+const pdfResolveInFlight = new Map<string, Promise<PdfResolvedMeta | null>>();
+const pdfHotChunkCache = new Map<string, PdfHotChunkEntry>();
+let pdfHotChunkCacheTotalBytes = 0;
+
+function getCachedPdfMeta(key: string): PdfResolvedMeta | null {
+  const entry = pdfResolvedMetaCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    pdfResolvedMetaCache.delete(key);
+    return null;
+  }
+  // Refresh LRU order
+  pdfResolvedMetaCache.delete(key);
+  pdfResolvedMetaCache.set(key, entry);
+  return entry;
+}
+
+function setCachedPdfMeta(key: string, entry: PdfResolvedMeta): void {
+  pdfResolvedMetaCache.delete(key);
+  pdfResolvedMetaCache.set(key, entry);
+  while (pdfResolvedMetaCache.size > PDF_META_MAX_ENTRIES) {
+    const oldest = pdfResolvedMetaCache.keys().next().value;
+    if (oldest !== undefined) pdfResolvedMetaCache.delete(oldest);
+    else break;
+  }
+}
+
+function getCachedPdfChunk(key: string): PdfHotChunkEntry | null {
+  const entry = pdfHotChunkCache.get(key);
+  if (!entry) return null;
+  // Refresh LRU order
+  pdfHotChunkCache.delete(key);
+  pdfHotChunkCache.set(key, entry);
+  return entry;
+}
+
+function setCachedPdfChunk(key: string, entry: PdfHotChunkEntry): void {
+  if (entry.size <= 0 || entry.size > PDF_CHUNK_CACHE_MAX_SINGLE) return;
+  const existing = pdfHotChunkCache.get(key);
+  if (existing) {
+    pdfHotChunkCacheTotalBytes -= existing.size;
+    pdfHotChunkCache.delete(key);
+  }
+  while (pdfHotChunkCacheTotalBytes + entry.size > PDF_CHUNK_CACHE_MAX_BYTES && pdfHotChunkCache.size > 0) {
+    const oldestKey = pdfHotChunkCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldestVal = pdfHotChunkCache.get(oldestKey);
+    pdfHotChunkCache.delete(oldestKey);
+    if (oldestVal) pdfHotChunkCacheTotalBytes -= oldestVal.size;
+  }
+  pdfHotChunkCache.set(key, entry);
+  pdfHotChunkCacheTotalBytes += entry.size;
+}
+
+function extractSetCookieHeader(res: globalThis.Response): string {
+  try {
+    const getSetCookie = (res.headers as any).getSetCookie;
+    if (typeof getSetCookie === 'function') {
+      const list: string[] = getSetCookie.call(res.headers) || [];
+      return list
+        .map((c) => String(c).split(';')[0]?.trim())
+        .filter(Boolean)
+        .join('; ');
+    }
+    const raw = res.headers.get('set-cookie');
+    if (!raw) return '';
+    return raw
+      .split(/,(?=[^;]+=[^;]+)/)
+      .map((c) => c.split(';')[0]?.trim())
+      .filter(Boolean)
+      .join('; ');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Parses Google Drive's >100MB/500MB virus-scan warning HTML form
+ * to extract the direct confirmed download URL (id, export, confirm, uuid, at).
+ */
+function extractGoogleDriveConfirmUrl(html: string, fallbackDriveId: string): string | null {
+  try {
+    const formMatch = html.match(/<form[^>]*id=["']download-form["'][^>]*action=["']([^"']+)["'][^>]*>([\s\S]*?)<\/form>/i);
+    if (formMatch && formMatch[1]) {
+      const actionUrl = formMatch[1].replace(/&amp;/g, '&');
+      const formBody = formMatch[2] || '';
+      const params = new URLSearchParams();
+      const inputRegex = /<input[^>]*type=["']hidden["'][^>]*>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = inputRegex.exec(formBody)) !== null) {
+        const tag = m[0];
+        const nameMatch = tag.match(/name=["']([^"']+)["']/i);
+        const valMatch = tag.match(/value=["']([^"']*)["']/i);
+        if (nameMatch && nameMatch[1]) {
+          params.set(nameMatch[1], (valMatch?.[1] || '').replace(/&amp;/g, '&'));
+        }
+      }
+      if (!params.has('id') && fallbackDriveId) params.set('id', fallbackDriveId);
+      if (!params.has('export')) params.set('export', 'download');
+      if (!params.has('confirm')) params.set('confirm', 't');
+      const u = new URL(actionUrl);
+      params.forEach((v, k) => u.searchParams.set(k, v));
+      return u.toString();
+    }
+
+    // Fallback: extract uuid or confirm token directly from HTML
+    const uuidMatch = html.match(/name=["']uuid["'][^>]*value=["']([^"']+)["']/i) || html.match(/[?&]uuid=([a-zA-Z0-9_-]+)/i);
+    const confirmMatch = html.match(/name=["']confirm["'][^>]*value=["']([^"']+)["']/i) || html.match(/confirm=([a-zA-Z0-9_-]+)/i);
+    if (fallbackDriveId && (uuidMatch || confirmMatch)) {
+      const u = new URL('https://drive.usercontent.google.com/download');
+      u.searchParams.set('id', fallbackDriveId);
+      u.searchParams.set('export', 'download');
+      u.searchParams.set('confirm', confirmMatch?.[1] || 't');
+      if (uuidMatch?.[1]) u.searchParams.set('uuid', uuidMatch[1]);
+      return u.toString();
+    }
+  } catch {}
+  return null;
+}
+
+function isSafePdfProxyUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      !host.includes('.')
+    ) {
+      return false;
+    }
+    if (net.isIP(host) && isPrivateOrReservedIp(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const PDF_PROXY_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+async function resolvePdfUpstreamMeta(normalizedRawUrl: string): Promise<PdfResolvedMeta | null> {
+  const cached = getCachedPdfMeta(normalizedRawUrl);
+  if (cached) return cached;
+
+  const existingPromise = pdfResolveInFlight.get(normalizedRawUrl);
+  if (existingPromise) return existingPromise;
+
+  const promise = (async (): Promise<PdfResolvedMeta | null> => {
+    const probeController = new AbortController();
+    const probeTimeout = setTimeout(() => probeController.abort(), 22000);
+    try {
+      let targetUrl = normalizedRawUrl;
+
+      // Resolve ebook.uimedan.ac.id/home/baca/... redirect hop
+      if (targetUrl.includes('ebook.uimedan.ac.id/home/baca/')) {
+        try {
+          const redirRes = await fetch(targetUrl, {
+            headers: { 'User-Agent': PDF_PROXY_UA },
+            redirect: 'manual',
+            signal: probeController.signal,
+          });
+          const loc = redirRes.headers.get('location') || '';
+          try {
+            await redirRes.body?.cancel();
+          } catch {}
+          if (loc) targetUrl = loc;
+        } catch {}
+      }
+
+      // Normalize any Google Drive URL to direct download endpoint (bypasses 100MB preview limit)
+      const driveMatch =
+        targetUrl.match(/drive\.google\.com\/file\/d\/([^/?#]+)/i) ||
+        targetUrl.match(/drive\.google\.com\/(?:open|uc)\?[^#]*\bid=([^&#]+)/i) ||
+        targetUrl.match(/drive\.usercontent\.google\.com\/download\?[^#]*\bid=([^&#]+)/i);
+      const driveId = driveMatch?.[1] || '';
+      if (driveId) {
+        targetUrl = `https://drive.usercontent.google.com/download?id=${driveId}&export=download&confirm=t`;
+      }
+
+      if (!isSafePdfProxyUrl(targetUrl)) return null;
+
+      // Use a 1-byte Range GET probe (bytes=0-0):
+      // - Works even on servers that block HEAD (403/405/501)
+      // - Immediately confirms true HTTP 206 Byte-Range support AND exact total file size (even 500MB-2GB!)
+      // - Follows redirects so we capture the final signed CDN URL (eliminating redirect latency on every subsequent chunk!)
+      let cookieHeader = '';
+      let probeRes = await fetch(targetUrl, {
+        method: 'GET',
+        headers: {
+          'User-Agent': PDF_PROXY_UA,
+          Accept: 'application/pdf,*/*',
+          Range: 'bytes=0-0',
+        },
+        redirect: 'follow',
+        signal: probeController.signal,
+      });
+
+      const firstCookies = extractSetCookieHeader(probeRes);
+      if (firstCookies) cookieHeader = firstCookies;
+
+      let contentType = probeRes.headers.get('content-type') || '';
+
+      // Handle Google Drive >100MB/500MB virus-scan confirmation HTML page automatically
+      if (driveId && contentType.includes('text/html')) {
+        const htmlSnippet = (await probeRes.text()).slice(0, 80_000);
+        const confirmedUrl = extractGoogleDriveConfirmUrl(htmlSnippet, driveId);
+        if (confirmedUrl && isSafePdfProxyUrl(confirmedUrl)) {
+          const retryHeaders: Record<string, string> = {
+            'User-Agent': PDF_PROXY_UA,
+            Accept: 'application/pdf,*/*',
+            Range: 'bytes=0-0',
+          };
+          if (cookieHeader) retryHeaders['Cookie'] = cookieHeader;
+          probeRes = await fetch(confirmedUrl, {
+            method: 'GET',
+            headers: retryHeaders,
+            redirect: 'follow',
+            signal: probeController.signal,
+          });
+          const moreCookies = extractSetCookieHeader(probeRes);
+          if (moreCookies) {
+            cookieHeader = cookieHeader ? `${cookieHeader}; ${moreCookies}` : moreCookies;
+          }
+          contentType = probeRes.headers.get('content-type') || '';
+        }
+      }
+
+      // Immediately release the 1-byte body stream so we never download the file during probe
+      try {
+        await probeRes.body?.cancel();
+      } catch {}
+
+      if (!probeRes.ok && probeRes.status !== 206) {
+        return null;
+      }
+
+      const finalUrl = probeRes.url || targetUrl;
+      const isHtml = contentType.toLowerCase().includes('text/html');
+      let contentLength = 0;
+      let acceptRanges = false;
+
+      if (probeRes.status === 206) {
+        acceptRanges = true;
+        const cr = probeRes.headers.get('content-range') || '';
+        const crMatch = cr.match(/\/(\d+)$/);
+        if (crMatch && crMatch[1]) {
+          contentLength = Number(crMatch[1]);
+        }
+      } else {
+        contentLength = Number(probeRes.headers.get('content-length') || 0);
+        acceptRanges = (probeRes.headers.get('accept-ranges') || '').toLowerCase().includes('bytes');
+      }
+
+      const meta: PdfResolvedMeta = {
+        finalUrl,
+        contentLength: Number.isFinite(contentLength) ? contentLength : 0,
+        acceptRanges,
+        contentType: contentType && contentType.includes('pdf') ? contentType : 'application/pdf',
+        etag: probeRes.headers.get('etag') || '',
+        lastModified: probeRes.headers.get('last-modified') || '',
+        cookieHeader,
+        isHtml,
+        expiresAt: Date.now() + PDF_META_TTL_MS,
+      };
+      setCachedPdfMeta(normalizedRawUrl, meta);
+      return meta;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(probeTimeout);
+      pdfResolveInFlight.delete(normalizedRawUrl);
+    }
+  })();
+
+  pdfResolveInFlight.set(normalizedRawUrl, promise);
+  return promise;
+}
+
+// Shared zero-RAM streaming + HTTP Range (206 Partial Content) PDF proxy handler optimized for 500MB+ files
 async function handleSibiPdfProxy(req: express.Request, res: express.Response, isHead: boolean) {
   const controller = new AbortController();
-  const connectTimeout = setTimeout(() => controller.abort(), 25000);
+  const connectTimeout = setTimeout(() => controller.abort(), 30000);
   req.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
 
   try {
-    let rawUrl = normalizeSibiAssetUrl(String(req.query.url || '').trim()).replace(
+    const rawUrl = normalizeSibiAssetUrl(String(req.query.url || '').trim()).replace(
       /^http:\/\/rowlandpasaribu\.wordpress\.com/i,
       'https://rowlandpasaribu.wordpress.com'
     );
@@ -5915,90 +6337,62 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
       .trim()
       .replace(/\s+/g, '_');
 
-    if (!rawUrl || (!rawUrl.startsWith('https://') && !rawUrl.startsWith('http://'))) {
+    if (!rawUrl || !isSafePdfProxyUrl(rawUrl)) {
       clearTimeout(connectTimeout);
       return res.status(400).send('URL PDF tidak valid.');
     }
 
-    // If URL is an ebook.uimedan.ac.id/home/baca/... redirect link, resolve its Google Drive destination first
-    if (rawUrl.includes('ebook.uimedan.ac.id/home/baca/')) {
-      try {
-        const redirRes = await fetch(rawUrl, {
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          },
-          redirect: 'manual',
-          signal: controller.signal,
-        });
-        const loc = redirRes.headers.get('location') || '';
-        if (loc) {
-          rawUrl = loc;
-        }
-      } catch {}
-    }
+    const filename = `${customTitle || 'EBook'}.pdf`;
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
 
-    // Convert any Google Drive link (/file/d/<ID>, /open?id=<ID>, /uc?...id=<ID>, usercontent) to direct large-file-safe download URL
-    const driveViewMatch =
-      rawUrl.match(/drive\.google\.com\/file\/d\/([^/?#]+)/i) ||
-      rawUrl.match(/drive\.google\.com\/(?:open|uc)\?[^#]*\bid=([^&#]+)/i) ||
-      rawUrl.match(/drive\.usercontent\.google\.com\/download\?[^#]*\bid=([^&#]+)/i);
-    if (driveViewMatch && driveViewMatch[1]) {
-      rawUrl = `https://drive.usercontent.google.com/download?id=${driveViewMatch[1]}&export=download&confirm=t`;
-    }
-
-    const upstreamHeaders: Record<string, string> = {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-      Accept: 'application/pdf,*/*',
-    };
-    const rangeHeader = req.headers.range;
-    if (rangeHeader) {
-      upstreamHeaders['Range'] = rangeHeader;
-    }
-
-    let upstream = await fetch(rawUrl, {
-      method: isHead ? 'HEAD' : 'GET',
-      headers: upstreamHeaders,
-      redirect: 'follow',
-      signal: controller.signal,
-    });
-
-    // Some servers block HEAD (403/405/501) while allowing GET with Range: bytes=0-0
-    let probedTotalLength = '';
-    let probedRangeSupported = false;
-    if (isHead && !upstream.ok && (upstream.status === 403 || upstream.status === 405 || upstream.status === 501)) {
-      const probeRes = await fetch(rawUrl, {
-        method: 'GET',
-        headers: { ...upstreamHeaders, Range: 'bytes=0-0' },
-        redirect: 'follow',
-        signal: controller.signal,
-      });
-      if (probeRes.ok || probeRes.status === 206) {
-        const cr = probeRes.headers.get('content-range') || '';
-        const crMatch = cr.match(/\/(\d+)$/);
-        if (crMatch && crMatch[1]) {
-          probedTotalLength = crMatch[1];
-          probedRangeSupported = true;
-        }
-        try {
-          await probeRes.body?.cancel();
-        } catch {}
-        upstream = probeRes;
+    // 1. Instant Hot Byte-Range Chunk Cache Hit (<2ms response for header, XRef trailer, Page 1 & recent pages!)
+    if (!isHead && mode !== 'download' && rangeHeader) {
+      const chunkCacheKey = `${rawUrl}::${rangeHeader}`;
+      const cachedChunk = getCachedPdfChunk(chunkCacheKey);
+      if (cachedChunk) {
+        clearTimeout(connectTimeout);
+        res.status(206);
+        res.setHeader('Content-Type', cachedChunk.contentType || 'application/pdf');
+        res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Encoding, Content-Length, Content-Range');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Content-Encoding', 'identity');
+        res.setHeader('X-Accel-Buffering', 'no');
+        if (cachedChunk.contentRange) res.setHeader('Content-Range', cachedChunk.contentRange);
+        res.setHeader('Content-Length', String(cachedChunk.buffer.length));
+        if (cachedChunk.etag) res.setHeader('ETag', cachedChunk.etag);
+        if (cachedChunk.lastModified) res.setHeader('Last-Modified', cachedChunk.lastModified);
+        return res.send(cachedChunk.buffer);
       }
     }
-    clearTimeout(connectTimeout);
 
-    if (!upstream.ok && upstream.status !== 206) {
-      if (isHead) return res.status(upstream.status).end();
-      return res.redirect(rawUrl);
+    // 2. Resolve & cache direct final URL + exact total size + Range support (eliminates redirects on every chunk!)
+    let meta = await resolvePdfUpstreamMeta(rawUrl);
+
+    if (isHead) {
+      clearTimeout(connectTimeout);
+      if (!meta) return res.status(502).end();
+      if (meta.isHtml) return res.status(415).end();
+      res.status(200);
+      res.setHeader('Content-Type', meta.contentType || 'application/pdf');
+      res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Encoding, Content-Length, Content-Range');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Content-Encoding', 'identity');
+      res.setHeader('X-Accel-Buffering', 'no');
+      if (meta.acceptRanges) res.setHeader('Accept-Ranges', 'bytes');
+      if (meta.contentLength > 0) res.setHeader('Content-Length', String(meta.contentLength));
+      if (meta.etag) res.setHeader('ETag', meta.etag);
+      if (meta.lastModified) res.setHeader('Last-Modified', meta.lastModified);
+      return res.end();
     }
 
-    const contentType = upstream.headers.get('content-type') || '';
-    // If upstream returned an HTML web page (e.g. Ebook Sunnah page or Drive login/warning), reject HEAD with 415 or redirect GET
-    if (contentType.includes('text/html')) {
-      if (isHead) return res.status(415).end();
-      const idMatch = rawUrl.match(/[?&]id=([^&#]+)/i);
+    if (meta?.isHtml) {
+      clearTimeout(connectTimeout);
+      const idMatch = rawUrl.match(/\/d\/([^/?#]+)/i) || rawUrl.match(/[?&]id=([^&#]+)/i);
       if (idMatch && idMatch[1] && (rawUrl.includes('drive.google.com') || rawUrl.includes('googleusercontent.com'))) {
         return res.redirect(
           mode === 'download'
@@ -6009,46 +6403,121 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
       return res.redirect(rawUrl);
     }
 
-    const filename = `${customTitle || 'EBook'}.pdf`;
-    res.status(upstream.status === 206 ? 206 : 200);
-    res.setHeader('Content-Type', contentType && contentType.includes('pdf') ? contentType : 'application/pdf');
+    const fetchChunkFromUpstream = async (targetMeta: PdfResolvedMeta | null) => {
+      const fetchUrl = targetMeta?.finalUrl || rawUrl;
+      const upstreamHeaders: Record<string, string> = {
+        'User-Agent': PDF_PROXY_UA,
+        Accept: 'application/pdf,*/*',
+      };
+      if (rangeHeader) upstreamHeaders['Range'] = rangeHeader;
+      if (targetMeta?.cookieHeader) upstreamHeaders['Cookie'] = targetMeta.cookieHeader;
+      return fetch(fetchUrl, {
+        method: 'GET',
+        headers: upstreamHeaders,
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+    };
+
+    let upstream = await fetchChunkFromUpstream(meta);
+
+    // If a cached signed URL expired (401/403/404/410), evict & re-resolve once seamlessly
+    if (meta && !upstream.ok && upstream.status !== 206 && [401, 403, 404, 410].includes(upstream.status)) {
+      try {
+        await upstream.body?.cancel();
+      } catch {}
+      pdfResolvedMetaCache.delete(rawUrl);
+      meta = await resolvePdfUpstreamMeta(rawUrl);
+      if (meta && !meta.isHtml) {
+        upstream = await fetchChunkFromUpstream(meta);
+      }
+    }
+    clearTimeout(connectTimeout);
+
+    if (!upstream.ok && upstream.status !== 206) {
+      return res.redirect(meta?.finalUrl || rawUrl);
+    }
+
+    const contentType = upstream.headers.get('content-type') || meta?.contentType || 'application/pdf';
+    if (contentType.includes('text/html')) {
+      try {
+        await upstream.body?.cancel();
+      } catch {}
+      const idMatch = rawUrl.match(/\/d\/([^/?#]+)/i) || rawUrl.match(/[?&]id=([^&#]+)/i);
+      if (idMatch && idMatch[1] && (rawUrl.includes('drive.google.com') || rawUrl.includes('googleusercontent.com'))) {
+        return res.redirect(
+          mode === 'download'
+            ? `https://drive.usercontent.google.com/download?id=${idMatch[1]}&export=download&confirm=t`
+            : `https://drive.google.com/file/d/${idMatch[1]}/preview`
+        );
+      }
+      return res.redirect(rawUrl);
+    }
+
+    const statusCode = upstream.status === 206 ? 206 : 200;
+    const responseContentType = contentType.includes('pdf') ? contentType : 'application/pdf';
+    const contentLengthHeader = upstream.headers.get('content-length');
+    const contentLengthNum = Number(contentLengthHeader || 0);
+    const contentRange = upstream.headers.get('content-range') || '';
+    const etag = upstream.headers.get('etag') || meta?.etag || '';
+    const lastModified = upstream.headers.get('last-modified') || meta?.lastModified || '';
+
+    res.status(statusCode);
+    res.setHeader('Content-Type', responseContentType);
     res.setHeader(
       'Content-Disposition',
       mode === 'download' ? `attachment; filename="${filename}"` : `inline; filename="${filename}"`
     );
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader(
-      'Access-Control-Expose-Headers',
-      'Accept-Ranges, Content-Encoding, Content-Length, Content-Range'
-    );
+    res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Encoding, Content-Length, Content-Range');
     res.setHeader('Cache-Control', 'public, max-age=86400');
-
-    const acceptRanges = upstream.headers.get('accept-ranges');
-    const contentLength = probedTotalLength || upstream.headers.get('content-length');
-    const contentRange = upstream.headers.get('content-range');
-    const etag = upstream.headers.get('etag');
-    const lastModified = upstream.headers.get('last-modified');
-
-    if (probedRangeSupported) {
-      res.setHeader('Accept-Ranges', 'bytes');
-    } else if (acceptRanges) {
-      res.setHeader('Accept-Ranges', acceptRanges);
-    } else if (contentLength || contentRange) {
-      res.setHeader('Accept-Ranges', 'bytes');
-    }
-    if (contentLength) res.setHeader('Content-Length', contentLength);
-    if (!isHead && contentRange) res.setHeader('Content-Range', contentRange);
+    res.setHeader('Content-Encoding', 'identity');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Accept-Ranges', 'bytes');
+    if (contentLengthHeader) res.setHeader('Content-Length', contentLengthHeader);
+    if (contentRange) res.setHeader('Content-Range', contentRange);
     if (etag) res.setHeader('ETag', etag);
     if (lastModified) res.setHeader('Last-Modified', lastModified);
 
-    if (isHead) {
-      res.status(200);
-      return res.end();
-    }
+    // Cache small HTTP 206 Range chunks (<= 1MB) in bounded RAM while streaming immediately to client
+    const shouldCacheChunk =
+      statusCode === 206 &&
+      mode !== 'download' &&
+      Boolean(rangeHeader) &&
+      contentLengthNum > 0 &&
+      contentLengthNum <= PDF_CHUNK_CACHE_MAX_SINGLE;
 
-    // Stream directly from upstream to response (zero full-file RAM buffering!)
     if (upstream.body) {
       const nodeStream = Readable.fromWeb(upstream.body as any);
+      if (shouldCacheChunk) {
+        const chunks: Buffer[] = [];
+        let collectedBytes = 0;
+        let cacheAborted = false;
+        nodeStream.on('data', (chunk: Buffer) => {
+          if (cacheAborted) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          collectedBytes += buf.length;
+          if (collectedBytes <= PDF_CHUNK_CACHE_MAX_SINGLE) {
+            chunks.push(buf);
+          } else {
+            cacheAborted = true;
+            chunks.length = 0;
+          }
+        });
+        nodeStream.on('end', () => {
+          if (!cacheAborted && collectedBytes > 0 && collectedBytes <= PDF_CHUNK_CACHE_MAX_SINGLE) {
+            const combined = Buffer.concat(chunks, collectedBytes);
+            setCachedPdfChunk(`${rawUrl}::${rangeHeader}`, {
+              buffer: combined,
+              contentRange,
+              contentType: responseContentType,
+              etag,
+              lastModified,
+              size: combined.length,
+            });
+          }
+        });
+      }
       nodeStream.on('error', () => {
         if (!res.writableEnded) res.end();
       });
@@ -6059,7 +6528,18 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
     }
 
     const arrayBuffer = await upstream.arrayBuffer();
-    return res.send(Buffer.from(arrayBuffer));
+    const buf = Buffer.from(arrayBuffer);
+    if (shouldCacheChunk && buf.length <= PDF_CHUNK_CACHE_MAX_SINGLE) {
+      setCachedPdfChunk(`${rawUrl}::${rangeHeader}`, {
+        buffer: buf,
+        contentRange,
+        contentType: responseContentType,
+        etag,
+        lastModified,
+        size: buf.length,
+      });
+    }
+    return res.send(buf);
   } catch {
     clearTimeout(connectTimeout);
     if (res.headersSent) {
@@ -6075,7 +6555,7 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
   }
 }
 
-// HEAD & GET /api/sibi/pdf - Zero-RAM Byte-Range streaming PDF proxy
+// HEAD & GET /api/sibi/pdf - Ultra-fast Zero-RAM Byte-Range streaming PDF proxy (500MB+ ready)
 app.head('/api/sibi/pdf', (req, res) => {
   handleSibiPdfProxy(req, res, true);
 });
@@ -6924,80 +7404,115 @@ app.get('/api/templates/download', (req, res) => {
     let fileName = 'Template_Biodata_Massal_Anggota_SMASA';
     let sheetName = 'Biodata Anggota';
     let headers: string[] = [
-      'NAMA_LENGKAP',
-      'NIS_NIP',
+      'Nomor Anggota',
+      'NIS',
       'NISN',
-      'JENIS_ANGGOTA',
-      'KELAS',
-      'TEMPAT_LAHIR',
-      'TANGGAL_LAHIR',
+      'Nama',
+      'Jenis Anggota',
+      'Kelas',
+      'No Absen',
+      'Tempat Lahir',
+      'Tanggal Lahir',
+      'Email',
+      'Foto',
       'ALAMAT',
       'NO_HP',
-      'EMAIL',
       'JENIS_KELAMIN',
-      'STATUS',
-      'LINK_FOTO',
+      'Status',
+      'Wali Kelas',
+      'Guru BK',
+      'Tanggal Daftar',
+      'Masa Berlaku',
+      'Tahun Ajaran',
     ];
     let data: any[][] = [
       [
-        'Ahmad Rizky Pratama',
+        'AGT-000001',
         '12410',
         '0081234561',
+        'Ahmad Rizky Pratama',
         'Siswa',
         'X-A',
+        '01',
         'Kudus',
         '2008-05-15',
+        'ahmad.rizky@sman1kudus.sch.id',
+        'https://drive.google.com/open?id=CONTOH_FOTO_1',
         'Jl. Menara Kudus No. 12, Kauman',
         '081234567890',
-        'ahmad.rizky@sman1kudus.sch.id',
         'L',
         'AKTIF',
-        'https://drive.google.com/open?id=CONTOH_FOTO_1',
+        'Dra. Hj. Sri Rahayu, M.Pd.',
+        'Siti Aminah, S.Pd.',
+        '2025-07-14',
+        '2028-06-30',
+        '2025/2026',
       ],
       [
-        'Bunga Citra Lestari',
+        'AGT-000002',
         '12411',
         '0081234562',
+        'Bunga Citra Lestari',
         'Siswa',
         'XI MIPA 1',
+        '02',
         'Semarang',
         '2007-08-20',
+        'bunga.citra@sman1kudus.sch.id',
+        'https://drive.google.com/open?id=CONTOH_FOTO_2',
         'Jl. Sunan Muria No. 45, Demaan',
         '081234567891',
-        'bunga.citra@sman1kudus.sch.id',
         'P',
         'AKTIF',
-        'https://drive.google.com/open?id=CONTOH_FOTO_2',
+        'Drs. H. Mulyono, M.Si.',
+        'Siti Aminah, S.Pd.',
+        '2024-07-15',
+        '2027-06-30',
+        '2025/2026',
       ],
       [
-        'Dra. Hj. Sri Rahayu, M.Pd.',
+        'AGT-000003',
         '19750810 199903 2 004',
         '',
+        'Dra. Hj. Sri Rahayu, M.Pd.',
         'Guru',
         '-',
+        '',
         'Kudus',
         '1975-08-10',
+        'sri.rahayu@sman1kudus.sch.id',
+        '',
         'Perum Kudus Permai Blok B-08',
         '081234567892',
-        'sri.rahayu@sman1kudus.sch.id',
         'P',
         'AKTIF',
-        '',
+        '-',
+        '-',
+        '2024-07-15',
+        '2030-06-30',
+        '2025/2026',
       ],
       [
-        'Bambang Sutrisno, S.Kom.',
+        'AGT-000004',
         '19880312 201201 1 007',
         '',
+        'Bambang Sutrisno, S.Kom.',
         'Tenaga Kependidikan',
         '-',
+        '',
         'Pati',
         '1988-03-12',
+        'bambang.s@sman1kudus.sch.id',
+        '',
         'Jl. Pemuda No. 15, Kudus',
         '081234567893',
-        'bambang.s@sman1kudus.sch.id',
         'L',
         'AKTIF',
-        '',
+        '-',
+        '-',
+        '2024-07-15',
+        '2030-06-30',
+        '2025/2026',
       ],
     ];
 
@@ -8643,6 +9158,32 @@ export function injectQuery(url) {
 }
 export class ErrorOverlay extends HTMLElement {}
 `);
+    });
+
+    // Self-destruct any previously installed dev Service Worker (/dev-sw.js or /sw.js)
+    // silently (NO forced client.navigate reload, preventing iframe reload storms / HTTP 429).
+    const swCleanupScript = `
+self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+      .then(() => self.registration.unregister())
+      .catch(() => {})
+  );
+});
+`;
+    app.get(['/dev-sw.js', '/sw.js'], (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.send(swCleanupScript);
+    });
+    app.get('/registerSW.js', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.send('// Dev mode: Service Worker registration disabled\n');
     });
 
     app.use(vite.middlewares);

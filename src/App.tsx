@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { db, DatabaseState } from './services/db';
 import { NavItemKey, Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
@@ -8,32 +8,39 @@ import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { voiceNotifier } from './utils/voiceNotifier';
 import { applyDynamicFavicon } from './utils/siteIconHelper';
 import { User, UserRole } from './types';
-import { hasPermission } from './utils/permissions';
 
-// Views
+// Eagerly load Public Portal for instant first paint; lazy-load all other views on demand
 import { PortalPublikView } from './views/PortalPublikView';
-import { LoginView } from './views/LoginView';
-import { DashboardView } from './views/DashboardView';
-import { KoleksiView } from './views/KoleksiView';
-import { AnggotaView } from './views/AnggotaView';
-import { SirkulasiView } from './views/SirkulasiView';
-import { KunjunganView } from './views/KunjunganView';
-import { KatalogOpacView } from './views/KatalogOpacView';
-import { BarcodeLabelView } from './views/BarcodeLabelView';
-import { KartuAnggotaView } from './views/KartuAnggotaView';
-import { LaporanView } from './views/LaporanView';
-import { ImportExportView } from './views/ImportExportView';
-import { PengaturanView } from './views/PengaturanView';
-import { PenggunaView } from './views/PenggunaView';
-import { LogAktivitasView } from './views/LogAktivitasView';
-import { TestRunnerView } from './views/TestRunnerView';
-import { GasCodeView } from './views/GasCodeView';
-import { LayananMandiriView } from './views/LayananMandiriView';
-import { RequestBukuView } from './views/RequestBukuView';
-import { BebasPustakaView } from './views/BebasPustakaView';
-import { StockOpnameView } from './views/StockOpnameView';
-import { RuangBacaAdminView } from './views/RuangBacaAdminView';
-import { ChatAdminView } from './views/ChatAdminView';
+
+const LoginView = lazy(() => import('./views/LoginView').then((m) => ({ default: m.LoginView })));
+const DashboardView = lazy(() => import('./views/DashboardView').then((m) => ({ default: m.DashboardView })));
+const KoleksiView = lazy(() => import('./views/KoleksiView').then((m) => ({ default: m.KoleksiView })));
+const AnggotaView = lazy(() => import('./views/AnggotaView').then((m) => ({ default: m.AnggotaView })));
+const SirkulasiView = lazy(() => import('./views/SirkulasiView').then((m) => ({ default: m.SirkulasiView })));
+const KunjunganView = lazy(() => import('./views/KunjunganView').then((m) => ({ default: m.KunjunganView })));
+const KatalogOpacView = lazy(() => import('./views/KatalogOpacView').then((m) => ({ default: m.KatalogOpacView })));
+const BarcodeLabelView = lazy(() => import('./views/BarcodeLabelView').then((m) => ({ default: m.BarcodeLabelView })));
+const KartuAnggotaView = lazy(() => import('./views/KartuAnggotaView').then((m) => ({ default: m.KartuAnggotaView })));
+const LaporanView = lazy(() => import('./views/LaporanView').then((m) => ({ default: m.LaporanView })));
+const ImportExportView = lazy(() => import('./views/ImportExportView').then((m) => ({ default: m.ImportExportView })));
+const PengaturanView = lazy(() => import('./views/PengaturanView').then((m) => ({ default: m.PengaturanView })));
+const PenggunaView = lazy(() => import('./views/PenggunaView').then((m) => ({ default: m.PenggunaView })));
+const LogAktivitasView = lazy(() => import('./views/LogAktivitasView').then((m) => ({ default: m.LogAktivitasView })));
+const TestRunnerView = lazy(() => import('./views/TestRunnerView').then((m) => ({ default: m.TestRunnerView })));
+const GasCodeView = lazy(() => import('./views/GasCodeView').then((m) => ({ default: m.GasCodeView })));
+const LayananMandiriView = lazy(() => import('./views/LayananMandiriView').then((m) => ({ default: m.LayananMandiriView })));
+const RequestBukuView = lazy(() => import('./views/RequestBukuView').then((m) => ({ default: m.RequestBukuView })));
+const BebasPustakaView = lazy(() => import('./views/BebasPustakaView').then((m) => ({ default: m.BebasPustakaView })));
+const StockOpnameView = lazy(() => import('./views/StockOpnameView').then((m) => ({ default: m.StockOpnameView })));
+const RuangBacaAdminView = lazy(() => import('./views/RuangBacaAdminView').then((m) => ({ default: m.RuangBacaAdminView })));
+const ChatAdminView = lazy(() => import('./views/ChatAdminView').then((m) => ({ default: m.ChatAdminView })));
+
+const ViewLoader: React.FC = () => (
+  <div className="w-full py-20 flex flex-col items-center justify-center gap-3 text-slate-500">
+    <div className="w-8 h-8 border-3 border-blue-600 border-t-transparent rounded-full animate-spin" />
+    <span className="text-xs font-medium">Memuat halaman...</span>
+  </div>
+);
 
 type AppMode = 'public' | 'login' | 'admin';
 
@@ -151,19 +158,21 @@ export default function App() {
     return (
       <>
         <OfflineIndicator />
-        <LoginView
-          dbState={dbState}
-          onLoginSuccess={(user: User) => {
-            voiceNotifier.notify({
-              type: 'welcome',
-              title: `Selamat Datang, ${user.nama}!`,
-              message: `Anda berhasil masuk ke Sistem Informasi Perpustakaan SMA Negeri 1 Kudus sebagai ${user.role}.`,
-              voiceText: `Selamat datang ${user.nama} di Sistem Informasi Perpustakaan SMA Negeri 1 Kudus.`,
-            });
-            setAppMode('admin');
-          }}
-          onBackToPublic={() => setAppMode('public')}
-        />
+        <Suspense fallback={<ViewLoader />}>
+          <LoginView
+            dbState={dbState}
+            onLoginSuccess={(user: User) => {
+              voiceNotifier.notify({
+                type: 'welcome',
+                title: `Selamat Datang, ${user.nama}!`,
+                message: `Anda berhasil masuk ke Sistem Informasi Perpustakaan SMA Negeri 1 Kudus sebagai ${user.role}.`,
+                voiceText: `Selamat datang ${user.nama} di Sistem Informasi Perpustakaan SMA Negeri 1 Kudus.`,
+              });
+              setAppMode('admin');
+            }}
+            onBackToPublic={() => setAppMode('public')}
+          />
+        </Suspense>
         <VoiceNotificationCenter />
       </>
     );
@@ -174,13 +183,15 @@ export default function App() {
     return (
       <>
         <OfflineIndicator />
-        <LayananMandiriView
-          dbState={dbState}
-          currentUser={currentUser}
-          onLogout={handleLogout}
-          onGoToPublic={() => setAppMode('public')}
-          onSwitchUser={handleSwitchUserRole}
-        />
+        <Suspense fallback={<ViewLoader />}>
+          <LayananMandiriView
+            dbState={dbState}
+            currentUser={currentUser}
+            onLogout={handleLogout}
+            onGoToPublic={() => setAppMode('public')}
+            onSwitchUser={handleSwitchUserRole}
+          />
+        </Suspense>
         <VoiceNotificationCenter />
       </>
     );
@@ -192,19 +203,21 @@ export default function App() {
     return (
       <>
         <OfflineIndicator />
-        <LoginView
-          dbState={dbState}
-          onLoginSuccess={(user: User) => {
-            voiceNotifier.notify({
-              type: 'welcome',
-              title: `Selamat Datang, ${user.nama}!`,
-              message: `Anda berhasil masuk ke Sistem Informasi Perpustakaan SMA Negeri 1 Kudus sebagai ${user.role}.`,
-              voiceText: `Selamat datang ${user.nama} di Sistem Informasi Perpustakaan SMA Negeri 1 Kudus.`,
-            });
-            setAppMode('admin');
-          }}
-          onBackToPublic={() => setAppMode('public')}
-        />
+        <Suspense fallback={<ViewLoader />}>
+          <LoginView
+            dbState={dbState}
+            onLoginSuccess={(user: User) => {
+              voiceNotifier.notify({
+                type: 'welcome',
+                title: `Selamat Datang, ${user.nama}!`,
+                message: `Anda berhasil masuk ke Sistem Informasi Perpustakaan SMA Negeri 1 Kudus sebagai ${user.role}.`,
+                voiceText: `Selamat datang ${user.nama} di Sistem Informasi Perpustakaan SMA Negeri 1 Kudus.`,
+              });
+              setAppMode('admin');
+            }}
+            onBackToPublic={() => setAppMode('public')}
+          />
+        </Suspense>
         <VoiceNotificationCenter />
       </>
     );
@@ -248,6 +261,7 @@ export default function App() {
 
           <main className="flex-1 p-3.5 sm:p-6 lg:p-7 w-full min-w-0 overflow-x-clip">
             <div key={currentTab} className={`${tabTransitionClass} w-full max-w-[1600px] mx-auto`}>
+            <Suspense fallback={<ViewLoader />}>
             {currentTab === 'dashboard' && (
               <DashboardView dbState={dbState} onNavigate={(tab) => setCurrentTab(tab)} />
             )}
@@ -311,6 +325,7 @@ export default function App() {
             {currentTab === 'test-runner' && <TestRunnerView />}
 
             {currentTab === 'gas-code' && <GasCodeView dbState={dbState} />}
+            </Suspense>
             </div>
           </main>
         </div>

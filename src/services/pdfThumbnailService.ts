@@ -13,30 +13,28 @@
  */
 
 const CACHE_KEY = 'smasa_pdf_page1_thumbs_v2';
+const MAX_MEMORY_THUMBS = 80;
 const memoryCache = new Map<string, string>();
 const failedCache = new Set<string>();
 
-// Initialize memory cache from localStorage
+// Purge legacy bloated base64 thumbnail caches from localStorage so browser storage stays fast
 try {
-  const stored = localStorage.getItem(CACHE_KEY) || localStorage.getItem('smasa_pdf_page1_thumbs');
-  if (stored) {
-    const parsed = JSON.parse(stored);
-    Object.entries(parsed).forEach(([k, v]) => {
-      if (typeof v === 'string' && v.length > 0) memoryCache.set(k, v);
-    });
+  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    localStorage.removeItem(CACHE_KEY);
+    localStorage.removeItem('smasa_pdf_page1_thumbs');
   }
 } catch {}
 
 function saveToLocalStorage() {
-  try {
-    const obj: Record<string, string> = {};
-    // Store up to 120 lightweight JPEG thumbnails (~12–25KB each)
-    const entries = Array.from(memoryCache.entries()).slice(-120);
-    entries.forEach(([k, v]) => {
-      if (v.length < 90000) obj[k] = v;
-    });
-    localStorage.setItem(CACHE_KEY, JSON.stringify(obj));
-  } catch {}
+  // Keep thumbnails strictly in fast bounded RAM cache (avoid synchronous multi-MB localStorage serialization)
+  if (memoryCache.size > MAX_MEMORY_THUMBS) {
+    const excess = memoryCache.size - MAX_MEMORY_THUMBS;
+    const keys = memoryCache.keys();
+    for (let i = 0; i < excess; i++) {
+      const k = keys.next().value;
+      if (k !== undefined) memoryCache.delete(k);
+    }
+  }
 }
 
 /**
@@ -111,13 +109,32 @@ export function loadPdfJs(): Promise<any> {
   return pdfJsLoadingPromise;
 }
 
-// Strict concurrency limiter (max 2 PDF cover renders at once)
+// Strict concurrency limiter (max 2 PDF cover renders at once) with reader-priority pause
 const MAX_CONCURRENT_COVERS = 2;
 let runningCovers = 0;
+let thumbnailQueuePaused = false;
 const coverQueue: Array<() => void> = [];
 
+function drainCoverQueue() {
+  while (!thumbnailQueuePaused && runningCovers < MAX_CONCURRENT_COVERS && coverQueue.length > 0) {
+    const next = coverQueue.shift();
+    if (next) next();
+  }
+}
+
+/**
+ * Pauses background catalog PDF thumbnail extraction while the user is actively
+ * reading a book so 100% of network bandwidth & PDF.js worker capacity goes to the reader.
+ */
+export function setThumbnailQueuePaused(paused: boolean): void {
+  thumbnailQueuePaused = paused;
+  if (!paused) {
+    drainCoverQueue();
+  }
+}
+
 function acquireCoverSlot(): Promise<void> {
-  if (runningCovers < MAX_CONCURRENT_COVERS) {
+  if (!thumbnailQueuePaused && runningCovers < MAX_CONCURRENT_COVERS) {
     runningCovers++;
     return Promise.resolve();
   }
@@ -131,15 +148,40 @@ function acquireCoverSlot(): Promise<void> {
 
 function releaseCoverSlot() {
   runningCovers = Math.max(0, runningCovers - 1);
-  const next = coverQueue.shift();
-  if (next) next();
+  drainCoverQueue();
+}
+
+const prewarmedPdfUrls = new Map<string, number>();
+
+/**
+ * Quietly pre-warms the server's resolved URL + byte-range metadata cache (0 body bytes)
+ * so clicking "Baca" opens even 500MB+ Google Drive or institutional PDFs much faster.
+ */
+export function prewarmPdfUrl(pdfUrl?: string | null, title = 'EBook'): void {
+  if (typeof window === 'undefined' || !pdfUrl || !pdfUrl.trim()) return;
+  const cleanUrl = pdfUrl.trim();
+  if (
+    cleanUrl.endsWith('.html') ||
+    cleanUrl.includes('/view/subjects/') ||
+    cleanUrl.includes('ebooksunnah.com')
+  ) {
+    return;
+  }
+  const lastWarmed = prewarmedPdfUrls.get(cleanUrl) || 0;
+  if (Date.now() - lastWarmed < 5 * 60 * 1000) return;
+  prewarmedPdfUrls.set(cleanUrl, Date.now());
+
+  const proxyUrl = cleanUrl.startsWith('/api/')
+    ? cleanUrl
+    : `/api/sibi/pdf?url=${encodeURIComponent(cleanUrl)}&mode=inline&title=${encodeURIComponent(title)}`;
+  fetch(proxyUrl, { method: 'HEAD' }).catch(() => {});
 }
 
 const activeTasks = new Map<string, Promise<string | null>>();
 const MAX_NON_RANGE_PDF_BYTES = 12 * 1024 * 1024; // 12MB cap only when Range requests are NOT supported
 
 /**
- * Resolve Page 1 cover from PDF URL using HTTP Range streaming (fast even for 100MB+ PDFs)
+ * Resolve Page 1 cover from PDF URL using HTTP Range streaming (fast even for 500MB+ PDFs)
  */
 export async function getPdfFirstPageCover(pdfUrl?: string | null): Promise<string | null> {
   if (!pdfUrl || !pdfUrl.trim()) return null;
@@ -218,15 +260,17 @@ export async function getPdfFirstPageCover(pdfUrl?: string | null): Promise<stri
 
       const pdfjs = await loadPdfJs();
 
-      // Use URL + HTTP Range streaming (64KB chunks, disableAutoFetch: true)
-      // so ONLY the bytes required for Page 1 (~150–400KB) are downloaded even on 100MB PDFs!
+      // Use pure HTTP 206 Byte-Range streaming (disableStream: true when Range is supported, disableAutoFetch: true)
+      // so ONLY the bytes required for Page 1 (~150-400KB) are downloaded even on 500MB+ PDFs!
       loadingTask = pdfjs.getDocument({
         url: proxyFetchUrl,
         length: contentLength > 0 ? contentLength : undefined,
-        rangeChunkSize: 65536,
+        rangeChunkSize: contentLength > 50 * 1024 * 1024 ? 131072 : 65536,
+        disableRange: false,
         disableAutoFetch: true,
-        disableStream: false,
+        disableStream: supportsRange,
         disableFontFace: true,
+        isEvalSupported: false,
       });
 
       const timeoutPromise = new Promise<never>((_, reject) =>

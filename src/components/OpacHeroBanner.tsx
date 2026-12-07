@@ -148,14 +148,14 @@ export const OpacHeroBanner: React.FC<OpacHeroBannerProps> = ({
         <div className="relative z-10 space-y-5">
           {/* Full-width Title & Description Row */}
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-            <div className="space-y-1.5 max-w-3xl">
+            <div className="space-y-1.5 flex-1 min-w-0">
               <div className="text-[11px] sm:text-xs font-semibold text-blue-200 tracking-wide">
                 OPAC · Online Public Access Catalog · {schoolName}
               </div>
-              <h2 className="text-xl sm:text-2xl lg:text-3xl font-extrabold tracking-tight text-white leading-tight text-balance">
+              <h2 className="text-xl sm:text-2xl lg:text-3xl font-extrabold tracking-tight text-white leading-tight">
                 Katalog OPAC &amp; Koleksi Buku Perpustakaan
               </h2>
-              <p className="text-xs sm:text-sm text-blue-100/85 leading-relaxed max-w-2xl">
+              <p className="text-xs sm:text-sm text-blue-100/85 leading-relaxed">
                 Telusuri koleksi buku fisik, buku pelajaran, karya fiksi &amp; sastra, sains, sejarah, serta referensi perpustakaan berdasarkan kategori, klasifikasi DDC, atau ketersediaan rak. Klik pada cover buku untuk melihat detail lengkap &amp; lokasi rak.
               </p>
             </div>

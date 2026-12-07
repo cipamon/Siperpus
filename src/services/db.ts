@@ -1192,10 +1192,18 @@ class DatabaseService {
     }
   }
 
-  // --- UNLIMITED BROWSER INDEXED-DB BACKUP (Prevents 5MB localStorage quota data loss) ---
+  private idbPromise: Promise<IDBDatabase> | null = null;
+  private idbSaveTimeout: any = null;
+  private remotePersistTimeout: any = null;
+  private lastServerEtag: string = '';
+  private pendingServerPushAgain: boolean = false;
+
+  // --- UNLIMITED BROWSER INDEXED-DB BACKUP (Single cached connection + debounced writes) ---
   private openIndexedDb(): Promise<IDBDatabase> {
-    return new Promise((resolve, reject) => {
+    if (this.idbPromise) return this.idbPromise;
+    this.idbPromise = new Promise((resolve, reject) => {
       if (typeof window === 'undefined' || !('indexedDB' in window)) {
+        this.idbPromise = null;
         return reject(new Error('IndexedDB not supported'));
       }
       const req = window.indexedDB.open('SIPERPUS_SMASA_PERSISTENT_DB', 1);
@@ -1205,9 +1213,27 @@ class DatabaseService {
           dbInstance.createObjectStore('state_store');
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const dbInstance = req.result;
+        dbInstance.onclose = () => {
+          this.idbPromise = null;
+        };
+        resolve(dbInstance);
+      };
+      req.onerror = () => {
+        this.idbPromise = null;
+        reject(req.error);
+      };
     });
+    return this.idbPromise;
+  }
+
+  private scheduleIndexedDbSave(stateData: DatabaseState, revision: number): void {
+    if (this.idbSaveTimeout) clearTimeout(this.idbSaveTimeout);
+    this.idbSaveTimeout = setTimeout(() => {
+      this.idbSaveTimeout = null;
+      this.saveToIndexedDb(stateData, revision);
+    }, 180);
   }
 
   private async saveToIndexedDb(stateData: DatabaseState, revision: number): Promise<void> {
@@ -1242,6 +1268,55 @@ class DatabaseService {
     } catch {
       return null;
     }
+  }
+
+  // Safely persist only compact settings & metadata to localStorage (never freeze main thread with 7MB STORAGE_KEY)
+  private saveLightweightLocalMeta(): void {
+    if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(META_KEY, JSON.stringify({ revision: this.stateRevision, updatedAt: Date.now() }));
+      if (this.state.settings) {
+        const settingsJson = JSON.stringify(this.state.settings);
+        if (settingsJson.length < 1_500_000) {
+          localStorage.setItem(SETTINGS_KEY, settingsJson);
+        }
+      }
+      // Purge obsolete bloated STORAGE_KEY cache from localStorage so browser storage stays clean & fast
+      if (localStorage.getItem(STORAGE_KEY)) {
+        localStorage.removeItem(STORAGE_KEY);
+      }
+    } catch {}
+  }
+
+  // Ultra-fast O(1) structural signature instead of 14MB JSON.stringify deep equality
+  private computeQuickStateSignature(st: DatabaseState): string {
+    const rev = Number((st as any)?._revision || 0);
+    const settTs = Number(st.settings?._settingsUpdatedAt || 0);
+    const lastBook = st.buku?.[0]?.updatedAt || st.buku?.[st.buku.length - 1]?.updatedAt || '';
+    const lastMember = st.anggota?.[0]?.updatedAt || st.anggota?.[st.anggota.length - 1]?.updatedAt || '';
+    const lastLoan = st.peminjaman?.[0]?.createdAt || st.peminjaman?.[0]?.id || '';
+    const lastVisit = st.kunjungan?.[0]?.id || '';
+    const lastLog = st.logs?.[0]?.id || '';
+    return [
+      rev,
+      settTs,
+      st.buku?.length || 0,
+      st.eksemplar?.length || 0,
+      st.anggota?.length || 0,
+      st.users?.length || 0,
+      st.peminjaman?.length || 0,
+      st.pengembalian?.length || 0,
+      st.denda?.length || 0,
+      st.kunjungan?.length || 0,
+      st.requestBuku?.length || 0,
+      st.reservasiBuku?.length || 0,
+      st.ulasanBuku?.length || 0,
+      lastBook,
+      lastMember,
+      lastLoan,
+      lastVisit,
+      lastLog,
+    ].join('|');
   }
 
   private ensureDeletedRecords(targetState?: DatabaseState): Record<string, Record<string, number>> {
@@ -1627,18 +1702,14 @@ class DatabaseService {
         currentUser: currentLoggedIn,
       };
 
-      const prevFingerprint = this.computeShardFingerprint({ ...this.state, currentUser: null });
+      const prevSig = this.computeQuickStateSignature(this.state);
       const nextSanitized = this.sanitizeState(nextCandidate);
-      const nextFingerprint = this.computeShardFingerprint({ ...nextSanitized, currentUser: null });
+      const nextSig = this.computeQuickStateSignature(nextSanitized);
 
-      if (isIdbNewer || nextFingerprint !== prevFingerprint) {
+      if (isIdbNewer || nextSig !== prevSig) {
         this.stateRevision = Math.max(this.stateRevision, idbRevision);
         this.state = nextSanitized;
-        try {
-          if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
-            localStorage.setItem(SETTINGS_KEY, JSON.stringify(resolvedSettings));
-          }
-        } catch {}
+        this.saveLightweightLocalMeta();
         this.notifyListeners();
       }
     }
@@ -1742,28 +1813,28 @@ class DatabaseService {
     }
   }
 
+  private schedulePersistRemoteStateLocally(): void {
+    if (this.remotePersistTimeout) clearTimeout(this.remotePersistTimeout);
+    this.remotePersistTimeout = setTimeout(() => {
+      this.remotePersistTimeout = null;
+      this.persistRemoteStateLocally();
+    }, 120);
+  }
+
   private persistRemoteStateLocally(): void {
     this.isApplyingRemoteFirestoreUpdate = true;
     try {
       this.state = this.sanitizeState(this.state);
       this.stateRevision = Math.max(this.stateRevision + 1, Date.now());
       (this.state as any)._revision = this.stateRevision;
-      this.saveToIndexedDb(this.state, this.stateRevision);
-      if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
-        try {
-          if (this.state.settings) {
-            localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.state.settings));
-          }
-          localStorage.setItem(META_KEY, JSON.stringify({ revision: this.stateRevision, updatedAt: Date.now() }));
-          localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...this.state, currentUser: null }));
-        } catch {}
-      }
+      this.scheduleIndexedDbSave(this.state, this.stateRevision);
+      this.saveLightweightLocalMeta();
       this.notifyListeners();
       // Keep the local Express server DB in sync with authoritative Cloud state without triggering another Firestore push
       if (this.syncTimeout) clearTimeout(this.syncTimeout);
       this.syncTimeout = setTimeout(() => {
         this.pushToServer(false, true).catch(() => {});
-      }, 250);
+      }, 400);
     } finally {
       this.isApplyingRemoteFirestoreUpdate = false;
     }
@@ -2110,20 +2181,12 @@ class DatabaseService {
 
   private initFirebaseSync() {
     if (typeof window !== 'undefined') {
-      // 1. Initial non-destructive pull from Cloud Firestore shortly after boot so Draft & Deployed converge immediately
-      setTimeout(() => {
-        if (!isFirestoreQuotaExhausted) {
-          this.pullFromFirestore().catch(() => {});
-        }
-      }, 600);
-
-      // 2. Real-time onSnapshot listeners on ALL 8 shards so changes on Draft appear live on Deployed & vice versa
+      // 1. Real-time onSnapshot listeners on ALL 8 shards (delivers initial state & live updates with 1 batched persist)
       for (const shardId of ALL_LIBRARY_SHARD_IDS) {
         try {
           const unsub = subscribeLibraryShard(shardId, (data) => {
             if (this.isApplyingRemoteFirestoreUpdate) return;
             if (this.hasPendingPush || Date.now() - this.lastLocalMutationTime < 3500) {
-              // Never drop remote updates that arrive during a local write cooldown — re-pull right after cooldown
               this.scheduleDeferredFirestorePull();
               return;
             }
@@ -2131,26 +2194,22 @@ class DatabaseService {
             this.isFirestoreConnected = true;
             this.lastFirestoreSync = new Date().toISOString();
             if (changed) {
-              this.persistRemoteStateLocally();
+              this.schedulePersistRemoteStateLocally();
             }
           });
           if (unsub) this.firestoreSubscriptions.push(unsub);
         } catch {}
       }
 
-      // 3. Automatic online & tab-focus reconciliation so switching between Draft & Deployed tabs ALWAYS stays identical
+      // 2. Automatic online & tab-focus reconciliation (throttled to 30s to avoid unnecessary network bursts)
       const triggerOnlineReconcile = () => {
         const now = Date.now();
-        if (now - this.lastVisibilitySyncTime < 15000) return;
+        if (now - this.lastVisibilitySyncTime < 30000) return;
         this.lastVisibilitySyncTime = now;
         if (navigator.onLine === false || isFirestoreQuotaExhausted) return;
-        this.pullFromFirestore()
-          .catch(() => false)
-          .finally(() => {
-            if (this.hasPendingCloudPush && auth.currentUser?.emailVerified && !isFirestoreQuotaExhausted) {
-              this.pushToFirestore().catch(() => {});
-            }
-          });
+        if (this.hasPendingCloudPush && auth.currentUser?.emailVerified) {
+          this.pushToFirestore().catch(() => {});
+        }
       };
 
       window.addEventListener('online', triggerOnlineReconcile);
@@ -2161,7 +2220,7 @@ class DatabaseService {
       });
     }
 
-    // 4. When Google Auth connects: pull & merge Cloud FIRST so neither Draft nor Deployed overwrites newer data, then push local deltas
+    // 3. When Google Auth connects: only push if local changes are actually pending
     subscribeFirebaseAuth((fbUser) => {
       if (fbUser) {
         this.firebaseAuthUser = {
@@ -2172,12 +2231,8 @@ class DatabaseService {
         };
         this.isFirestoreConnected = true;
         this.notifyListeners();
-        if (!isFirestoreQuotaExhausted) {
-          this.pullFromFirestore()
-            .catch(() => false)
-            .finally(() => {
-              this.pushToFirestore().catch(() => {});
-            });
+        if (this.hasPendingCloudPush && !isFirestoreQuotaExhausted) {
+          this.pushToFirestore().catch(() => {});
         }
       } else {
         this.firebaseAuthUser = null;
@@ -2770,17 +2825,11 @@ class DatabaseService {
           this.stateRevision = Math.max(this.stateRevision, serverRevision);
           (this.state as any)._revision = this.stateRevision;
           this.hasPendingPush = false;
+          const etag = res.headers.get('ETag');
+          if (etag) this.lastServerEtag = etag;
 
-          this.saveToIndexedDb(this.state, this.stateRevision);
-          try {
-            if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
-              localStorage.setItem(SETTINGS_KEY, JSON.stringify(resolvedInitSettings));
-              localStorage.setItem(META_KEY, JSON.stringify({ revision: this.stateRevision, updatedAt: Date.now() }));
-              localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...this.state, currentUser: null }));
-            }
-          } catch (e) {
-            console.warn('LocalStorage write warning on init (settings safely kept in SETTINGS_KEY & IndexedDB):', e);
-          }
+          this.scheduleIndexedDbSave(this.state, this.stateRevision);
+          this.saveLightweightLocalMeta();
           this.isServerConnected = true;
           this.lastServerSync = new Date().toISOString();
           this.notifyListeners();
@@ -2803,6 +2852,9 @@ class DatabaseService {
             try {
               const payload = JSON.parse(event.data);
               if (payload?.type === 'DB_UPDATED') {
+                const incomingRev = Number(payload?.revision || 0);
+                // Skip self-echo SSE events when our client already has this revision
+                if (incomingRev > 0 && incomingRev <= this.stateRevision) return;
                 this.pullFromServer();
               }
             } catch {}
@@ -2885,8 +2937,18 @@ class DatabaseService {
     }
 
     try {
-      const res = await fetch('/api/db');
+      const headers: Record<string, string> = {};
+      if (this.lastServerEtag) {
+        headers['If-None-Match'] = this.lastServerEtag;
+      }
+      const res = await fetch(`/api/db?rev=${this.stateRevision}`, { headers });
+      if (res.status === 304) {
+        this.isServerConnected = true;
+        return;
+      }
       if (res.ok) {
+        const etag = res.headers.get('ETag');
+        if (etag) this.lastServerEtag = etag;
         const json = await res.json();
         if (json.success && json.data) {
           // Double check guard after async fetch
@@ -2980,9 +3042,9 @@ class DatabaseService {
             users: this.mergeCollectionsById(this.state.users, json.data.users || [], mergedDeletedRecords.users, preferServerOnTie, (u) => this.getUserTombstoneKeys(u)),
           };
 
-          const serverStr = JSON.stringify({ ...serverState, currentUser: null, _revision: 0 });
-          const localStr = JSON.stringify({ ...this.state, currentUser: null, _revision: 0 });
-          if (serverStr !== localStr) {
+          const serverSig = this.computeQuickStateSignature(serverState);
+          const localSig = this.computeQuickStateSignature(this.state);
+          if (serverRevision > this.stateRevision || serverSig !== localSig) {
             if (serverRevision > this.stateRevision) {
               this.stateRevision = serverRevision;
             }
@@ -2990,18 +3052,8 @@ class DatabaseService {
               ...serverState,
               currentUser: currentLoggedIn,
             });
-            this.saveToIndexedDb(this.state, this.stateRevision);
-            try {
-              if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
-                if (this.state.settings) {
-                  localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.state.settings));
-                }
-                localStorage.setItem(META_KEY, JSON.stringify({ revision: this.stateRevision, updatedAt: Date.now() }));
-                localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...this.state, currentUser: null }));
-              }
-            } catch (e) {
-              console.warn('LocalStorage write warning during pull (saved in IndexedDB):', e);
-            }
+            this.scheduleIndexedDbSave(this.state, this.stateRevision);
+            this.saveLightweightLocalMeta();
             this.isServerConnected = true;
             this.lastServerSync = new Date().toISOString();
             this.notifyListeners();
@@ -3019,6 +3071,10 @@ class DatabaseService {
     explicitAdminSettingsSave: boolean = false,
     isCloudSyncOverride: boolean = false
   ): Promise<boolean> {
+    if (this.isSendingToServer) {
+      this.pendingServerPushAgain = true;
+      return true;
+    }
     this.isSendingToServer = true;
     const pushedRevision = this.stateRevision;
     try {
@@ -3035,6 +3091,13 @@ class DatabaseService {
         body: JSON.stringify(payload),
       });
       if (res.ok) {
+        try {
+          const json = await res.json();
+          if (json?.revision && Number(json.revision) >= this.stateRevision) {
+            this.stateRevision = Number(json.revision);
+            this.lastServerEtag = `W/"siperpus-rev-${this.stateRevision}"`;
+          }
+        } catch {}
         this.isServerConnected = true;
         this.lastServerSync = new Date().toISOString();
         // Only clear hasPendingPush if no newer local mutation happened while POST was in flight
@@ -3050,6 +3113,10 @@ class DatabaseService {
       return false;
     } finally {
       this.isSendingToServer = false;
+      if (this.pendingServerPushAgain) {
+        this.pendingServerPushAgain = false;
+        this.pushToServer().catch(() => {});
+      }
     }
   }
 
@@ -4304,10 +4371,10 @@ class DatabaseService {
     (this.state as any)._revision = this.stateRevision;
     this.hasPendingPush = true;
 
-    // 1. Immediately persist to unlimited IndexedDB so even >5MB uploads survive page refresh
-    this.saveToIndexedDb(this.state, this.stateRevision);
+    // 1. Debounced async persist to unlimited IndexedDB (never blocks main thread or hammers IDB in bulk loops)
+    this.scheduleIndexedDbSave(this.state, this.stateRevision);
 
-    // 2. Coalesce UI re-renders & localStorage writes so bulk operations never freeze or crash the browser tab
+    // 2. Instant coalesced UI re-render + lightweight localStorage meta (never freezes tab with 7MB JSON.stringify!)
     if (this.uiDebounceTimeout) clearTimeout(this.uiDebounceTimeout);
     this.uiDebounceTimeout = setTimeout(() => {
       this.notifyListeners();
@@ -4318,36 +4385,16 @@ class DatabaseService {
         } catch (err) {}
       }
 
-      try {
-        if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
-          if (this.state.settings) {
-            localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.state.settings));
-          }
-          localStorage.setItem(META_KEY, JSON.stringify({ revision: this.stateRevision, updatedAt: Date.now() }));
-          localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...this.state, currentUser: null }));
-        }
-      } catch (e) {
-        console.warn('LocalStorage save warning (settings safely kept in SETTINGS_KEY & IndexedDB):', e);
-        try {
-          const leanSettings = { ...this.state.settings };
-          if (leanSettings.webLogoUrl && leanSettings.webLogoUrl.length > 500000) leanSettings.webLogoUrl = '';
-          if (leanSettings.ktaLogoUrl && leanSettings.ktaLogoUrl.length > 500000) leanSettings.ktaLogoUrl = '';
-          if (leanSettings.kopLogoKiriUrl && leanSettings.kopLogoKiriUrl.length > 500000) leanSettings.kopLogoKiriUrl = '';
-          if (leanSettings.kopLogoKananUrl && leanSettings.kopLogoKananUrl.length > 500000) leanSettings.kopLogoKananUrl = '';
-          localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...this.state, settings: leanSettings, currentUser: null }));
-        } catch (err2) {
-          console.warn('LocalStorage quota full, IndexedDB & central server hold authoritative data.');
-        }
-      }
-    }, 35);
+      this.saveLightweightLocalMeta();
+    }, 25);
 
-    // 3. Fast asynchronous write to central server database (80ms debounce) — which also auto-syncs to Google Apps Script
+    // 3. Coalesced asynchronous write to central server database (250ms debounce, single-flight queued)
     if (this.syncTimeout) clearTimeout(this.syncTimeout);
     this.syncTimeout = setTimeout(() => {
       this.pushToServer();
-    }, 80);
+    }, 250);
 
-    // 4. Automatic real-time debounced autosave to Google Cloud Firestore on EVERY local data change (750ms debounce)
+    // 4. Debounced autosave to Google Cloud Firestore (1200ms debounce to coalesce bursts & optimize quota)
     if (!this.isApplyingRemoteFirestoreUpdate) {
       this.hasPendingCloudPush = true;
       if (this.firestoreTimeout) clearTimeout(this.firestoreTimeout);
@@ -4358,7 +4405,7 @@ class DatabaseService {
         if (auth.currentUser && auth.currentUser.emailVerified && !isFirestoreQuotaExhausted) {
           this.pushToFirestore().catch(() => {});
         }
-      }, 750);
+      }, 1200);
     }
   }
 
@@ -7907,14 +7954,23 @@ class DatabaseService {
       nisNip?: string;
       nisn?: string;
       nama?: string;
+      jenisAnggota?: Anggota['jenisAnggota'];
       kelas?: string;
+      noAbsen?: string;
       alamat?: string;
       tempatLahir?: string;
       tanggalLahir?: string;
       noHp?: string;
       email?: string;
+      foto?: string;
       agama?: string;
       jenisKelamin?: 'L' | 'P';
+      status?: Anggota['status'];
+      waliKelas?: string;
+      guruBk?: string;
+      tanggalDaftar?: string;
+      masaBerlaku?: string;
+      tahunAjaran?: string;
     }>
   ): {
     matchedCount: number;
@@ -8040,12 +8096,32 @@ class DatabaseService {
       if (target) {
         let fieldsChanged = 0;
 
+        if (row.nomorAnggota !== undefined && row.nomorAnggota.trim() !== '') {
+          target.nomorAnggota = row.nomorAnggota.trim();
+          fieldsChanged++;
+        }
+        if (row.nisNip !== undefined && row.nisNip.trim() !== '') {
+          target.nisNip = row.nisNip.trim();
+          fieldsChanged++;
+        }
+        if (row.nama !== undefined && row.nama.trim() !== '') {
+          target.nama = row.nama.trim();
+          fieldsChanged++;
+        }
+        if (row.jenisAnggota) {
+          target.jenisAnggota = row.jenisAnggota;
+          fieldsChanged++;
+        }
         if (row.alamat !== undefined && row.alamat.trim() !== '') {
           target.alamat = row.alamat.trim();
           fieldsChanged++;
         }
         if (row.nisn !== undefined && row.nisn.trim() !== '') {
           target.nisn = row.nisn.trim();
+          fieldsChanged++;
+        }
+        if (row.noAbsen !== undefined && row.noAbsen.trim() !== '') {
+          target.noAbsen = row.noAbsen.trim();
           fieldsChanged++;
         }
         if (row.tempatLahir !== undefined && row.tempatLahir.trim() !== '') {
@@ -8064,6 +8140,10 @@ class DatabaseService {
           target.email = row.email.trim();
           fieldsChanged++;
         }
+        if (row.foto !== undefined && row.foto.trim() !== '') {
+          target.foto = formatDriveCoverUrl(row.foto.trim());
+          fieldsChanged++;
+        }
         if (row.agama !== undefined && row.agama.trim() !== '') {
           target.agama = row.agama.trim();
           fieldsChanged++;
@@ -8074,6 +8154,30 @@ class DatabaseService {
         }
         if (row.kelas !== undefined && row.kelas.trim() !== '' && row.kelas !== '-') {
           target.kelas = row.kelas.trim();
+          fieldsChanged++;
+        }
+        if (row.status) {
+          target.status = row.status;
+          fieldsChanged++;
+        }
+        if (row.waliKelas !== undefined && row.waliKelas.trim() !== '') {
+          target.waliKelas = row.waliKelas.trim();
+          fieldsChanged++;
+        }
+        if (row.guruBk !== undefined && row.guruBk.trim() !== '') {
+          target.guruBk = row.guruBk.trim();
+          fieldsChanged++;
+        }
+        if (row.tanggalDaftar !== undefined && row.tanggalDaftar.trim() !== '') {
+          target.tanggalDaftar = normalizeDateInput(row.tanggalDaftar.trim());
+          fieldsChanged++;
+        }
+        if (row.masaBerlaku !== undefined && row.masaBerlaku.trim() !== '') {
+          target.masaBerlaku = normalizeDateInput(row.masaBerlaku.trim());
+          fieldsChanged++;
+        }
+        if (row.tahunAjaran !== undefined && row.tahunAjaran.trim() !== '') {
+          target.tahunAjaran = row.tahunAjaran.trim();
           fieldsChanged++;
         }
 
@@ -8203,7 +8307,8 @@ class DatabaseService {
           if (cleanNis) existingMember.nisNip = cleanNis;
           if (cleanNisn) existingMember.nisn = cleanNisn;
           if (m.jenisAnggota) existingMember.jenisAnggota = m.jenisAnggota;
-          if (m.kelas && m.kelas !== '-' && m.kelas !== 'X-A') existingMember.kelas = m.kelas;
+          if (m.kelas && m.kelas.trim() && m.kelas !== '-') existingMember.kelas = m.kelas.trim();
+          if (m.noAbsen && m.noAbsen.trim()) existingMember.noAbsen = m.noAbsen.trim();
           if (m.rombel && m.rombel !== '-') existingMember.rombel = m.rombel;
           if (m.jenisKelamin) existingMember.jenisKelamin = m.jenisKelamin;
           if (m.tempatLahir && m.tempatLahir.trim()) existingMember.tempatLahir = m.tempatLahir.trim();
@@ -8212,6 +8317,11 @@ class DatabaseService {
           if (m.noHp && m.noHp.trim()) existingMember.noHp = m.noHp.trim();
           if (m.email && m.email.trim()) existingMember.email = m.email.trim();
           if (m.agama && m.agama.trim()) existingMember.agama = m.agama.trim();
+          if (m.waliKelas && m.waliKelas.trim()) existingMember.waliKelas = m.waliKelas.trim();
+          if (m.guruBk && m.guruBk.trim()) existingMember.guruBk = m.guruBk.trim();
+          if (m.tanggalDaftar && m.tanggalDaftar.trim()) existingMember.tanggalDaftar = normalizeDateInput(m.tanggalDaftar.trim());
+          if (m.masaBerlaku && m.masaBerlaku.trim()) existingMember.masaBerlaku = normalizeDateInput(m.masaBerlaku.trim());
+          if (m.tahunAjaran && m.tahunAjaran.trim()) existingMember.tahunAjaran = m.tahunAjaran.trim();
           if (m.status) existingMember.status = m.status;
           if (formattedFoto) existingMember.foto = formattedFoto;
           existingMember.updatedAt = now;
@@ -8231,21 +8341,30 @@ class DatabaseService {
       maxAgtNum++;
       const newId = `AGT-${String(maxAgtNum).padStart(6, '0')}`;
       const resolvedMasaBerlaku =
-        m.jenisAnggota === 'Siswa' || !m.jenisAnggota
-          ? getStudentExpiryByKelas(m.kelas, m.jenisAnggota, m.rombel)
-          : m.masaBerlaku || getStudentExpiryByKelas(m.kelas, m.jenisAnggota, m.rombel);
+        m.masaBerlaku && m.masaBerlaku.trim()
+          ? normalizeDateInput(m.masaBerlaku.trim())
+          : getStudentExpiryByKelas(m.kelas, m.jenisAnggota, m.rombel);
+      const resolvedTanggalDaftar =
+        m.tanggalDaftar && m.tanggalDaftar.trim()
+          ? normalizeDateInput(m.tanggalDaftar.trim())
+          : new Date().toISOString().split('T')[0];
       const newMember: Anggota = {
         ...m,
         id: newId,
-        nomorAnggota: m.nomorAnggota || newId,
+        nomorAnggota: cleanNoAgt || newId,
         nisn: cleanNisn || m.nisn || '',
+        noAbsen: m.noAbsen?.trim() || '',
         tempatLahir: m.tempatLahir?.trim() || 'Kudus',
         tanggalLahir: normalizeDateInput(m.tanggalLahir?.trim()) || '2008-01-01',
         alamat: m.alamat?.trim() || 'Kudus',
         noHp: m.noHp?.trim() || '',
         email: m.email?.trim() || '',
         foto: formattedFoto || m.foto || '',
+        waliKelas: m.waliKelas?.trim() || '',
+        guruBk: m.guruBk?.trim() || '',
+        tanggalDaftar: resolvedTanggalDaftar,
         masaBerlaku: resolvedMasaBerlaku,
+        tahunAjaran: m.tahunAjaran?.trim() || '',
         createdAt: now,
         updatedAt: now,
       };

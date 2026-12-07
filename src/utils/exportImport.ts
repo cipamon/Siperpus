@@ -177,87 +177,333 @@ export function exportMultiSheetToCSV(
 }
 
 /**
- * Standard Member / Student Biodata Headers & Sample Data
- * Supporting mass addition of Alamat, NISN, Tempat Lahir, Tanggal Lahir, No HP, Email
+ * Standard 20-Column Member / Student Upload Headers & Sample Data
  */
 export const MEMBER_TEMPLATE_HEADERS = [
-  'NAMA_LENGKAP',
-  'NIS_NIP',
+  'Nomor Anggota',
+  'NIS',
   'NISN',
-  'JENIS_ANGGOTA',
-  'KELAS',
-  'TEMPAT_LAHIR',
-  'TANGGAL_LAHIR',
+  'Nama',
+  'Jenis Anggota',
+  'Kelas',
+  'No Absen',
+  'Tempat Lahir',
+  'Tanggal Lahir',
+  'Email',
+  'Foto',
   'ALAMAT',
   'NO_HP',
-  'EMAIL',
   'JENIS_KELAMIN',
-  'STATUS',
-  'LINK_FOTO',
+  'Status',
+  'Wali Kelas',
+  'Guru BK',
+  'Tanggal Daftar',
+  'Masa Berlaku',
+  'Tahun Ajaran',
 ];
 
 export const MEMBER_TEMPLATE_SAMPLES: (string | number)[][] = [
   [
-    'Ahmad Rizky Pratama',
+    'AGT-000001',
     '12410',
     '0081234561',
+    'Ahmad Rizky Pratama',
     'Siswa',
     'X-A',
+    '01',
     'Kudus',
     '2008-05-15',
+    'ahmad.rizky@sman1kudus.sch.id',
+    'https://drive.google.com/open?id=CONTOH_FOTO_1',
     'Jl. Menara Kudus No. 12, Kauman',
     '081234567890',
-    'ahmad.rizky@sman1kudus.sch.id',
     'L',
     'AKTIF',
-    'https://drive.google.com/open?id=CONTOH_FOTO_1',
+    'Dra. Hj. Sri Rahayu, M.Pd.',
+    'Siti Aminah, S.Pd.',
+    '2025-07-14',
+    '2028-06-30',
+    '2025/2026',
   ],
   [
-    'Bunga Citra Lestari',
+    'AGT-000002',
     '12411',
     '0081234562',
+    'Bunga Citra Lestari',
     'Siswa',
     'XI MIPA 1',
+    '02',
     'Semarang',
     '2007-08-20',
+    'bunga.citra@sman1kudus.sch.id',
+    'https://drive.google.com/open?id=CONTOH_FOTO_2',
     'Jl. Sunan Muria No. 45, Demaan',
     '081234567891',
-    'bunga.citra@sman1kudus.sch.id',
     'P',
     'AKTIF',
-    'https://drive.google.com/open?id=CONTOH_FOTO_2',
+    'Drs. H. Mulyono, M.Si.',
+    'Siti Aminah, S.Pd.',
+    '2024-07-15',
+    '2027-06-30',
+    '2025/2026',
   ],
   [
-    'Dra. Hj. Sri Rahayu, M.Pd.',
+    'AGT-000003',
     '19750810 199903 2 004',
     '',
+    'Dra. Hj. Sri Rahayu, M.Pd.',
     'Guru',
     '-',
+    '',
     'Kudus',
     '1975-08-10',
+    'sri.rahayu@sman1kudus.sch.id',
+    '',
     'Perum Kudus Permai Blok B-08',
     '081234567892',
-    'sri.rahayu@sman1kudus.sch.id',
     'P',
     'AKTIF',
-    '',
+    '-',
+    '-',
+    '2024-07-15',
+    '2030-06-30',
+    '2025/2026',
   ],
   [
-    'Bambang Sutrisno, S.Kom.',
+    'AGT-000004',
     '19880312 201201 1 007',
     '',
+    'Bambang Sutrisno, S.Kom.',
     'Tenaga Kependidikan',
     '-',
+    '',
     'Pati',
     '1988-03-12',
+    'bambang.s@sman1kudus.sch.id',
+    '',
     'Jl. Pemuda No. 15, Kudus',
     '081234567893',
-    'bambang.s@sman1kudus.sch.id',
     'L',
     'AKTIF',
-    '',
+    '-',
+    '-',
+    '2024-07-15',
+    '2030-06-30',
+    '2025/2026',
   ],
 ];
+
+export interface MemberColumnIndexes {
+  nomorAnggotaCol: number;
+  nisCol: number;
+  nisnCol: number;
+  namaCol: number;
+  jenisCol: number;
+  kelasCol: number;
+  noAbsenCol: number;
+  tempatLahirCol: number;
+  tanggalLahirCol: number;
+  emailCol: number;
+  fotoCol: number;
+  alamatCol: number;
+  noHpCol: number;
+  jkCol: number;
+  statusCol: number;
+  waliKelasCol: number;
+  guruBkCol: number;
+  tanggalDaftarCol: number;
+  masaBerlakuCol: number;
+  tahunAjaranCol: number;
+  hasAnyBiodataCol: boolean;
+}
+
+/**
+ * Collision-free column matcher for member Excel/CSV uploads.
+ * Trims leading/trailing spaces (e.g. " ALAMAT") and checks exact normalized headers first
+ * so NIS never collides with NISN, Nama never collides with Nomor Anggota, and Kelas never collides with Wali Kelas.
+ */
+export function findMemberColumnIndexes(headers: string[]): MemberColumnIndexes {
+  const normHeaders = headers.map((h) =>
+    String(h || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+  );
+
+  const findCol = (
+    exactMatches: string[],
+    partialMatches: string[] = [],
+    excludeSubstrings: string[] = []
+  ): number => {
+    const exactIdx = normHeaders.findIndex((h) => exactMatches.includes(h));
+    if (exactIdx !== -1) return exactIdx;
+    if (partialMatches.length === 0) return -1;
+    return normHeaders.findIndex(
+      (h) =>
+        h.length > 0 &&
+        !excludeSubstrings.some((ex) => h.includes(ex)) &&
+        partialMatches.some((p) => h.includes(p))
+    );
+  };
+
+  const nomorAnggotaCol = findCol(
+    ['NOMOR_ANGGOTA', 'NO_ANGGOTA', 'ID_ANGGOTA', 'KODE_ANGGOTA'],
+    ['NOMOR_ANGGOTA', 'NO_ANGGOTA']
+  );
+  const nisCol = findCol(
+    ['NIS', 'NIP', 'NIS_NIP', 'NOMOR_INDUK', 'NO_INDUK'],
+    ['NIS_NIP', 'NOMOR_INDUK', 'NO_INDUK', 'NIP'],
+    ['NISN']
+  );
+  const nisnCol = findCol(
+    ['NISN', 'NO_NISN', 'NOMOR_INDUK_SISWA_NASIONAL'],
+    ['NISN']
+  );
+  const namaCol = findCol(
+    ['NAMA', 'NAMA_LENGKAP', 'NAMA_ANGGOTA', 'NAMA_SISWA', 'NAMA_PESERTA_DIDIK'],
+    ['NAMA'],
+    ['WALI', 'GURU', 'AYAH', 'IBU', 'ORANG_TUA']
+  );
+  const jenisCol = findCol(
+    ['JENIS_ANGGOTA', 'KATEGORI', 'KATEGORI_ANGGOTA', 'TIPE', 'TIPE_ANGGOTA'],
+    ['JENIS_ANGGOTA', 'KATEGORI', 'TIPE'],
+    ['KELAMIN']
+  );
+  const kelasCol = findCol(
+    ['KELAS', 'KELAS_UNIT', 'ROMBEL', 'UNIT', 'TINGKAT'],
+    ['KELAS', 'ROMBEL', 'TINGKAT', 'UNIT'],
+    ['WALI']
+  );
+  const noAbsenCol = findCol(
+    ['NO_ABSEN', 'NOMOR_ABSEN', 'ABSEN', 'NO_URUT'],
+    ['ABSEN']
+  );
+  const tempatLahirCol = findCol(
+    ['TEMPAT_LAHIR', 'TMP_LAHIR', 'KOTA_LAHIR', 'TMPAT_LAHIR'],
+    ['TEMPAT_LAHIR', 'TMP_LAHIR', 'KOTA_LAHIR', 'TEMPAT'],
+    ['TINGGAL']
+  );
+  const tanggalLahirCol = findCol(
+    ['TANGGAL_LAHIR', 'TGL_LAHIR', 'TGL_LHR', 'DOB', 'TANGGAL_LHR'],
+    ['TANGGAL_LAHIR', 'TGL_LAHIR', 'TGL_LHR', 'DOB']
+  );
+  const emailCol = findCol(
+    ['EMAIL', 'E_MAIL', 'SUREL', 'MAIL'],
+    ['EMAIL', 'SUREL', 'MAIL']
+  );
+  const fotoCol = findCol(
+    ['FOTO', 'LINK_FOTO', 'URL_FOTO', 'PASFOTO', 'PHOTO', 'IMAGE', 'GAMBAR'],
+    ['FOTO', 'PHOTO', 'GAMBAR', 'IMAGE', 'LINK', 'URL', 'DRIVE']
+  );
+  const alamatCol = findCol(
+    ['ALAMAT', 'ALAMAT_LENGKAP', 'ALAMAT_TINGGAL', 'DOMISILI'],
+    ['ALAMAT', 'DOMISILI', 'TEMPAT_TINGGAL', 'JALAN']
+  );
+  const noHpCol = findCol(
+    ['NO_HP', 'NO_WA', 'HP', 'WA', 'TELEPON', 'TELP', 'WHATSAPP', 'NO_TELP', 'NO_TELEPON', 'NO_HP_WA'],
+    ['NO_HP', 'NO_WA', 'WHATSAPP', 'TELEPON', 'TELP', 'HP']
+  );
+  const jkCol = findCol(
+    ['JENIS_KELAMIN', 'KELAMIN', 'JK', 'L_P', 'GENDER'],
+    ['KELAMIN', 'GENDER', 'L_P']
+  );
+  const statusCol = findCol(
+    ['STATUS', 'STATUS_ANGGOTA', 'STATUS_KEANGGOTAAN'],
+    ['STATUS']
+  );
+  const waliKelasCol = findCol(
+    ['WALI_KELAS', 'WALAS', 'NAMA_WALI_KELAS'],
+    ['WALI_KELAS', 'WALAS']
+  );
+  const guruBkCol = findCol(
+    ['GURU_BK', 'BK', 'KONSELOR', 'NAMA_GURU_BK'],
+    ['GURU_BK', 'KONSELOR']
+  );
+  const tanggalDaftarCol = findCol(
+    ['TANGGAL_DAFTAR', 'TGL_DAFTAR', 'TANGGAL_BERGABUNG', 'TGL_BERGABUNG'],
+    ['TANGGAL_DAFTAR', 'TGL_DAFTAR', 'DAFTAR']
+  );
+  const masaBerlakuCol = findCol(
+    ['MASA_BERLAKU', 'BERLAKU_HINGGA', 'TGL_BERLAKU', 'EXPIRED', 'EXPIRY'],
+    ['MASA_BERLAKU', 'BERLAKU', 'EXPIRED']
+  );
+  const tahunAjaranCol = findCol(
+    ['TAHUN_AJARAN', 'THN_AJARAN', 'TAPEL', 'TAHUN_PELAJARAN'],
+    ['TAHUN_AJARAN', 'THN_AJARAN', 'TAPEL', 'TAHUN_PELAJARAN']
+  );
+
+  const hasAnyBiodataCol = [
+    nomorAnggotaCol,
+    nisnCol,
+    jenisCol,
+    noAbsenCol,
+    tempatLahirCol,
+    tanggalLahirCol,
+    emailCol,
+    alamatCol,
+    noHpCol,
+    jkCol,
+    statusCol,
+    waliKelasCol,
+    guruBkCol,
+    tanggalDaftarCol,
+    masaBerlakuCol,
+    tahunAjaranCol,
+  ].some((idx) => idx !== -1);
+
+  return {
+    nomorAnggotaCol,
+    nisCol,
+    nisnCol,
+    namaCol,
+    jenisCol,
+    kelasCol,
+    noAbsenCol,
+    tempatLahirCol,
+    tanggalLahirCol,
+    emailCol,
+    fotoCol,
+    alamatCol,
+    noHpCol,
+    jkCol,
+    statusCol,
+    waliKelasCol,
+    guruBkCol,
+    tanggalDaftarCol,
+    masaBerlakuCol,
+    tahunAjaranCol,
+    hasAnyBiodataCol,
+  };
+}
+
+export function normalizeJenisAnggota(raw?: string): 'Siswa' | 'Guru' | 'Tenaga Kependidikan' | 'Umum' {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s || s.includes('siswa') || s.includes('peserta') || s.includes('murid') || s.includes('pelajar')) {
+    return 'Siswa';
+  }
+  if (s.includes('guru') || s.includes('pendidik')) return 'Guru';
+  if (s.includes('tendik') || s.includes('kependidikan') || s.includes('pegawai') || s.includes('karyawan') || s.includes('staf')) {
+    return 'Tenaga Kependidikan';
+  }
+  if (s.includes('umum') || s.includes('tamu')) return 'Umum';
+  return 'Siswa';
+}
+
+export function normalizeStatusAnggota(raw?: string): 'AKTIF' | 'NONAKTIF' | 'BLOKIR' {
+  const s = String(raw || '').trim().toUpperCase();
+  if (s.includes('BLOKIR') || s.includes('SUSPEND')) return 'BLOKIR';
+  if (s.includes('NONAKTIF') || s.includes('NON AKTIF') || s.includes('TIDAK AKTIF') || s.includes('ALUMNI') || s.includes('LULUS')) {
+    return 'NONAKTIF';
+  }
+  return 'AKTIF';
+}
+
+export function normalizeJenisKelamin(raw?: string): 'L' | 'P' {
+  const s = String(raw || '').trim().toUpperCase();
+  if (s.startsWith('P') || s.startsWith('W') || s === 'FEMALE' || s === 'F') return 'P';
+  return 'L';
+}
 
 /**
  * Robust universal file download trigger:

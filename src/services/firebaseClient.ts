@@ -15,6 +15,7 @@ import {
   getDocFromServer,
   setDoc,
   updateDoc,
+  increment,
   onSnapshot,
   serverTimestamp,
   setLogLevel,
@@ -33,7 +34,7 @@ function createFirestoreDb() {
   try {
     return initializeFirestore(
       app,
-      { experimentalForceLongPolling: true },
+      { experimentalAutoDetectLongPolling: true },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
@@ -207,63 +208,69 @@ export async function syncUserProfileToFirestore(params: {
   const nomorAnggota = truncateStr(params.nomorAnggota, 40, 'AGT-GOOGLE');
   const kelas = truncateStr(params.kelas, 60, 'Umum / Digital');
 
-  try {
-    const userRef = doc(firestoreDb, 'users', uid);
-    const existingSnap = await getDoc(userRef);
+  const email = truncateStr(firebaseUser.email, 120, 'user@smasa.sch.id');
+  const nisNip = truncateStr(params.nisNip, 40, '-');
+  const telepon = truncateStr(params.telepon || firebaseUser.phoneNumber, 30, '-');
+  const alamat = truncateStr(params.alamat, 250, 'Kudus, Jawa Tengah');
 
-    if (!existingSnap.exists()) {
-      await setDoc(userRef, {
-        uid,
-        displayName,
-        role: safeRole,
-        nomorAnggota,
-        kelas,
-        status: 'AKTIF',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(userRef, {
-        displayName,
-        nomorAnggota,
-        kelas,
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, userPath);
-  }
+  await Promise.all([
+    (async () => {
+      try {
+        const userRef = doc(firestoreDb, 'users', uid);
+        const existingSnap = await getDoc(userRef);
 
-  try {
-    const privateRef = doc(firestoreDb, 'users', uid, 'private', 'info');
-    const existingPriv = await getDoc(privateRef);
-    const email = truncateStr(firebaseUser.email, 120, 'user@smasa.sch.id');
-    const nisNip = truncateStr(params.nisNip, 40, '-');
-    const telepon = truncateStr(params.telepon || firebaseUser.phoneNumber, 30, '-');
-    const alamat = truncateStr(params.alamat, 250, 'Kudus, Jawa Tengah');
+        if (!existingSnap.exists()) {
+          await setDoc(userRef, {
+            uid,
+            displayName,
+            role: safeRole,
+            nomorAnggota,
+            kelas,
+            status: 'AKTIF',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(userRef, {
+            displayName,
+            nomorAnggota,
+            kelas,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, userPath);
+      }
+    })(),
+    (async () => {
+      try {
+        const privateRef = doc(firestoreDb, 'users', uid, 'private', 'info');
+        const existingPriv = await getDoc(privateRef);
 
-    if (!existingPriv.exists()) {
-      await setDoc(privateRef, {
-        uid,
-        email,
-        nisNip,
-        telepon,
-        alamat,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(privateRef, {
-        email,
-        nisNip,
-        telepon,
-        alamat,
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, privatePath);
-  }
+        if (!existingPriv.exists()) {
+          await setDoc(privateRef, {
+            uid,
+            email,
+            nisNip,
+            telepon,
+            alamat,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(privateRef, {
+            email,
+            nisNip,
+            telepon,
+            alamat,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, privatePath);
+      }
+    })(),
+  ]);
 }
 
 /**
@@ -349,28 +356,32 @@ export async function saveLibraryShardToFirestore(
 
   try {
     const shardRef = doc(firestoreDb, 'library_shards', cleanShardId);
-    const snap = await getDoc(shardRef);
-
-    if (!snap.exists()) {
-      await setDoc(shardRef, {
-        shardId: cleanShardId,
-        updatedByUid: uid,
-        version: 1,
-        recordCount: safeCount,
-        payload: cleanPayload,
-        status: 'ACTIVE',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      const currentVersion = typeof snap.data()?.version === 'number' ? snap.data().version : 1;
+    try {
+      // Fast path: 1 roundtrip update with atomic increment (0 extra getDoc reads)
       await updateDoc(shardRef, {
         updatedByUid: uid,
-        version: Math.min(999999999, currentVersion + 1),
+        version: increment(1),
         recordCount: safeCount,
         payload: cleanPayload,
         updatedAt: serverTimestamp(),
       });
+    } catch (updateErr: any) {
+      const code = String(updateErr?.code || '');
+      const msg = String(updateErr?.message || '');
+      if (code === 'not-found' || msg.includes('No document to update')) {
+        await setDoc(shardRef, {
+          shardId: cleanShardId,
+          updatedByUid: uid,
+          version: 1,
+          recordCount: safeCount,
+          payload: cleanPayload,
+          status: 'ACTIVE',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        throw updateErr;
+      }
     }
     return { success: true };
   } catch (error: any) {
@@ -533,24 +544,24 @@ export async function inspectFirestoreShards(): Promise<FirestoreShardInspection
     { id: 'settings_assets', label: 'Aset Logo, Stempel & Gambar Pengaturan' },
   ];
 
-  const results: FirestoreShardInspection[] = [];
-  for (const s of shardMeta) {
-    const path = `library_shards/${s.id}`;
-    try {
-      const snap = await getDoc(doc(firestoreDb, 'library_shards', s.id));
-      if (snap.exists()) {
-        const d = snap.data();
-        results.push({
-          shardId: s.id,
-          label: s.label,
-          exists: true,
-          version: Number(d.version || 1),
-          recordCount: Number(d.recordCount || 0),
-          status: String(d.status || 'ACTIVE'),
-          updatedByUid: String(d.updatedByUid || '-'),
-        });
-      } else {
-        results.push({
+  return Promise.all(
+    shardMeta.map(async (s): Promise<FirestoreShardInspection> => {
+      const path = `library_shards/${s.id}`;
+      try {
+        const snap = await getDoc(doc(firestoreDb, 'library_shards', s.id));
+        if (snap.exists()) {
+          const d = snap.data();
+          return {
+            shardId: s.id,
+            label: s.label,
+            exists: true,
+            version: Number(d.version || 1),
+            recordCount: Number(d.recordCount || 0),
+            status: String(d.status || 'ACTIVE'),
+            updatedByUid: String(d.updatedByUid || '-'),
+          };
+        }
+        return {
           shardId: s.id,
           label: s.label,
           exists: false,
@@ -558,20 +569,19 @@ export async function inspectFirestoreShards(): Promise<FirestoreShardInspection
           recordCount: 0,
           status: 'BELUM_DISINKRONKAN',
           updatedByUid: '-',
-        });
+        };
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, path);
+        return {
+          shardId: s.id,
+          label: s.label,
+          exists: false,
+          version: 0,
+          recordCount: 0,
+          status: isFirestoreQuotaExhausted ? 'TERSIMPAN_DI_SERVER_LOKAL' : 'BELUM_DISINKRONKAN',
+          updatedByUid: '-',
+        };
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, path);
-      results.push({
-        shardId: s.id,
-        label: s.label,
-        exists: false,
-        version: 0,
-        recordCount: 0,
-        status: isFirestoreQuotaExhausted ? 'TERSIMPAN_DI_SERVER_LOKAL' : 'BELUM_DISINKRONKAN',
-        updatedByUid: '-',
-      });
-    }
-  }
-  return results;
+    })
+  );
 }

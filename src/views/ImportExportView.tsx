@@ -35,6 +35,11 @@ import {
   downloadMemberTemplateCSV,
   downloadBookTemplateExcel,
   downloadBookTemplateCSV,
+  MEMBER_TEMPLATE_HEADERS,
+  findMemberColumnIndexes,
+  normalizeJenisAnggota,
+  normalizeStatusAnggota,
+  normalizeJenisKelamin,
 } from '../utils/exportImport';
 import { voiceNotifier } from '../utils/voiceNotifier';
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -312,31 +317,68 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({ dbState }) =
           _diffs: diffs,
         });
       } else {
-        const normHeaders = headers.map((h) =>
-          String(h || '')
-            .toUpperCase()
-            .replace(/[^A-Z0-9]/g, '_')
-        );
-        const findCol = (patterns: string[], fallbackIdx: number) => {
-          const foundIdx = normHeaders.findIndex((h) => patterns.some((p) => h.includes(p)));
-          if (foundIdx !== -1 && cols[foundIdx] !== undefined) return String(cols[foundIdx]).trim();
-          return fallbackIdx >= 0 && cols[fallbackIdx] !== undefined ? String(cols[fallbackIdx]).trim() : '';
+        const {
+          nomorAnggotaCol,
+          nisCol,
+          nisnCol,
+          namaCol,
+          jenisCol,
+          kelasCol,
+          noAbsenCol,
+          tempatLahirCol,
+          tanggalLahirCol,
+          emailCol,
+          fotoCol,
+          alamatCol,
+          noHpCol,
+          jkCol,
+          statusCol,
+          waliKelasCol,
+          guruBkCol,
+          tanggalDaftarCol,
+          masaBerlakuCol,
+          tahunAjaranCol,
+          hasAnyBiodataCol,
+        } = findMemberColumnIndexes(headers);
+
+        const getColVal = (colIdx: number, fallbackIdx = -1) => {
+          if (colIdx !== -1 && cols[colIdx] !== undefined && cols[colIdx] !== null) {
+            return String(cols[colIdx]).trim();
+          }
+          if (!hasAnyBiodataCol && fallbackIdx >= 0 && cols[fallbackIdx] !== undefined && cols[fallbackIdx] !== null) {
+            return String(cols[fallbackIdx]).trim();
+          }
+          return '';
         };
 
-        const nama = findCol(['NAMA', 'SISWA', 'ANGGOTA'], 0);
-        const nomorAnggota = findCol(['NOMOR_ANGGOTA', 'NO_ANGGOTA'], 1);
-        const nisNip = findCol(['NIS', 'NIP', 'NOMOR_INDUK', 'NO_INDUK'], 2);
-        const nisnVal = findCol(['NISN', 'NOMOR_INDUK_SISWA_NASIONAL', 'NO_NISN'], 3);
-        const jenisAnggota = findCol(['JENIS', 'KATEGORI'], 4) || 'Siswa';
-        const kelasVal = findCol(['KELAS', 'ROMBEL', 'UNIT'], 5) || 'X-A';
-        const tempatLahirVal = findCol(['TEMPAT_LAHIR', 'TMP_LAHIR', 'TEMPAT', 'KOTA_LAHIR'], 6);
-        const tanggalLahirVal = findCol(['TANGGAL_LAHIR', 'TGL_LAHIR', 'TGL_LHR', 'LAHIR', 'DOB'], 7);
-        const alamatVal = findCol(['ALAMAT', 'DOMISILI', 'ALAMAT_TINGGAL', 'JALAN'], 8);
-        const noHpVal = findCol(['HP', 'WA', 'TELEPON', 'TELP', 'WHATSAPP', 'NO_HP'], 9);
-        const emailVal = findCol(['EMAIL', 'SUREL', 'E_MAIL', 'MAIL'], 10);
-        const statusVal = findCol(['STATUS'], 11) || 'AKTIF';
-        let fotoVal = findCol(['FOTO', 'LINK', 'URL', 'DRIVE', 'GAMBAR', 'PHOTO'], 12);
-        if (!fotoVal) {
+        const nomorAnggota = getColVal(nomorAnggotaCol, 0);
+        const nisNip = getColVal(nisCol, 1);
+        const nisnVal = getColVal(nisnCol, 2);
+        const nama = getColVal(namaCol, 3);
+        const rawJenis = getColVal(jenisCol, 4);
+        const jenisAnggota = rawJenis ? normalizeJenisAnggota(rawJenis) : 'Siswa';
+        const kelasVal = getColVal(kelasCol, 5);
+        const noAbsenVal = getColVal(noAbsenCol, 6);
+        const tempatLahirVal = getColVal(tempatLahirCol, 7);
+        const rawTglLahir = getColVal(tanggalLahirCol, 8);
+        const tanggalLahirVal = rawTglLahir ? normalizeDateInput(rawTglLahir) : '';
+        const emailVal = getColVal(emailCol, 9);
+        let fotoVal = getColVal(fotoCol, 10);
+        const alamatVal = getColVal(alamatCol, 11);
+        const noHpVal = getColVal(noHpCol, 12);
+        const rawJk = getColVal(jkCol, 13);
+        const jenisKelaminVal = rawJk ? normalizeJenisKelamin(rawJk) : undefined;
+        const rawStatus = getColVal(statusCol, 14);
+        const statusVal = rawStatus ? normalizeStatusAnggota(rawStatus) : 'AKTIF';
+        const waliKelasVal = getColVal(waliKelasCol, 15);
+        const guruBkVal = getColVal(guruBkCol, 16);
+        const rawTglDaftar = getColVal(tanggalDaftarCol, 17);
+        const tanggalDaftarVal = rawTglDaftar ? normalizeDateInput(rawTglDaftar) : '';
+        const rawMasaBerlaku = getColVal(masaBerlakuCol, 18);
+        const masaBerlakuVal = rawMasaBerlaku ? normalizeDateInput(rawMasaBerlaku) : '';
+        const tahunAjaranVal = getColVal(tahunAjaranCol, 19);
+
+        if (!fotoVal && fotoCol === -1) {
           const urlCol = cols.find((c) => {
             const v = String(c || '').trim();
             return /^https?:\/\//i.test(v) || v.includes('drive.google.com') || v.startsWith('data:image/');
@@ -378,28 +420,49 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({ dbState }) =
           if (nisnVal && (existingMember.nisn || '').trim() !== nisnVal.trim()) {
             diffs.push({ field: 'NISN', dbValue: existingMember.nisn || '-', uploadValue: nisnVal });
           }
-          if (existingMember.jenisAnggota !== jenisAnggota) {
+          if (rawJenis && existingMember.jenisAnggota !== jenisAnggota) {
             diffs.push({ field: 'Jenis', dbValue: existingMember.jenisAnggota, uploadValue: jenisAnggota });
           }
-          if (kelasVal && kelasVal !== 'X-A' && (existingMember.kelas || '-') !== kelasVal) {
+          if (kelasVal && kelasVal !== '-' && (existingMember.kelas || '-') !== kelasVal) {
             diffs.push({ field: 'Kelas/Unit', dbValue: existingMember.kelas || '-', uploadValue: kelasVal });
           }
-          if (tempatLahirVal && (existingMember.tempatLahir || '').trim() !== tempatLahirVal.trim()) {
+          if (noAbsenVal && (existingMember.noAbsen || '').trim() !== noAbsenVal) {
+            diffs.push({ field: 'No Absen', dbValue: existingMember.noAbsen || '-', uploadValue: noAbsenVal });
+          }
+          if (tempatLahirVal && (existingMember.tempatLahir || '').trim() !== tempatLahirVal) {
             diffs.push({ field: 'Tempat Lahir', dbValue: existingMember.tempatLahir || '-', uploadValue: tempatLahirVal });
           }
-          if (tanggalLahirVal && (existingMember.tanggalLahir || '').trim() !== normalizeDateInput(tanggalLahirVal)) {
-            diffs.push({ field: 'Tgl Lahir', dbValue: existingMember.tanggalLahir || '-', uploadValue: normalizeDateInput(tanggalLahirVal) });
+          if (tanggalLahirVal && (existingMember.tanggalLahir || '').trim() !== tanggalLahirVal) {
+            diffs.push({ field: 'Tgl Lahir', dbValue: existingMember.tanggalLahir || '-', uploadValue: tanggalLahirVal });
           }
-          if (alamatVal && (existingMember.alamat || '').trim() !== alamatVal.trim()) {
+          if (alamatVal && (existingMember.alamat || '').trim() !== alamatVal) {
             diffs.push({ field: 'Alamat', dbValue: existingMember.alamat || '-', uploadValue: alamatVal });
           }
-          if (noHpVal && (existingMember.noHp || '').trim() !== noHpVal.trim()) {
+          if (noHpVal && (existingMember.noHp || '').trim() !== noHpVal) {
             diffs.push({ field: 'No. HP', dbValue: existingMember.noHp || '-', uploadValue: noHpVal });
           }
-          if (emailVal && (existingMember.email || '').trim() !== emailVal.trim()) {
+          if (emailVal && (existingMember.email || '').trim() !== emailVal) {
             diffs.push({ field: 'Email', dbValue: existingMember.email || '-', uploadValue: emailVal });
           }
-          if (existingMember.status !== statusVal) {
+          if (jenisKelaminVal && existingMember.jenisKelamin !== jenisKelaminVal) {
+            diffs.push({ field: 'Jenis Kelamin', dbValue: existingMember.jenisKelamin, uploadValue: jenisKelaminVal });
+          }
+          if (waliKelasVal && (existingMember.waliKelas || '').trim() !== waliKelasVal) {
+            diffs.push({ field: 'Wali Kelas', dbValue: existingMember.waliKelas || '-', uploadValue: waliKelasVal });
+          }
+          if (guruBkVal && (existingMember.guruBk || '').trim() !== guruBkVal) {
+            diffs.push({ field: 'Guru BK', dbValue: existingMember.guruBk || '-', uploadValue: guruBkVal });
+          }
+          if (tanggalDaftarVal && (existingMember.tanggalDaftar || '').trim() !== tanggalDaftarVal) {
+            diffs.push({ field: 'Tgl Daftar', dbValue: existingMember.tanggalDaftar || '-', uploadValue: tanggalDaftarVal });
+          }
+          if (masaBerlakuVal && (existingMember.masaBerlaku || '').trim() !== masaBerlakuVal) {
+            diffs.push({ field: 'Masa Berlaku', dbValue: existingMember.masaBerlaku || '-', uploadValue: masaBerlakuVal });
+          }
+          if (tahunAjaranVal && (existingMember.tahunAjaran || '').trim() !== tahunAjaranVal) {
+            diffs.push({ field: 'Tahun Ajaran', dbValue: existingMember.tahunAjaran || '-', uploadValue: tahunAjaranVal });
+          }
+          if (rawStatus && existingMember.status !== statusVal) {
             diffs.push({ field: 'Status', dbValue: existingMember.status, uploadValue: statusVal });
           }
           if (fotoVal && (existingMember.foto || '').trim() !== fotoVal.trim()) {
@@ -416,19 +479,23 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({ dbState }) =
           nomorAnggota: nomorAnggota || existingMember?.nomorAnggota || '',
           nisNip: nisNip || existingMember?.nisNip || '',
           nisn: nisnVal || existingMember?.nisn || '',
-          jenisAnggota: existingMember?.jenisAnggota || jenisAnggota,
-          kelas: kelasVal === 'X-A' && existingMember?.kelas ? existingMember.kelas : kelasVal,
+          jenisAnggota: rawJenis ? jenisAnggota : (existingMember?.jenisAnggota || 'Siswa'),
+          kelas: kelasVal || existingMember?.kelas || (jenisAnggota === 'Siswa' ? 'X-A' : '-'),
+          noAbsen: noAbsenVal || existingMember?.noAbsen || '',
           rombel: existingMember?.rombel || '1',
-          jenisKelamin: existingMember?.jenisKelamin || 'L',
+          jenisKelamin: jenisKelaminVal || existingMember?.jenisKelamin || 'L',
           tempatLahir: tempatLahirVal || existingMember?.tempatLahir || 'Kudus',
-          tanggalLahir: (tanggalLahirVal ? normalizeDateInput(tanggalLahirVal) : '') || existingMember?.tanggalLahir || '2008-01-01',
+          tanggalLahir: tanggalLahirVal || existingMember?.tanggalLahir || '2008-01-01',
           alamat: alamatVal || existingMember?.alamat || 'Kudus, Jawa Tengah',
           noHp: noHpVal || existingMember?.noHp || '',
           email: emailVal || existingMember?.email || '',
           foto: fotoVal || existingMember?.foto || '',
-          tanggalDaftar: existingMember?.tanggalDaftar || new Date().toISOString().split('T')[0],
-          masaBerlaku: existingMember?.masaBerlaku || '2028-06-30',
-          status: statusVal,
+          waliKelas: waliKelasVal || existingMember?.waliKelas || '',
+          guruBk: guruBkVal || existingMember?.guruBk || '',
+          tanggalDaftar: tanggalDaftarVal || existingMember?.tanggalDaftar || new Date().toISOString().split('T')[0],
+          masaBerlaku: masaBerlakuVal || existingMember?.masaBerlaku || '',
+          tahunAjaran: tahunAjaranVal || existingMember?.tahunAjaran || '',
+          status: rawStatus ? statusVal : (existingMember?.status || 'AKTIF'),
           _existingMatch: Boolean(existingMember),
           _existingId: existingMember?.id,
           _diffs: diffs,
@@ -483,8 +550,9 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({ dbState }) =
       return;
     }
 
-    const headers = lines[0].split(',').map((h) => h.replace(/^"|"$/g, '').trim());
-    const rawRows = lines.slice(1).map((l) => l.split(',').map((v) => v.replace(/^"|"$/g, '').trim()));
+    const delimiter = lines[0].includes('\t') ? '\t' : lines[0].includes(';') && !lines[0].includes(',') ? ';' : ',';
+    const headers = lines[0].split(delimiter).map((h) => h.replace(/^"|"$/g, '').trim());
+    const rawRows = lines.slice(1).map((l) => l.split(delimiter).map((v) => v.replace(/^"|"$/g, '').trim()));
     processParsedData(headers, rawRows);
   };
 
@@ -641,43 +709,28 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({ dbState }) =
       ];
     });
 
-    const memberHeaders = [
-      'ID Anggota',
-      'No Anggota',
-      'NIS/NIP',
-      'NISN',
-      'Nama Lengkap',
-      'Jenis Anggota',
-      'Kelas / Unit',
-      'Rombel',
-      'Jenis Kelamin',
-      'Tanggal Lahir',
-      'No HP / WA',
-      'Email',
-      'Alamat',
-      'Tanggal Daftar',
-      'Masa Berlaku',
-      'Status',
-      'Keterangan',
-    ];
+    const memberHeaders = [...MEMBER_TEMPLATE_HEADERS];
     const memberData = anggota.map((m) => [
-      m.id,
-      m.nomorAnggota,
-      m.nisNip,
-      m.nisn || '-',
-      m.nama,
-      m.jenisAnggota,
+      m.nomorAnggota || '',
+      m.nisNip || '',
+      m.nisn || '',
+      m.nama || '',
+      m.jenisAnggota || 'Siswa',
       m.kelas || '-',
-      m.rombel || '-',
-      m.jenisKelamin,
-      m.tanggalLahir,
-      m.noHp || '-',
-      m.email || '-',
-      m.alamat || '-',
-      m.tanggalDaftar,
-      m.masaBerlaku,
-      m.status,
-      m.keterangan || '',
+      m.noAbsen || '',
+      m.tempatLahir || '',
+      m.tanggalLahir || '',
+      m.email || '',
+      m.foto || '',
+      m.alamat || '',
+      m.noHp || '',
+      m.jenisKelamin || 'L',
+      m.status || 'AKTIF',
+      m.waliKelas || '',
+      m.guruBk || '',
+      m.tanggalDaftar || '',
+      m.masaBerlaku || '',
+      m.tahunAjaran || '',
     ]);
 
     const loanHeaders = [
@@ -1353,7 +1406,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({ dbState }) =
                 </h4>
                 <p className="text-[11px] text-slate-600 mt-0.5">
                   {importTarget === 'anggota'
-                    ? 'Format lengkap mencakup kolom: Nama Lengkap, NIS/NIP, NISN, Alamat, Tempat Lahir, Tanggal Lahir, No HP, Email, Kelas, JK.'
+                    ? 'Format 20 kolom: Nomor Anggota, NIS, NISN, Nama, Jenis Anggota, Kelas, No Absen, Tempat Lahir, Tanggal Lahir, Email, Foto, ALAMAT, NO_HP, JENIS_KELAMIN, Status, Wali Kelas, Guru BK, Tanggal Daftar, Masa Berlaku, Tahun Ajaran.'
                     : 'Format lengkap mencakup kolom: Judul Buku, ISBN, Pengarang, Penerbit, Klasifikasi DDC, Tahun, Harga, Eksemplar, Rak, Sumber, Cover.'}
                 </p>
               </div>

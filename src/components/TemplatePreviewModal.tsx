@@ -60,7 +60,7 @@ export const TemplatePreviewModal: React.FC<TemplatePreviewModalProps> = ({
                 </span>
               </h3>
               <p className="text-xs text-blue-200 mt-0.5">
-                Mencakup kolom NISN, Alamat, Tempat & Tanggal Lahir, No. HP/WA, dan Email secara massal.
+                Mencakup 20 kolom standar: Nomor Anggota, NIS, NISN, Nama, Kelas, No Absen, TTL, Email, Foto, Alamat, No HP, JK, Status, Wali Kelas, Guru BK, Tgl Daftar, Masa Berlaku, Tahun Ajaran.
               </p>
             </div>
           </div>
@@ -133,7 +133,7 @@ export const TemplatePreviewModal: React.FC<TemplatePreviewModalProps> = ({
           <div className="border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
             <div className="bg-slate-100 px-4 py-2 border-b border-slate-200 font-bold text-slate-700 text-xs flex items-center justify-between">
               <span>Pratinjau Struktur Kolom & Contoh Baris Template:</span>
-              <span className="text-[10px] text-slate-500 font-normal">13 Kolom Standar</span>
+              <span className="text-[10px] text-slate-500 font-normal">{MEMBER_TEMPLATE_HEADERS.length} Kolom Standar</span>
             </div>
             <div className="overflow-x-auto max-h-72">
               <table className="w-full text-left text-xs">

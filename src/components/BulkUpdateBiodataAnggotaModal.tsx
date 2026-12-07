@@ -31,6 +31,10 @@ import {
   parseUploadedFile,
   downloadMemberTemplateExcel,
   downloadMemberTemplateCSV,
+  findMemberColumnIndexes,
+  normalizeJenisAnggota,
+  normalizeStatusAnggota,
+  normalizeJenisKelamin,
 } from '../utils/exportImport';
 import { voiceNotifier } from '../utils/voiceNotifier';
 
@@ -141,24 +145,33 @@ export const BulkUpdateBiodataAnggotaModal: React.FC<BulkUpdateBiodataAnggotaMod
         throw new Error('File kosong atau tidak memiliki data tabel.');
       }
 
-      const normHeaders = parsed.headers.map((h) =>
-        String(h || '')
-          .toUpperCase()
-          .replace(/[^A-Z0-9]/g, '_')
-      );
-      const findColIdx = (patterns: string[]) =>
-        normHeaders.findIndex((h) => patterns.some((p) => h.includes(p)));
+      const {
+        nomorAnggotaCol,
+        nisCol,
+        nisnCol,
+        namaCol: nameCol,
+        jenisCol,
+        kelasCol,
+        noAbsenCol,
+        tempatLahirCol: tempatCol,
+        tanggalLahirCol: tglLahirCol,
+        emailCol,
+        fotoCol,
+        alamatCol,
+        noHpCol: hpCol,
+        jkCol,
+        statusCol,
+        waliKelasCol,
+        guruBkCol,
+        tanggalDaftarCol,
+        masaBerlakuCol,
+        tahunAjaranCol,
+      } = findMemberColumnIndexes(parsed.headers);
 
-      const nameCol = findColIdx(['NAMA', 'SISWA', 'ANGGOTA']);
-      const nisCol = findColIdx(['NIS', 'NIP', 'NOMOR_INDUK', 'NO_INDUK']);
-      const nisnCol = findColIdx(['NISN', 'NOMOR_INDUK_SISWA_NASIONAL', 'NO_NISN']);
-      const kelasCol = findColIdx(['KELAS', 'ROMBEL', 'TINGKAT', 'UNIT']);
-      const tempatCol = findColIdx(['TEMPAT_LAHIR', 'TMP_LAHIR', 'TEMPAT', 'KOTA_LAHIR', 'TMPAT']);
-      const tglLahirCol = findColIdx(['TANGGAL_LAHIR', 'TGL_LAHIR', 'TGL_LHR', 'LAHIR', 'DOB']);
-      const alamatCol = findColIdx(['ALAMAT', 'DOMISILI', 'ALAMAT_TINGGAL', 'TEMPAT_TINGGAL', 'JALAN']);
-      const hpCol = findColIdx(['HP', 'WA', 'TELEPON', 'TELP', 'WHATSAPP', 'NO_HP', 'NO_WA']);
-      const emailCol = findColIdx(['EMAIL', 'SUREL', 'E_MAIL', 'MAIL']);
-      const jkCol = findColIdx(['KELAMIN', 'JK', 'L_P', 'GENDER']);
+      const getVal = (cols: any[], colIdx: number) =>
+        colIdx !== -1 && cols[colIdx] !== undefined && cols[colIdx] !== null
+          ? String(cols[colIdx]).trim()
+          : '';
 
       const normalizeName = (s: string) =>
         String(s || '')
@@ -172,24 +185,40 @@ export const BulkUpdateBiodataAnggotaModal: React.FC<BulkUpdateBiodataAnggotaMod
         .map((cols, idx) => {
           if (!cols || cols.every((c) => !c || !String(c).trim())) return null;
 
-          const rawNama = nameCol !== -1 && cols[nameCol] !== undefined ? String(cols[nameCol]).trim() : '';
-          const rawNis = nisCol !== -1 && cols[nisCol] !== undefined ? String(cols[nisCol]).trim() : '';
-          const rawNisn = nisnCol !== -1 && cols[nisnCol] !== undefined ? String(cols[nisnCol]).trim() : '';
-          const rawKelas = kelasCol !== -1 && cols[kelasCol] !== undefined ? String(cols[kelasCol]).trim() : '';
-          const rawTempat = tempatCol !== -1 && cols[tempatCol] !== undefined ? String(cols[tempatCol]).trim() : '';
-          const rawTglLahir = tglLahirCol !== -1 && cols[tglLahirCol] !== undefined ? String(cols[tglLahirCol]).trim() : '';
-          const rawAlamat = alamatCol !== -1 && cols[alamatCol] !== undefined ? String(cols[alamatCol]).trim() : '';
-          const rawHp = hpCol !== -1 && cols[hpCol] !== undefined ? String(cols[hpCol]).trim() : '';
-          const rawEmail = emailCol !== -1 && cols[emailCol] !== undefined ? String(cols[emailCol]).trim() : '';
-          const rawJk = jkCol !== -1 && cols[jkCol] !== undefined ? String(cols[jkCol]).trim().toUpperCase() : 'L';
+          const rawNomorAnggota = getVal(cols, nomorAnggotaCol);
+          const rawNama = getVal(cols, nameCol);
+          const rawNis = getVal(cols, nisCol);
+          const rawNisn = getVal(cols, nisnCol);
+          const rawJenis = getVal(cols, jenisCol);
+          const rawKelas = getVal(cols, kelasCol);
+          const rawNoAbsen = getVal(cols, noAbsenCol);
+          const rawTempat = getVal(cols, tempatCol);
+          const rawTglLahir = getVal(cols, tglLahirCol);
+          const rawEmail = getVal(cols, emailCol);
+          const rawFoto = getVal(cols, fotoCol);
+          const rawAlamat = getVal(cols, alamatCol);
+          const rawHp = getVal(cols, hpCol);
+          const rawJk = getVal(cols, jkCol);
+          const rawStatus = getVal(cols, statusCol);
+          const rawWaliKelas = getVal(cols, waliKelasCol);
+          const rawGuruBk = getVal(cols, guruBkCol);
+          const rawTglDaftar = getVal(cols, tanggalDaftarCol);
+          const rawMasaBerlaku = getVal(cols, masaBerlakuCol);
+          const rawTahunAjaran = getVal(cols, tahunAjaranCol);
 
           // Try matching against existing members
           let matchedMember: Anggota | undefined = undefined;
+          const cleanNoAgt = rawNomorAnggota.toLowerCase();
           const cleanNis = rawNis.toLowerCase();
           const cleanNisn = rawNisn.toLowerCase();
           const normName = normalizeName(rawNama);
 
-          if (matchMode === 'AUTO' || matchMode === 'NIS') {
+          if (matchMode === 'AUTO' && cleanNoAgt) {
+            matchedMember = allMembers.find(
+              (m) => m.nomorAnggota && m.nomorAnggota.trim().toLowerCase() === cleanNoAgt
+            );
+          }
+          if (!matchedMember && (matchMode === 'AUTO' || matchMode === 'NIS')) {
             if (cleanNis) {
               matchedMember = allMembers.find((m) => m.nisNip && m.nisNip.trim().toLowerCase() === cleanNis);
             }
@@ -206,21 +235,31 @@ export const BulkUpdateBiodataAnggotaModal: React.FC<BulkUpdateBiodataAnggotaMod
           }
 
           const hasUsefulData = Boolean(
-            rawNama || rawNis || rawNisn || rawAlamat || rawTempat || rawTglLahir || rawHp || rawEmail
+            rawNomorAnggota || rawNama || rawNis || rawNisn || rawAlamat || rawTempat || rawTglLahir || rawHp || rawEmail
           );
 
           return {
             rowNum: idx + 2,
+            nomorAnggota: rawNomorAnggota || matchedMember?.nomorAnggota || '',
             nama: rawNama || matchedMember?.nama || '',
             nisNip: rawNis || matchedMember?.nisNip || '',
             nisn: rawNisn || matchedMember?.nisn || '',
+            jenisAnggota: rawJenis ? normalizeJenisAnggota(rawJenis) : (matchedMember?.jenisAnggota || 'Siswa'),
             kelas: rawKelas || matchedMember?.kelas || '-',
+            noAbsen: rawNoAbsen || matchedMember?.noAbsen || '',
             tempatLahir: rawTempat || matchedMember?.tempatLahir || '',
-            tanggalLahir: normalizeDateInput(rawTglLahir) || matchedMember?.tanggalLahir || '',
+            tanggalLahir: (rawTglLahir ? normalizeDateInput(rawTglLahir) : '') || matchedMember?.tanggalLahir || '',
+            email: rawEmail || matchedMember?.email || '',
+            foto: rawFoto || matchedMember?.foto || '',
             alamat: rawAlamat || matchedMember?.alamat || '',
             noHp: rawHp || matchedMember?.noHp || '',
-            email: rawEmail || matchedMember?.email || '',
-            jenisKelamin: rawJk.startsWith('P') ? 'P' : 'L',
+            jenisKelamin: rawJk ? normalizeJenisKelamin(rawJk) : (matchedMember?.jenisKelamin || 'L'),
+            status: rawStatus ? normalizeStatusAnggota(rawStatus) : (matchedMember?.status || 'AKTIF'),
+            waliKelas: rawWaliKelas || matchedMember?.waliKelas || '',
+            guruBk: rawGuruBk || matchedMember?.guruBk || '',
+            tanggalDaftar: (rawTglDaftar ? normalizeDateInput(rawTglDaftar) : '') || matchedMember?.tanggalDaftar || '',
+            masaBerlaku: (rawMasaBerlaku ? normalizeDateInput(rawMasaBerlaku) : '') || matchedMember?.masaBerlaku || '',
+            tahunAjaran: rawTahunAjaran || matchedMember?.tahunAjaran || '',
             matchedMember,
             statusMatch: matchedMember ? 'MATCHED' : 'NEW',
             isValid: hasUsefulData,
@@ -258,17 +297,26 @@ export const BulkUpdateBiodataAnggotaModal: React.FC<BulkUpdateBiodataAnggotaMod
       if (toUpdate.length > 0) {
         const updatePayload = toUpdate.map((r) => ({
           id: r.matchedMember.id,
-          nomorAnggota: r.matchedMember.nomorAnggota,
+          nomorAnggota: r.nomorAnggota || r.matchedMember.nomorAnggota,
           nisNip: r.nisNip || r.matchedMember.nisNip,
           nisn: r.nisn || r.matchedMember.nisn,
           nama: r.nama || r.matchedMember.nama,
+          jenisAnggota: r.jenisAnggota || r.matchedMember.jenisAnggota,
           kelas: r.kelas !== '-' ? r.kelas : r.matchedMember.kelas,
+          noAbsen: r.noAbsen || undefined,
           tempatLahir: r.tempatLahir || undefined,
           tanggalLahir: r.tanggalLahir || undefined,
           alamat: r.alamat || undefined,
           noHp: r.noHp || undefined,
           email: r.email || undefined,
+          foto: r.foto || undefined,
           jenisKelamin: r.jenisKelamin,
+          status: r.status || undefined,
+          waliKelas: r.waliKelas || undefined,
+          guruBk: r.guruBk || undefined,
+          tanggalDaftar: r.tanggalDaftar || undefined,
+          masaBerlaku: r.masaBerlaku || undefined,
+          tahunAjaran: r.tahunAjaran || undefined,
         }));
         const res = db.batchUpdateMemberBiodata(updatePayload);
         updatedCount = res.matchedCount;
@@ -277,12 +325,13 @@ export const BulkUpdateBiodataAnggotaModal: React.FC<BulkUpdateBiodataAnggotaMod
       // Create new members if allowed
       if (unmatchedAction === 'CREATE' && toCreate.length > 0) {
         const createPayload = toCreate.map((r) => ({
-          nomorAnggota: '',
+          nomorAnggota: r.nomorAnggota || '',
           nisNip: r.nisNip || '',
           nisn: r.nisn || '',
           nama: r.nama,
-          jenisAnggota: 'Siswa' as JenisAnggota,
-          kelas: r.kelas === '-' ? 'X-A' : r.kelas,
+          jenisAnggota: (r.jenisAnggota || 'Siswa') as JenisAnggota,
+          kelas: r.kelas === '-' ? (r.jenisAnggota === 'Siswa' ? 'X-A' : '-') : r.kelas,
+          noAbsen: r.noAbsen || '',
           rombel: '1',
           jenisKelamin: r.jenisKelamin,
           tempatLahir: r.tempatLahir || 'Kudus',
@@ -290,10 +339,13 @@ export const BulkUpdateBiodataAnggotaModal: React.FC<BulkUpdateBiodataAnggotaMod
           alamat: r.alamat || 'Kudus, Jawa Tengah',
           noHp: r.noHp || '',
           email: r.email || '',
-          foto: '',
-          tanggalDaftar: new Date().toISOString().split('T')[0],
-          masaBerlaku: '2029-06-30',
-          status: 'AKTIF' as any,
+          foto: r.foto || '',
+          waliKelas: r.waliKelas || '',
+          guruBk: r.guruBk || '',
+          tanggalDaftar: r.tanggalDaftar || new Date().toISOString().split('T')[0],
+          masaBerlaku: r.masaBerlaku || '',
+          tahunAjaran: r.tahunAjaran || '',
+          status: (r.status || 'AKTIF') as any,
           keterangan: 'Impor Biodata Massal ' + uploadedFileName,
         }));
         const createRes = db.importMembers(createPayload, { createAccounts: true });
@@ -713,9 +765,9 @@ export const BulkUpdateBiodataAnggotaModal: React.FC<BulkUpdateBiodataAnggotaMod
                 <h4 className="font-extrabold text-sm sm:text-base text-slate-800">
                   {uploadedFileName ? uploadedFileName : 'Klik atau Tarik File Excel / CSV Dapodik ke Sini'}
                 </h4>
-                <p className="text-xs text-slate-500 mt-1 max-w-lg mx-auto">
-                  Mendukung file ekspor dari Dapodik, EMIS, Excel atau Google Sheets. Kolom yang dikenali:
-                  <strong> NISN, NIS/NIP, NAMA, KELAS, TEMPAT LAHIR, TANGGAL LAHIR, ALAMAT, NO HP/WA, EMAIL</strong>.
+                <p className="text-xs text-slate-500 mt-1 max-w-2xl mx-auto">
+                  Mendukung file ekspor dari Dapodik, EMIS, Excel atau Google Sheets. Kolom yang dikenali (20 kolom):
+                  <strong> Nomor Anggota, NIS, NISN, Nama, Jenis Anggota, Kelas, No Absen, Tempat Lahir, Tanggal Lahir, Email, Foto, ALAMAT, NO_HP, JENIS_KELAMIN, Status, Wali Kelas, Guru BK, Tanggal Daftar, Masa Berlaku, Tahun Ajaran</strong>.
                 </p>
               </div>
 

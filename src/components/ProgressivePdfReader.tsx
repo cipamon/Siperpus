@@ -16,7 +16,7 @@ import {
   Maximize,
   Columns2,
 } from 'lucide-react';
-import { loadPdfJs } from '../services/pdfThumbnailService';
+import { loadPdfJs, setThumbnailQueuePaused } from '../services/pdfThumbnailService';
 
 export type ReaderSurfaceTheme = 'dark' | 'sepia' | 'light';
 type FitMode = 'width' | 'page' | 'custom';
@@ -32,18 +32,26 @@ interface ProgressivePdfReaderProps {
   onAutoFallback?: () => void;
 }
 
+interface CachedRenderedPage {
+  canvas: HTMLCanvasElement;
+  cssWidth: number;
+  cssHeight: number;
+}
+
+const MAX_RENDERED_PAGE_CACHE = 5;
+
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '';
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /**
- * Progressive HTTP Byte-Range Streaming PDF Reader.
- * Fetches PDFs on-demand in small byte-range chunks (disableAutoFetch: true),
- * so even 100MB–250MB+ Google Drive & institutional PDFs display Page 1 smoothly
- * with comfortable eye-care themes (Gelap / Sepia / Terang), responsive fit modes,
- * rotation, keyboard navigation, and floating page-turn controls.
+ * Progressive HTTP Byte-Range Streaming PDF Reader (500MB–2GB+ Ready).
+ * Uses pure HTTP 206 Byte-Range requests (disableStream: true + disableAutoFetch: true)
+ * with adaptive 512KB chunks, parallel engine startup, offscreen double-buffering,
+ * and background next-page pre-rendering so huge PDFs open & turn pages rapidly.
  */
 export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
   pdfUrl,
@@ -77,11 +85,15 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
   const [rangeEnabled, setRangeEnabled] = useState<boolean | null>(null);
   const [loadProgressPct, setLoadProgressPct] = useState<number | null>(null);
   const [stageTick, setStageTick] = useState(0);
+  const [retryTick, setRetryTick] = useState(0);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewportContainerRef = useRef<HTMLDivElement | null>(null);
   const renderTaskRef = useRef<any>(null);
+  const prefetchTaskRef = useRef<any>(null);
   const pdfDocRef = useRef<any>(null);
+  const fileSizeBytesRef = useRef<number>(0);
+  const pageCacheRef = useRef<Map<string, CachedRenderedPage>>(new Map());
   const onAutoFallbackRef = useRef(onAutoFallback);
   onAutoFallbackRef.current = onAutoFallback;
 
@@ -89,12 +101,55 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
     ? pdfUrl
     : `/api/sibi/pdf?url=${encodeURIComponent(pdfUrl)}&mode=inline&title=${encodeURIComponent(title)}`;
 
+  const clearPageCache = useCallback(() => {
+    pageCacheRef.current.forEach((entry) => {
+      try {
+        entry.canvas.width = 0;
+        entry.canvas.height = 0;
+      } catch {}
+    });
+    pageCacheRef.current.clear();
+  }, []);
+
+  const putCachedPage = useCallback((key: string, entry: CachedRenderedPage) => {
+    const cache = pageCacheRef.current;
+    const existing = cache.get(key);
+    if (existing) {
+      try {
+        existing.canvas.width = 0;
+        existing.canvas.height = 0;
+      } catch {}
+      cache.delete(key);
+    }
+    cache.set(key, entry);
+    while (cache.size > MAX_RENDERED_PAGE_CACHE) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = cache.get(oldestKey);
+      cache.delete(oldestKey);
+      if (oldest) {
+        try {
+          oldest.canvas.width = 0;
+          oldest.canvas.height = 0;
+        } catch {}
+      }
+    }
+  }, []);
+
   const handleThemeChange = (next: ReaderSurfaceTheme) => {
     setSurfaceTheme(next);
     try {
       localStorage.setItem('smasa_reader_surface_theme', next);
     } catch {}
   };
+
+  // Pause background catalog cover thumbnails while reading so 100% bandwidth goes to this book
+  useEffect(() => {
+    setThumbnailQueuePaused(true);
+    return () => {
+      setThumbnailQueuePaused(false);
+    };
+  }, []);
 
   // Re-fit page smoothly whenever the reading container resizes (window resize / fullscreen toggle)
   useEffect(() => {
@@ -114,10 +169,11 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
     };
   }, []);
 
-  // 1. Initialize PDF.js document with HTTP Byte-Range streaming
+  // 1. Initialize PDF.js document with pure HTTP 206 Byte-Range streaming (zero full-file download!)
   useEffect(() => {
     let cancelled = false;
     let loadingTask: any = null;
+    clearPageCache();
 
     const initDocument = async () => {
       setIsLoadingDoc(true);
@@ -129,52 +185,76 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
       setRotation(0);
       setLoadProgressPct(null);
       setFileSizeBytes(0);
+      fileSizeBytesRef.current = 0;
       setRangeEnabled(null);
 
+      let knownLength = 0;
+      let supportsRange = false;
+      let isUnsupportedHtml = false;
+
       try {
-        let knownLength = 0;
-        let supportsRange = false;
-        let isUnsupportedHtml = false;
-        try {
-          const headController = new AbortController();
-          const headTimer = setTimeout(() => headController.abort(), 9000);
-          const headRes = await fetch(proxyUrl, {
-            method: 'HEAD',
-            signal: headController.signal,
-          });
-          clearTimeout(headTimer);
-          if (headRes.status === 415) {
-            isUnsupportedHtml = true;
-          } else if (headRes.ok) {
-            knownLength = Number(headRes.headers.get('content-length') || 0);
-            supportsRange = (headRes.headers.get('accept-ranges') || '').toLowerCase().includes('bytes');
-            if (!cancelled) {
-              setFileSizeBytes(knownLength);
-              setRangeEnabled(supportsRange);
+        // Run HEAD metadata probe AND PDF.js script/worker loading IN PARALLEL for fastest startup
+        const headProbePromise = (async () => {
+          try {
+            const headController = new AbortController();
+            const headTimer = setTimeout(() => headController.abort(), 14000);
+            const headRes = await fetch(proxyUrl, {
+              method: 'HEAD',
+              signal: headController.signal,
+            });
+            clearTimeout(headTimer);
+            if (headRes.status === 415) {
+              isUnsupportedHtml = true;
+            } else if (headRes.ok) {
+              knownLength = Number(headRes.headers.get('content-length') || 0);
+              supportsRange = (headRes.headers.get('accept-ranges') || '').toLowerCase().includes('bytes');
+              fileSizeBytesRef.current = knownLength;
+              if (!cancelled) {
+                setFileSizeBytes(knownLength);
+                setRangeEnabled(supportsRange);
+              }
             }
+          } catch {
+            // Proceed optimistically with byte-range streaming
           }
-        } catch {}
+        })();
+
+        const [, pdfjs] = await Promise.all([headProbePromise, loadPdfJs()]);
+        if (cancelled) return;
 
         if (isUnsupportedHtml) {
-          if (!cancelled && onAutoFallbackRef.current) {
+          if (onAutoFallbackRef.current) {
             onAutoFallbackRef.current();
             return;
           }
           throw new Error('Dokumen tidak tersedia sebagai PDF langsung.');
         }
 
-        const pdfjs = await loadPdfJs();
-        if (cancelled) return;
+        // Adaptive Byte-Range chunk size (fewer HTTP requests = faster & rate-limit friendly):
+        // - >= 200MB (e.g., 500MB–2GB): 1MB chunks -> 8x fewer HTTP round trips
+        // - >= 40MB: 512KB chunks
+        // - < 40MB: 256KB chunks
+        const chunkSize =
+          knownLength >= 200 * 1024 * 1024
+            ? 1048576
+            : knownLength >= 40 * 1024 * 1024
+            ? 524288
+            : 262144;
 
-        // Use 128KB chunks for large PDFs (>20MB) to halve HTTP round-trips while keeping initial paint fast
-        const chunkSize = knownLength > 20 * 1024 * 1024 ? 131072 : 65536;
+        // CRITICAL FOR 500MB+ PDFs:
+        // When HTTP Range is supported (or file is large), set disableStream: true + disableAutoFetch: true
+        // so PDF.js NEVER opens a full-file 500MB GET stream and ONLY fetches trailer/XRef + active page chunks!
+        const forcePureRange = supportsRange || knownLength >= 20 * 1024 * 1024;
 
         loadingTask = pdfjs.getDocument({
           url: proxyUrl,
           length: knownLength > 0 ? knownLength : undefined,
           rangeChunkSize: chunkSize,
+          disableRange: false,
           disableAutoFetch: true,
-          disableStream: false,
+          disableStream: forcePureRange,
+          isEvalSupported: false,
+          useSystemFonts: true,
           cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
           cMapPacked: true,
         });
@@ -182,8 +262,13 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
         loadingTask.onProgress = (progress: { loaded?: number; total?: number }) => {
           if (cancelled) return;
           if (progress && progress.total && progress.total > 0 && progress.loaded !== undefined) {
-            setFileSizeBytes((prev) => prev || progress.total || 0);
-            setLoadProgressPct(Math.min(100, Math.round((progress.loaded / progress.total) * 100)));
+            if (!fileSizeBytesRef.current) {
+              fileSizeBytesRef.current = progress.total;
+              setFileSizeBytes(progress.total);
+            }
+            if (!forcePureRange) {
+              setLoadProgressPct(Math.min(100, Math.round((progress.loaded / progress.total) * 100)));
+            }
           }
         };
 
@@ -202,8 +287,9 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
       } catch (err: any) {
         if (cancelled) return;
         setIsLoadingDoc(false);
-        // If auto-fallback is available and file size isn't > 90MB (where Drive preview also fails), hand off gracefully
-        if (onAutoFallbackRef.current && (!fileSizeBytes || fileSizeBytes < 90 * 1024 * 1024)) {
+        const resolvedBytes = knownLength || fileSizeBytesRef.current;
+        // Never auto-fallback >80MB files to Google Drive Preview (Drive preview rejects files >100MB!)
+        if (onAutoFallbackRef.current && (!resolvedBytes || resolvedBytes < 80 * 1024 * 1024)) {
           onAutoFallbackRef.current();
           return;
         }
@@ -225,6 +311,13 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
         }
       } catch {}
       try {
+        if (prefetchTaskRef.current) {
+          prefetchTaskRef.current.cancel();
+          prefetchTaskRef.current = null;
+        }
+      } catch {}
+      clearPageCache();
+      try {
         if (pdfDocRef.current) {
           pdfDocRef.current.destroy();
           pdfDocRef.current = null;
@@ -236,84 +329,199 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
         }
       } catch {}
     };
-  }, [proxyUrl]);
+  }, [proxyUrl, retryTick, clearPageCache]);
 
-  // 2. Render active page + silently warm up next page in background
+  // Helper to compute crisp yet fast render geometry (smart pixel cap for huge 500MB+ scanned PDFs)
+  const computePageGeometry = useCallback(
+    (page: any) => {
+      const baseViewport = page.getViewport({ scale: 1.0, rotation });
+      const stageEl = viewportContainerRef.current;
+      const availWidth = stageEl?.clientWidth ? Math.max(280, stageEl.clientWidth - 48) : 840;
+      const availHeight = stageEl?.clientHeight ? Math.max(320, stageEl.clientHeight - 40) : 640;
+
+      let targetScale = zoom;
+      if (fitMode === 'width') {
+        const idealWidth = Math.min(availWidth, 980);
+        targetScale = Math.min(2.4, Math.max(0.55, idealWidth / baseViewport.width));
+      } else if (fitMode === 'page') {
+        const scaleW = availWidth / baseViewport.width;
+        const scaleH = availHeight / baseViewport.height;
+        targetScale = Math.min(2.2, Math.max(0.45, Math.min(scaleW, scaleH)));
+      }
+
+      const isHugePdf = fileSizeBytesRef.current >= 150 * 1024 * 1024;
+      const rawDpr = window.devicePixelRatio || 1;
+      const dpr = isHugePdf ? Math.min(rawDpr, 1.5) : Math.min(rawDpr, 2);
+      const maxEdgePx = isHugePdf ? 2200 : 2800;
+
+      let renderScale = targetScale * dpr;
+      const projectedMaxEdge = Math.max(baseViewport.width * renderScale, baseViewport.height * renderScale);
+      if (projectedMaxEdge > maxEdgePx) {
+        renderScale = renderScale * (maxEdgePx / projectedMaxEdge);
+      }
+
+      const renderViewport = page.getViewport({ scale: renderScale, rotation });
+      const cssViewport = page.getViewport({ scale: targetScale, rotation });
+      const scaleKey = `${Math.round(cssViewport.width)}x${Math.round(cssViewport.height)}@${Math.round(renderViewport.width)}`;
+
+      return { renderViewport, cssViewport, scaleKey };
+    },
+    [zoom, fitMode, rotation]
+  );
+
+  // 2. Render active page (instant cache hit or offscreen double-buffered render) + proactive background pre-render
   useEffect(() => {
     if (!pdfDoc || !canvasRef.current) return;
     let cancelled = false;
+    let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const renderPage = async () => {
-      setIsRenderingPage(true);
+    const blitToVisibleCanvas = (entry: CachedRenderedPage) => {
+      const canvas = canvasRef.current;
+      if (!canvas || cancelled) return;
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (!ctx) return;
+      canvas.width = entry.canvas.width;
+      canvas.height = entry.canvas.height;
+      canvas.style.width = `${entry.cssWidth}px`;
+      canvas.style.height = `${entry.cssHeight}px`;
+      ctx.drawImage(entry.canvas, 0, 0);
+    };
+
+    const renderPageToOffscreen = async (
+      pageNum: number,
+      isBackgroundPrefetch: boolean
+    ): Promise<CachedRenderedPage | null> => {
+      const page = await pdfDoc.getPage(pageNum);
+      if (cancelled) return null;
+
+      const { renderViewport, cssViewport, scaleKey } = computePageGeometry(page);
+      const cacheKey = `${pageNum}:${scaleKey}:${rotation}`;
+      const existing = pageCacheRef.current.get(cacheKey);
+      if (existing) {
+        // Refresh LRU position
+        pageCacheRef.current.delete(cacheKey);
+        pageCacheRef.current.set(cacheKey, existing);
+        return existing;
+      }
+
+      const offscreen = document.createElement('canvas');
+      offscreen.width = Math.max(1, Math.round(renderViewport.width));
+      offscreen.height = Math.max(1, Math.round(renderViewport.height));
+      const offCtx = offscreen.getContext('2d', { alpha: false });
+      if (!offCtx) return null;
+
+      offCtx.fillStyle = '#ffffff';
+      offCtx.fillRect(0, 0, offscreen.width, offscreen.height);
+
+      const task = page.render({ canvasContext: offCtx, viewport: renderViewport });
+      if (isBackgroundPrefetch) {
+        prefetchTaskRef.current = task;
+      } else {
+        renderTaskRef.current = task;
+      }
+
+      await task.promise;
+
+      if (isBackgroundPrefetch && prefetchTaskRef.current === task) {
+        prefetchTaskRef.current = null;
+      } else if (!isBackgroundPrefetch && renderTaskRef.current === task) {
+        renderTaskRef.current = null;
+      }
+
+      if (cancelled) {
+        offscreen.width = 0;
+        offscreen.height = 0;
+        return null;
+      }
+
+      const entry: CachedRenderedPage = {
+        canvas: offscreen,
+        cssWidth: Math.max(1, Math.round(cssViewport.width)),
+        cssHeight: Math.max(1, Math.round(cssViewport.height)),
+      };
+      putCachedPage(cacheKey, entry);
+
+      // Release decoded PDF.js internal operator/image buffers for this page once painted to bitmap
+      try {
+        page.cleanup();
+      } catch {}
+
+      return entry;
+    };
+
+    const runRenderPipeline = async () => {
+      // Cancel any previous foreground or background render task immediately
+      try {
+        if (prefetchTaskRef.current) {
+          prefetchTaskRef.current.cancel();
+          prefetchTaskRef.current = null;
+        }
+      } catch {}
       try {
         if (renderTaskRef.current) {
-          try {
-            renderTaskRef.current.cancel();
-          } catch {}
+          renderTaskRef.current.cancel();
           renderTaskRef.current = null;
         }
+      } catch {}
 
-        const page = await pdfDoc.getPage(currentPage);
-        if (cancelled) return;
+      // Fast path: check if current page is already pre-rendered at matching geometry
+      const pageForKey = await pdfDoc.getPage(currentPage).catch(() => null);
+      if (cancelled || !pageForKey) return;
+      const { scaleKey } = computePageGeometry(pageForKey);
+      const hitKey = `${currentPage}:${scaleKey}:${rotation}`;
+      const cachedHit = pageCacheRef.current.get(hitKey);
 
-        const baseViewport = page.getViewport({ scale: 1.0, rotation });
-        const stageEl = viewportContainerRef.current;
-        const availWidth = stageEl?.clientWidth ? Math.max(280, stageEl.clientWidth - 48) : 840;
-        const availHeight = stageEl?.clientHeight ? Math.max(320, stageEl.clientHeight - 40) : 640;
-
-        let targetScale = zoom;
-        if (fitMode === 'width') {
-          // Comfortable max reading measure on ultra-wide monitors (~960px) while filling smaller screens
-          const idealWidth = Math.min(availWidth, 980);
-          targetScale = Math.min(2.4, Math.max(0.55, idealWidth / baseViewport.width));
-        } else if (fitMode === 'page') {
-          const scaleW = availWidth / baseViewport.width;
-          const scaleH = availHeight / baseViewport.height;
-          targetScale = Math.min(2.2, Math.max(0.45, Math.min(scaleW, scaleH)));
+      if (cachedHit) {
+        blitToVisibleCanvas(cachedHit);
+        setIsRenderingPage(false);
+        if (viewportContainerRef.current) {
+          viewportContainerRef.current.scrollTo({ top: 0, behavior: 'auto' });
         }
-
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const renderViewport = page.getViewport({ scale: targetScale * dpr, rotation });
-        const cssViewport = page.getViewport({ scale: targetScale, rotation });
-
-        const canvas = canvasRef.current;
-        if (!canvas || cancelled) return;
-        const ctx = canvas.getContext('2d', { alpha: false });
-        if (!ctx) return;
-
-        canvas.width = Math.round(renderViewport.width);
-        canvas.height = Math.round(renderViewport.height);
-        canvas.style.width = `${Math.round(cssViewport.width)}px`;
-        canvas.style.height = `${Math.round(cssViewport.height)}px`;
-
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        const task = page.render({ canvasContext: ctx, viewport: renderViewport });
-        renderTaskRef.current = task;
-        await task.promise;
-
-        if (!cancelled) {
+      } else {
+        setIsRenderingPage(true);
+        try {
+          const rendered = await renderPageToOffscreen(currentPage, false);
+          if (cancelled || !rendered) return;
+          blitToVisibleCanvas(rendered);
           setIsRenderingPage(false);
           if (viewportContainerRef.current) {
-            viewportContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+            viewportContainerRef.current.scrollTo({ top: 0, behavior: 'auto' });
           }
-          // Silently prefetch next page so flipping pages feels instantaneous
-          if (currentPage < (pdfDoc.numPages || 1)) {
-            pdfDoc.getPage(currentPage + 1).catch(() => {});
-          }
+        } catch (err: any) {
+          if (err?.name === 'RenderingCancelledException' || cancelled) return;
+          setIsRenderingPage(false);
+          return;
         }
-      } catch (err: any) {
-        if (err?.name === 'RenderingCancelledException' || cancelled) return;
-        setIsRenderingPage(false);
+      }
+
+      // Gently pre-render only the next page (N+1) after 700ms so flipping pages is instant
+      // without causing rapid-fire HTTP range request bursts on 500MB+ books.
+      const total = pdfDoc.numPages || 1;
+      if (currentPage + 1 <= total && !cancelled) {
+        prefetchTimer = setTimeout(async () => {
+          if (cancelled) return;
+          try {
+            await renderPageToOffscreen(currentPage + 1, true);
+          } catch {
+            // Ignore cancelled or failed background prefetch
+          }
+        }, 700);
       }
     };
 
-    renderPage();
+    runRenderPipeline();
+
     return () => {
       cancelled = true;
+      if (prefetchTimer) clearTimeout(prefetchTimer);
+      try {
+        if (prefetchTaskRef.current) {
+          prefetchTaskRef.current.cancel();
+          prefetchTaskRef.current = null;
+        }
+      } catch {}
     };
-  }, [pdfDoc, currentPage, zoom, fitMode, rotation, stageTick]);
+  }, [pdfDoc, currentPage, zoom, fitMode, rotation, stageTick, computePageGeometry, putCachedPage]);
 
   const goToPage = useCallback(
     (target: number) => {
@@ -405,11 +613,19 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
             </p>
           </div>
           <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => setRetryTick((t) => t + 1)}
+              className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            >
+              <RotateCw className="w-4 h-4" />
+              <span>Coba Muat Ulang Streaming</span>
+            </button>
             {onSwitchToNative && (
               <button
                 type="button"
                 onClick={onSwitchToNative}
-                className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors border border-slate-700"
               >
                 <FileText className="w-4 h-4" />
                 <span>Buka dengan Browser PDF</span>
