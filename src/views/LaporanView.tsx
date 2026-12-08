@@ -38,7 +38,6 @@ import {
   buildResetAllSignatoriesPatch,
 } from '../components/InteractiveSignatureBlock';
 import { resolveBookKategoriId, resolveBookKategoriName } from '../utils/kategoriHelper';
-import { HorizontalSubmenuBar } from '../components/HorizontalSubmenuBar';
 import {
   useEmbeddedGuestVisits,
   mergeKunjunganBySource,
@@ -790,10 +789,22 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
   };
 
   return (
-    <div className="space-y-6">
-      {/* Report Module Submenu (Horizontal Single-Row) */}
-      <div className="bg-white p-2 rounded-2xl border border-slate-200/90 shadow-2xs no-print">
-        <HorizontalSubmenuBar ariaLabel="Submenu Laporan & Statistik">
+    <div className="flex flex-col lg:flex-row items-start gap-4 print:block">
+      {/* Submenu Laporan & Statistik (Sisi Kiri, Tampil Semua Tanpa Gulir Horizontal) */}
+      <aside
+        aria-label="Submenu Laporan & Statistik"
+        className="w-full lg:w-64 xl:w-68 shrink-0 bg-white rounded-2xl border border-slate-200 p-3 lg:sticky lg:top-4 no-print"
+      >
+        <div className="px-2 pb-2 mb-2 border-b border-slate-100 flex items-center justify-between">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+            Jenis Laporan
+          </span>
+          <span className="text-[11px] font-mono tabular-nums text-slate-400">
+            9 Laporan
+          </span>
+        </div>
+
+        <nav className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-1 gap-1.5 lg:gap-1">
           {[
             { key: 'peminjaman', label: '1. Peminjaman Buku', icon: <ArrowLeftRight className="w-3.5 h-3.5" /> },
             { key: 'pengembalian', label: '2. Pengembalian & Denda', icon: <ArrowLeftRight className="w-3.5 h-3.5 rotate-180" /> },
@@ -814,20 +825,29 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                   setReportType(item.key as any);
                   setSubFilter('ALL');
                 }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                aria-current={isActive ? 'page' : undefined}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
                   isActive
-                    ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 bg-slate-50/70 lg:bg-transparent border border-slate-200/70 lg:border-transparent'
                 }`}
               >
-                {item.icon}
-                <span>{item.label}</span>
+                <span
+                  className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
+                    isActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {item.icon}
+                </span>
+                <span className="truncate whitespace-nowrap">{item.label}</span>
               </button>
             );
           })}
-        </HorizontalSubmenuBar>
-      </div>
+        </nav>
+      </aside>
 
+      {/* Area Konten Laporan & Statistik */}
+      <div className="flex-1 min-w-0 w-full space-y-5">
       {/* Period Presets & Filter Toolbar */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3 no-print">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
@@ -1307,7 +1327,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                           <input
                             type="range"
                             min={24}
-                            max={240}
+                            max={360}
                             value={sig.stempelUkuran}
                             onChange={(e) =>
                               handleUpdateSignatoryTransform(sig.key, 'stempelUkuran', Number(e.target.value))
@@ -1463,6 +1483,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
           className="mt-8 pt-6 border-t border-slate-200"
           textSizeClass="text-xs"
         />
+      </div>
       </div>
     </div>
   );

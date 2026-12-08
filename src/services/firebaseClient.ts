@@ -34,7 +34,7 @@ function createFirestoreDb() {
   try {
     return initializeFirestore(
       app,
-      { experimentalAutoDetectLongPolling: true },
+      { experimentalForceLongPolling: true },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {

@@ -333,7 +333,7 @@ export interface PejabatPenandatangan {
   ttdUkuran?: number; // px height default 64 (range 24 - 240)
   ttdOffsetX?: number; // px horizontal offset default 0
   ttdOffsetY?: number; // px vertical offset default 0
-  stempelUkuran?: number; // px height default 72 (range 24 - 240)
+  stempelUkuran?: number; // px height default 72 (range 24 - 360)
   stempelOffsetX?: number; // px horizontal offset default -28
   stempelOffsetY?: number; // px vertical offset default 0
   blockOffsetX?: number; // px free drag X for entire signature block

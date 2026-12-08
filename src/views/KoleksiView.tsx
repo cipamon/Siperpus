@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   BookOpen,
   Plus,
@@ -149,26 +149,75 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
     }
   }, [errorMessage]);
 
+  const [bookPage, setBookPage] = useState(1);
+  const [exemplarPage, setExemplarPage] = useState(1);
+  const KOLEKSI_PAGE_SIZE = 50;
+
+  // Pre-indexed O(1) lookup maps so rendering never does O(N*M) scans across 895 books / 2,015 exemplars
+  const pengarangMap = useMemo(() => new Map(pengarang.map((p) => [p.id, p.nama])), [pengarang]);
+  const penerbitMap = useMemo(() => new Map(penerbit.map((p) => [p.id, p.nama])), [penerbit]);
+  const rakMap = useMemo(() => new Map(rak.map((r) => [r.id, r])), [rak]);
+  const bukuMap = useMemo(() => new Map(buku.map((b) => [b.id, b])), [buku]);
+  const eksemplarByBukuMap = useMemo(() => {
+    const m = new Map<string, Eksemplar[]>();
+    for (const ex of eksemplar) {
+      const list = m.get(ex.bukuId);
+      if (list) list.push(ex);
+      else m.set(ex.bukuId, [ex]);
+    }
+    return m;
+  }, [eksemplar]);
+
+  const selectedBookIdSet = useMemo(() => new Set(selectedBookIds), [selectedBookIds]);
+  const selectedExemplarIdSet = useMemo(() => new Set(selectedExemplarIds), [selectedExemplarIds]);
+
   // Filtering Books
-  const filteredBuku = buku.filter((b) => {
-    const matchQuery =
-      b.judul.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      b.isbn.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      b.klasifikasiDdc.includes(searchQuery);
-    const matchKat = !filterKategori || resolveBookKategoriId(b, kategori) === filterKategori;
-    return matchQuery && matchKat;
-  });
+  const filteredBuku = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    return buku.filter((b) => {
+      const matchQuery =
+        !q ||
+        b.judul.toLowerCase().includes(q) ||
+        b.isbn.toLowerCase().includes(q) ||
+        b.klasifikasiDdc.includes(searchQuery);
+      const matchKat = !filterKategori || resolveBookKategoriId(b, kategori) === filterKategori;
+      return matchQuery && matchKat;
+    });
+  }, [buku, searchQuery, filterKategori, kategori]);
 
   // Filtering Exemplars
-  const filteredEksemplar = eksemplar.filter((e) => {
-    const book = buku.find((b) => b.id === e.bukuId);
-    const matchQuery =
-      e.barcode.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      e.nomorInduk.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (book && book.judul.toLowerCase().includes(searchQuery.toLowerCase()));
-    const matchSelectedBuku = !selectedBukuId || e.bukuId === selectedBukuId;
-    return matchQuery && matchSelectedBuku;
-  });
+  const filteredEksemplar = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    return eksemplar.filter((e) => {
+      const book = bukuMap.get(e.bukuId);
+      const matchQuery =
+        !q ||
+        e.barcode.toLowerCase().includes(q) ||
+        e.nomorInduk.toLowerCase().includes(q) ||
+        Boolean(book && book.judul.toLowerCase().includes(q));
+      const matchSelectedBuku = !selectedBukuId || e.bukuId === selectedBukuId;
+      return matchQuery && matchSelectedBuku;
+    });
+  }, [eksemplar, bukuMap, searchQuery, selectedBukuId]);
+
+  useEffect(() => {
+    setBookPage(1);
+    setExemplarPage(1);
+  }, [searchQuery, filterKategori, selectedBukuId]);
+
+  const totalBookPages = Math.max(1, Math.ceil(filteredBuku.length / KOLEKSI_PAGE_SIZE));
+  const safeBookPage = Math.min(bookPage, totalBookPages);
+  const paginatedBuku = useMemo(() => {
+    const start = (safeBookPage - 1) * KOLEKSI_PAGE_SIZE;
+    return filteredBuku.slice(start, start + KOLEKSI_PAGE_SIZE);
+  }, [filteredBuku, safeBookPage]);
+
+  const totalExemplarPages = Math.max(1, Math.ceil(filteredEksemplar.length / KOLEKSI_PAGE_SIZE));
+  const safeExemplarPage = Math.min(exemplarPage, totalExemplarPages);
+  const paginatedEksemplar = useMemo(() => {
+    const start = (safeExemplarPage - 1) * KOLEKSI_PAGE_SIZE;
+    return filteredEksemplar.slice(start, start + KOLEKSI_PAGE_SIZE);
+  }, [filteredEksemplar, safeExemplarPage]);
 
   // --- Checkbox Helpers ---
   const handleToggleSelectBook = (id: string) => {
@@ -1616,13 +1665,13 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredBuku.map((b) => {
-                  const author = pengarang.find((p) => p.id === b.pengarangId)?.nama || '-';
-                  const publisher = penerbit.find((p) => p.id === b.penerbitId)?.nama || '-';
+                {paginatedBuku.map((b) => {
+                  const author = pengarangMap.get(b.pengarangId) || '-';
+                  const publisher = penerbitMap.get(b.penerbitId) || '-';
                   const kat = resolveBookKategoriName(b, kategori);
-                  const bookExemplars = eksemplar.filter((e) => e.bukuId === b.id);
+                  const bookExemplars = eksemplarByBukuMap.get(b.id) || [];
                   const availableCount = bookExemplars.filter((e) => e.status === 'TERSEDIA').length;
-                  const isChecked = selectedBookIds.includes(b.id);
+                  const isChecked = selectedBookIdSet.has(b.id);
                   const isSearchingRowInfo = searchingInfoBookId === b.id;
 
                   return (
@@ -1806,6 +1855,38 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
               </tbody>
             </table>
           </div>
+          {filteredBuku.length > KOLEKSI_PAGE_SIZE && (
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+              <span>
+                Menampilkan{' '}
+                <strong className="text-slate-900">
+                  {(safeBookPage - 1) * KOLEKSI_PAGE_SIZE + 1}–{Math.min(safeBookPage * KOLEKSI_PAGE_SIZE, filteredBuku.length)}
+                </strong>{' '}
+                dari <strong className="text-slate-900">{filteredBuku.length}</strong> judul buku
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeBookPage <= 1}
+                  onClick={() => setBookPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                >
+                  Sebelumnya
+                </button>
+                <span className="px-2.5 py-1 font-mono font-bold text-slate-800">
+                  Hal {safeBookPage} / {totalBookPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeBookPage >= totalBookPages}
+                  onClick={() => setBookPage((p) => Math.min(totalBookPages, p + 1))}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                >
+                  Berikutnya
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1834,10 +1915,10 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredEksemplar.map((e) => {
-                  const book = buku.find((b) => b.id === e.bukuId);
-                  const rakItem = rak.find((r) => r.id === e.rakId);
-                  const isChecked = selectedExemplarIds.includes(e.id);
+                {paginatedEksemplar.map((e) => {
+                  const book = bukuMap.get(e.bukuId);
+                  const rakItem = rakMap.get(e.rakId);
+                  const isChecked = selectedExemplarIdSet.has(e.id);
 
                   const statusColor =
                     e.status === 'TERSEDIA'
@@ -1932,6 +2013,38 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
               </tbody>
             </table>
           </div>
+          {filteredEksemplar.length > KOLEKSI_PAGE_SIZE && (
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+              <span>
+                Menampilkan{' '}
+                <strong className="text-slate-900">
+                  {(safeExemplarPage - 1) * KOLEKSI_PAGE_SIZE + 1}–{Math.min(safeExemplarPage * KOLEKSI_PAGE_SIZE, filteredEksemplar.length)}
+                </strong>{' '}
+                dari <strong className="text-slate-900">{filteredEksemplar.length}</strong> eksemplar
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeExemplarPage <= 1}
+                  onClick={() => setExemplarPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                >
+                  Sebelumnya
+                </button>
+                <span className="px-2.5 py-1 font-mono font-bold text-slate-800">
+                  Hal {safeExemplarPage} / {totalExemplarPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeExemplarPage >= totalExemplarPages}
+                  onClick={() => setExemplarPage((p) => Math.min(totalExemplarPages, p + 1))}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                >
+                  Berikutnya
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

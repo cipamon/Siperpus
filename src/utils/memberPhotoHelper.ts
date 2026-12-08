@@ -4,15 +4,27 @@ import { extractGoogleDriveId } from '../services/pdfThumbnailService';
  * Local dummy portrait assets uploaded for members who do not yet have an official photo.
  */
 export const DUMMY_MEMBER_PHOTOS = {
-  siswaPutra: '/assets/aistudio/Siswa_Putra_dd500b95.jpg',
-  siswiPutri: '/assets/aistudio/Siswi_Putri_972800f4.jpg',
-  guruPutra: '/assets/aistudio/Guru_Putra_75beabf3.png',
-  guruPutri: '/assets/aistudio/Guru_Putri_05c5b30c.png',
-  tuPutra: '/assets/aistudio/TU_Purtra_a36e2763.png',
-  tuPutri: '/assets/aistudio/TU_Purtri_05f16c00.png',
+  siswaPutra: '/assets/avatars/siswa_putra.jpg',
+  siswiPutri: '/assets/avatars/siswi_putri.jpg',
+  guruPutra: '/assets/avatars/guru_putra.jpg',
+  guruPutri: '/assets/avatars/guru_putri.jpg',
+  tuPutra: '/assets/avatars/tu_putra.jpg',
+  tuPutri: '/assets/avatars/tu_putri.jpg',
 } as const;
 
-const DUMMY_PHOTO_SET = new Set<string>(Object.values(DUMMY_MEMBER_PHOTOS));
+const LEGACY_DUMMY_MEMBER_PHOTOS = [
+  '/assets/aistudio/Siswa_Putra_dd500b95.jpg',
+  '/assets/aistudio/Siswi_Putri_972800f4.jpg',
+  '/assets/aistudio/Guru_Putra_75beabf3.png',
+  '/assets/aistudio/Guru_Putri_05c5b30c.png',
+  '/assets/aistudio/TU_Purtra_a36e2763.png',
+  '/assets/aistudio/TU_Purtri_05f16c00.png',
+];
+
+const DUMMY_PHOTO_SET = new Set<string>([
+  ...Object.values(DUMMY_MEMBER_PHOTOS),
+  ...LEGACY_DUMMY_MEMBER_PHOTOS,
+]);
 
 /**
  * Determines whether a member should use the female (Putri) dummy portrait.

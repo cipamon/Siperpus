@@ -333,7 +333,8 @@ export const InteractiveSignatureBlock: React.FC<InteractiveSignatureBlockProps>
         const signX = action.corner === 'tr' || action.corner === 'br' ? 1 : -1;
         const signY = action.corner === 'bl' || action.corner === 'br' ? 1 : -1;
         const delta = Math.round((dx * signX + dy * signY) * 0.65);
-        const nextSize = clamp(action.initSize + delta, 24, 240);
+        const maxSize = action.kind === 'stempel-resize' ? 360 : 240;
+        const nextSize = clamp(action.initSize + delta, 24, maxSize);
         patch =
           action.kind === 'ttd-resize'
             ? { ttdUkuran: nextSize }

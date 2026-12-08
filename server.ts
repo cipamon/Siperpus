@@ -437,33 +437,61 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
       };
     });
 
-    // 4. Merge Members (Anggota), Kelas & Users (tombstone & Last-Write-Wins aware, preserving local member fotos)
+    // 4. Merge Members (Anggota), Kelas & Users (tombstone & Last-Write-Wins aware, strictly person-matched photos)
     const pubMembers = Array.isArray(mem.anggota) ? mem.anggota : [];
     const localMembers = Array.isArray(currentDb.anggota) ? currentDb.anggota : [];
+    const normMemberName = (n: any) => String(n || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const extractPhotoKeyServer = (foto: any) => {
+      const f = String(foto || '').trim();
+      if (!f || f.startsWith('/assets/avatars/') || f.startsWith('/assets/aistudio/')) return '';
+      const m = f.match(/[?&]id=([a-zA-Z0-9_-]{15,})|\/d\/([a-zA-Z0-9_-]{15,})/);
+      return m ? `drive:${m[1] || m[2]}` : f.toLowerCase();
+    };
     const memberFotoLookup = new Map<string, string>();
     for (const m of [...localMembers, ...pubMembers]) {
       if (m && m.foto && String(m.foto).trim()) {
         const f = String(m.foto).trim();
-        if (m.id && !memberFotoLookup.has(m.id)) memberFotoLookup.set(m.id, f);
-        if (m.nisNip && !memberFotoLookup.has(String(m.nisNip).trim().toLowerCase())) {
-          memberFotoLookup.set(String(m.nisNip).trim().toLowerCase(), f);
+        const nn = normMemberName(m.nama);
+        const nis = String(m.nisNip || '').trim().toLowerCase();
+        if (m.id && nn && !memberFotoLookup.has(`id_name:${m.id}|${nn}`)) {
+          memberFotoLookup.set(`id_name:${m.id}|${nn}`, f);
+        }
+        if (nis && nn && !memberFotoLookup.has(`nis_name:${nis}|${nn}`)) {
+          memberFotoLookup.set(`nis_name:${nis}|${nn}`, f);
+        }
+        if (nn && nn.length >= 4 && !memberFotoLookup.has(`name:${nn}`)) {
+          memberFotoLookup.set(`name:${nn}`, f);
         }
       }
     }
+    const usedHydratePhotos = new Map<string, string>();
     currentDb.anggota = mergeCollectionWithTombstonesServer(
       localMembers,
       pubMembers,
       currentDr.anggota,
       false,
       getMemberTombstoneKeysServer
-    ).map((m: any) => ({
-      ...m,
-      foto:
+    ).map((m: any) => {
+      const nn = normMemberName(m.nama);
+      const nis = String(m.nisNip || '').trim().toLowerCase();
+      let resolvedFoto =
         (m.foto && String(m.foto).trim()) ||
-        (m.id ? memberFotoLookup.get(m.id) : '') ||
-        (m.nisNip ? memberFotoLookup.get(String(m.nisNip).trim().toLowerCase()) : '') ||
-        '',
-    }));
+        (m.id && nn ? memberFotoLookup.get(`id_name:${m.id}|${nn}`) : '') ||
+        (nis && nn ? memberFotoLookup.get(`nis_name:${nis}|${nn}`) : '') ||
+        (nn && nn.length >= 4 ? memberFotoLookup.get(`name:${nn}`) : '') ||
+        '';
+      const pk = extractPhotoKeyServer(resolvedFoto);
+      if (pk) {
+        const ownerSig = nis || nn || m.id;
+        const existingOwner = usedHydratePhotos.get(pk);
+        if (!existingOwner) {
+          usedHydratePhotos.set(pk, ownerSig);
+        } else if (existingOwner !== ownerSig) {
+          resolvedFoto = '';
+        }
+      }
+      return { ...m, foto: resolvedFoto };
+    });
     if (Array.isArray(mem.kelas) && mem.kelas.length > (currentDb.kelas?.length || 0)) {
       currentDb.kelas = mem.kelas;
     }
@@ -1396,24 +1424,34 @@ app.post('/api/db', (req, res) => {
         );
       }
 
-      // Merge members (anggota) with tombstones & Last-Write-Wins while preserving member fotos
+      // Merge members (anggota) with tombstones & Last-Write-Wins while strictly matching photos by person identity
       if (Array.isArray(existing.anggota) && existing.anggota.length > 0) {
         if (!Array.isArray(payload.anggota) || payload.anggota.length === 0) {
           payload.anggota = existing.anggota.filter(
             (a: any) => a && !isRecordTombstonedServer(a, mergedDeletedRecords.anggota, getMemberTombstoneKeysServer(a))
           );
         } else {
-          const existingFotoById = new Map<string, string>();
-          const existingFotoByNis = new Map<string, string>();
+          const normName = (n: any) => String(n || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          const extractPhotoKeyPost = (foto: any) => {
+            const f = String(foto || '').trim();
+            if (!f || f.startsWith('/assets/avatars/') || f.startsWith('/assets/aistudio/')) return '';
+            const m = f.match(/[?&]id=([a-zA-Z0-9_-]{15,})|\/d\/([a-zA-Z0-9_-]{15,})/);
+            return m ? `drive:${m[1] || m[2]}` : f.toLowerCase();
+          };
+          const existingFotoByIdName = new Map<string, string>();
+          const existingFotoByNisName = new Map<string, string>();
           const existingFotoByNama = new Map<string, string>();
           for (const ea of existing.anggota) {
             if (ea && ea.foto && String(ea.foto).trim()) {
               const f = String(ea.foto).trim();
-              if (ea.id) existingFotoById.set(ea.id, f);
-              if (ea.nisNip) existingFotoByNis.set(String(ea.nisNip).trim().toLowerCase(), f);
-              if (ea.nama) existingFotoByNama.set(String(ea.nama).trim().toLowerCase(), f);
+              const nn = normName(ea.nama);
+              const nis = String(ea.nisNip || '').trim().toLowerCase();
+              if (ea.id && nn) existingFotoByIdName.set(`${ea.id}|${nn}`, f);
+              if (nis && nn) existingFotoByNisName.set(`${nis}|${nn}`, f);
+              if (nn && nn.length >= 4 && !existingFotoByNama.has(nn)) existingFotoByNama.set(nn, f);
             }
           }
+          const usedPostPhotos = new Map<string, string>();
           payload.anggota = mergeCollectionWithTombstonesServer(
             existing.anggota,
             payload.anggota,
@@ -1422,13 +1460,25 @@ app.post('/api/db', (req, res) => {
             getMemberTombstoneKeysServer
           ).map((ia: any) => {
             if (!ia) return ia;
-            if (ia.foto && String(ia.foto).trim()) return ia;
-            const preserved =
-              (ia.id ? existingFotoById.get(ia.id) : undefined) ||
-              (ia.nisNip ? existingFotoByNis.get(String(ia.nisNip).trim().toLowerCase()) : undefined) ||
-              (ia.nama ? existingFotoByNama.get(String(ia.nama).trim().toLowerCase()) : undefined) ||
+            const nn = normName(ia.nama);
+            const nis = String(ia.nisNip || '').trim().toLowerCase();
+            let resolvedFoto =
+              (ia.foto && String(ia.foto).trim()) ||
+              (ia.id && nn ? existingFotoByIdName.get(`${ia.id}|${nn}`) : undefined) ||
+              (nis && nn ? existingFotoByNisName.get(`${nis}|${nn}`) : undefined) ||
+              (nn && nn.length >= 4 ? existingFotoByNama.get(nn) : undefined) ||
               '';
-            return preserved ? { ...ia, foto: preserved } : ia;
+            const pk = extractPhotoKeyPost(resolvedFoto);
+            if (pk) {
+              const ownerSig = nis || nn || ia.id;
+              const existingOwner = usedPostPhotos.get(pk);
+              if (!existingOwner) {
+                usedPostPhotos.set(pk, ownerSig);
+              } else if (existingOwner !== ownerSig) {
+                resolvedFoto = '';
+              }
+            }
+            return resolvedFoto !== (ia.foto || '') ? { ...ia, foto: resolvedFoto } : ia;
           });
         }
       }
@@ -9101,8 +9151,17 @@ async function startServer() {
   const distPath = path.resolve(process.cwd(), 'dist');
   const hasDist = fs.existsSync(distPath) && fs.existsSync(path.join(distPath, 'index.html'));
 
+  // Cache lightweight dummy avatars & static media aggressively so pages load fast
+  app.use(
+    '/assets/avatars',
+    express.static(path.resolve(process.cwd(), 'public', 'assets', 'avatars'), {
+      maxAge: '7d',
+      immutable: true,
+    })
+  );
+
   if (!isDev && hasDist) {
-    app.use(express.static(distPath));
+    app.use(express.static(distPath, { maxAge: '1d' }));
     app.get('*', (req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });

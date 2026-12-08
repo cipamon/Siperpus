@@ -24,7 +24,7 @@ export const MemberPhoto: React.FC<MemberPhotoProps> = ({
   alt,
   className = 'w-full h-full object-cover object-top',
   style,
-  loading = 'eager',
+  loading = 'lazy',
 }) => {
   const candidates = useMemo(
     () => getMemberPhotoCandidates(foto, jenisAnggota, jenisKelamin),
@@ -45,11 +45,13 @@ export const MemberPhoto: React.FC<MemberPhotoProps> = ({
 
   return (
     <img
+      key={activeSrc}
       src={activeSrc}
       alt={alt}
       className={className}
       style={style}
       loading={loading}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={handleError}
     />

@@ -71,6 +71,8 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
   const [filterJenis, setFilterJenis] = useState('');
   const [filterKelas, setFilterKelas] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
 
   // Multi-select state
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
@@ -526,22 +528,39 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
     };
   }, [anggota, kelas]);
 
-  const filteredMembers = anggota.filter((m) => {
+  const filteredMembers = useMemo(() => {
     const q = searchQuery.toLowerCase();
-    const matchQuery =
-      m.nama.toLowerCase().includes(q) ||
-      m.nomorAnggota.toLowerCase().includes(q) ||
-      m.nisNip.includes(searchQuery) ||
-      (m.nisn || '').includes(searchQuery) ||
-      (m.waliKelas || '').toLowerCase().includes(q);
-    const matchJenis = !filterJenis || m.jenisAnggota === filterJenis;
-    const matchKelas =
-      filterJenis !== 'Siswa' ||
-      !filterKelas ||
-      (m.kelas || '').trim().toLowerCase() === filterKelas.trim().toLowerCase();
-    const matchStatus = !filterStatus || m.status === filterStatus;
-    return matchQuery && matchJenis && matchKelas && matchStatus;
-  });
+    const normFilterKelas = filterKelas.trim().toLowerCase();
+    return anggota.filter((m) => {
+      const matchQuery =
+        !q ||
+        m.nama.toLowerCase().includes(q) ||
+        m.nomorAnggota.toLowerCase().includes(q) ||
+        m.nisNip.includes(searchQuery) ||
+        (m.nisn || '').includes(searchQuery) ||
+        (m.waliKelas || '').toLowerCase().includes(q);
+      const matchJenis = !filterJenis || m.jenisAnggota === filterJenis;
+      const matchKelas =
+        filterJenis !== 'Siswa' ||
+        !normFilterKelas ||
+        (m.kelas || '').trim().toLowerCase() === normFilterKelas;
+      const matchStatus = !filterStatus || m.status === filterStatus;
+      return matchQuery && matchJenis && matchKelas && matchStatus;
+    });
+  }, [anggota, searchQuery, filterJenis, filterKelas, filterStatus]);
+
+  React.useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, filterJenis, filterKelas, filterStatus, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredMembers.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedMembers = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredMembers.slice(start, start + pageSize);
+  }, [filteredMembers, safePage, pageSize]);
+
+  const selectedMemberIdSet = useMemo(() => new Set(selectedMemberIds), [selectedMemberIds]);
 
   // Toggle selection
   const handleToggleSelect = (id: string) => {
@@ -1059,7 +1078,7 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredMembers.map((m) => {
+              {paginatedMembers.map((m) => {
                 const statusBadge =
                   m.status === 'AKTIF'
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -1067,7 +1086,7 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
                     ? 'bg-rose-50 text-rose-700 border-rose-200'
                     : 'bg-slate-100 text-slate-600 border-slate-200';
 
-                const isChecked = selectedMemberIds.includes(m.id);
+                const isChecked = selectedMemberIdSet.has(m.id);
 
                 return (
                   <tr key={m.id} className={`hover:bg-slate-50/70 transition-colors ${isChecked ? 'bg-blue-50/40' : ''}`}>
@@ -1201,6 +1220,68 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
             </tbody>
           </table>
         </div>
+
+        {/* Fast Pagination Footer */}
+        {filteredMembers.length > 0 && (
+          <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+            <div className="flex items-center gap-2">
+              <span>
+                Menampilkan{' '}
+                <strong className="text-slate-900">
+                  {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, filteredMembers.length)}
+                </strong>{' '}
+                dari <strong className="text-slate-900">{filteredMembers.length}</strong> anggota
+              </span>
+              <select
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+                className="px-2 py-1 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 cursor-pointer"
+                aria-label="Jumlah data per halaman"
+              >
+                <option value={25}>25 / hal</option>
+                <option value={50}>50 / hal</option>
+                <option value={100}>100 / hal</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setCurrentPage(1)}
+                className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+              >
+                Awal
+              </button>
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+              >
+                Sebelumnya
+              </button>
+              <span className="px-2.5 py-1 font-mono font-bold text-slate-800">
+                Hal {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+              >
+                Berikutnya
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setCurrentPage(totalPages)}
+                className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+              >
+                Akhir
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* MODAL: FORM ANGGOTA */}

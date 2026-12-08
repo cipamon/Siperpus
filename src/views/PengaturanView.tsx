@@ -50,7 +50,6 @@ import {
 } from '../components/KontakMedsosLinks';
 import heroStudentsSmasaImg from '../assets/images/hero_students_smasa_1796262562417.jpg';
 import heroPerpusSmasaImg from '../assets/images/hero_perpus_smasa_1795142537982.jpg';
-import { HorizontalSubmenuBar } from '../components/HorizontalSubmenuBar';
 
 interface PengaturanViewProps {
   dbState: DatabaseState;
@@ -247,12 +246,26 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
   const [isManualFirestoreSaving, setIsManualFirestoreSaving] = useState(false);
   const [firestoreAutosaveMsg, setFirestoreAutosaveMsg] = useState<string | null>(null);
   const [activeSettingsSection, setActiveSettingsSection] = useState<string>('pengaturan-identitas');
+  const settingsContentRef = React.useRef<HTMLDivElement | null>(null);
 
-  const scrollToSettingsSection = (sectionId: string) => {
+  const settingsMenuItems = [
+    { id: 'pengaturan-identitas', num: '1', label: 'Identitas Sekolah', icon: Building2 },
+    { id: 'pengaturan-siteicon', num: '2', label: 'Site Icon & Favicon', icon: Sparkles },
+    { id: 'pengaturan-kop', num: '3', label: 'Kop Surat Resmi', icon: FileText },
+    { id: 'pengaturan-kta', num: '4', label: 'Kartu Anggota (KTA)', icon: CreditCard },
+    { id: 'pengaturan-publik', num: '5', label: 'Portal Publik & Medsos', icon: Globe },
+    { id: 'pengaturan-pejabat', num: '6', label: 'Pejabat, TTD & Stempel', icon: LayoutTemplate },
+    { id: 'pengaturan-sirkulasi', num: '7', label: 'Aturan Sirkulasi & Denda', icon: Sliders },
+    { id: 'pengaturan-gas', num: '8', label: 'Integrasi Google Sheets', icon: FileSpreadsheet },
+    { id: 'pengaturan-backup', num: '9', label: 'Backup & Restore', icon: Database },
+  ] as const;
+
+  const activeSectionIndex = settingsMenuItems.findIndex((s) => s.id === activeSettingsSection);
+
+  const handleSelectSettingsSection = (sectionId: string) => {
     setActiveSettingsSection(sectionId);
-    const target = document.getElementById(sectionId);
-    if (target) {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (settingsContentRef.current) {
+      settingsContentRef.current.scrollTo({ top: 0, behavior: 'auto' });
     }
   };
 
@@ -824,102 +837,122 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
   };
 
   return (
-    <div className="space-y-6 max-w-5xl">
-      {/* STICKY QUICK ACTION HEADER BAR + HORIZONTAL SUBMENU */}
-      <div className="sticky top-2 z-30 bg-white/95 backdrop-blur-md p-4 sm:p-5 rounded-3xl border border-slate-200/90 shadow-md space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <SettingsIcon className="w-5 h-5 text-blue-600" />
-              <h2 className="text-base font-bold text-slate-900">
-                Pengaturan &amp; Kustomisasi Perpustakaan
-              </h2>
-            </div>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Perubahan kop surat resmi, kartu anggota (KTA), logo web, display publik, dan aturan sirkulasi tersimpan otomatis ke database.
-            </p>
+    <div className="flex flex-col gap-4 w-full max-w-[1440px] mx-auto lg:h-[calc(100dvh-7.5rem)] lg:overflow-hidden">
+      {/* PINNED TOP HEADER BAR (NON-SCROLLING) */}
+      <div className="shrink-0 bg-white px-4 py-3.5 sm:px-5 sm:py-4 rounded-2xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <SettingsIcon className="w-5 h-5 text-blue-600 shrink-0" />
+            <h2 className="text-base font-bold text-slate-900 truncate">
+              Pengaturan &amp; Kustomisasi Perpustakaan
+            </h2>
           </div>
-
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
-            <div className="inline-flex items-center gap-2 px-3 py-2 bg-slate-100 border border-slate-300 text-slate-700 rounded-xl text-xs font-bold">
-              <span className="w-2 h-2 rounded-full bg-emerald-600" />
-              <span>Pemulihan Otomatis: NONAKTIF (Hanya Berubah Saat Disimpan Admin)</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleSaveAll()}
-              disabled={isSaving}
-              className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white rounded-2xl text-xs font-bold shadow-md transition-all flex items-center gap-2 cursor-pointer"
-            >
-              {isSaving ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Menyimpan...</span>
-                </>
-              ) : (
-                <>
-                  <Save className="w-4 h-4" />
-                  <span>Simpan Semua Perubahan</span>
-                </>
-              )}
-            </button>
-          </div>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Pilih menu pengaturan di samping untuk mengubah identitas, dokumen resmi, portal publik, aturan sirkulasi, atau backup data.
+          </p>
         </div>
 
-        {/* Horizontal Submenu for Settings Sections */}
-        <div className="pt-2.5 border-t border-slate-100">
-          <HorizontalSubmenuBar ariaLabel="Submenu Pengaturan Perpustakaan">
-            {[
-              { id: 'pengaturan-identitas', label: '1. Identitas Sekolah' },
-              { id: 'pengaturan-siteicon', label: '2. Site Icon & Favicon' },
-              { id: 'pengaturan-kop', label: '3. Kop Surat Resmi' },
-              { id: 'pengaturan-kta', label: '4. Kartu Anggota (KTA)' },
-              { id: 'pengaturan-publik', label: '5. Portal Publik & Medsos' },
-              { id: 'pengaturan-pejabat', label: '6. Pejabat, TTD & Stempel' },
-              { id: 'pengaturan-sirkulasi', label: '7. Aturan Sirkulasi & Denda' },
-              { id: 'pengaturan-gas', label: '8. Integrasi Google Sheets' },
-              { id: 'pengaturan-backup', label: '9. Backup & Restore' },
-            ].map((sec) => (
-              <button
-                key={sec.id}
-                type="button"
-                onClick={() => scrollToSettingsSection(sec.id)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeSettingsSection === sec.id
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'bg-slate-50 text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200/80'
-                }`}
-              >
-                {sec.label}
-              </button>
-            ))}
-          </HorizontalSubmenuBar>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleSaveAll()}
+            disabled={isSaving}
+            className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white rounded-xl text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer"
+          >
+            {isSaving ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Menyimpan...</span>
+              </>
+            ) : (
+              <>
+                <Save className="w-4 h-4" />
+                <span>Simpan Semua Perubahan</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 
       {savedSuccess && (
-        <div className="p-4 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-2xl text-xs flex items-center gap-2 shadow-xs">
-          <Check className="w-5 h-5 text-emerald-600 shrink-0" />
-          <span className="font-bold text-sm">
-            Semua perubahan pengaturan berhasil disimpan permanen ke server database terpusat!
+        <div className="shrink-0 px-4 py-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2">
+          <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span className="font-semibold">
+            Semua perubahan pengaturan berhasil disimpan permanen ke server database terpusat.
           </span>
         </div>
       )}
 
       {saveError && (
-        <div className="p-4 bg-rose-50 border border-rose-300 text-rose-800 rounded-2xl text-xs flex items-center gap-2 shadow-xs">
-          <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
-          <span className="font-bold text-sm">
+        <div className="shrink-0 px-4 py-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span className="font-semibold">
             {saveError}
           </span>
         </div>
       )}
 
-      <form onSubmit={handleSaveAll} className="space-y-6 text-xs">
+      {/* SPLIT WORKSPACE: MENU TETAP TERLIHAT SEMUA (TIDAK GULIR), ISI SUBMENU YANG BERGULIR */}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-4">
+        {/* MENU PENGATURAN (SEMUA 9 MENU MUNCUL SEKALIGUS, TIDAK BERGULIR) */}
+        <aside
+          aria-label="Menu Pengaturan Perpustakaan"
+          className="shrink-0 lg:w-64 xl:w-72 bg-white rounded-2xl border border-slate-200 p-3 flex flex-col self-start lg:self-stretch"
+        >
+          <div className="px-2 pb-2 mb-2 border-b border-slate-100 flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Menu Pengaturan
+            </span>
+            <span className="text-[11px] font-semibold text-slate-400">
+              {settingsMenuItems.length} Bagian
+            </span>
+          </div>
+
+          <nav className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-1 gap-1.5 lg:gap-1">
+            {settingsMenuItems.map((sec) => {
+              const Icon = sec.icon;
+              const isActive = activeSettingsSection === sec.id;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  onClick={() => handleSelectSettingsSection(sec.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 bg-slate-50/60 lg:bg-transparent border border-slate-200/70 lg:border-transparent'
+                  }`}
+                >
+                  <span
+                    className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 text-[11px] font-bold ${
+                      isActive
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-100 text-slate-500'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                  </span>
+                  <span className="truncate whitespace-nowrap">
+                    {sec.num}. {sec.label}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+        </aside>
+
+        {/* AREA SUBMENU & ISI (BERGULIR MANDIRI SESUAI MENU YANG DIKLIK) */}
+        <div
+          ref={settingsContentRef}
+          className="flex-1 min-w-0 lg:h-full lg:overflow-y-auto lg:pr-1 pb-4"
+        >
+          <form onSubmit={handleSaveAll} className="space-y-5 text-xs">
         {/* ================================================================= */}
         {/* 0. IDENTITAS UTAMA PERPUSTAKAAN & SEKOLAH                         */}
         {/* ================================================================= */}
-        <div id="pengaturan-identitas" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-blue-200/80 shadow-sm space-y-6 ring-1 ring-blue-100">
+        {activeSettingsSection === 'pengaturan-identitas' && (
+        <div id="pengaturan-identitas" className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-6">
           <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-[10px] font-black uppercase tracking-wider mb-2">
@@ -1045,11 +1078,13 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             </div>
           </div>
         </div>
+        )}
 
         {/* ================================================================= */}
         {/* 0.B PENGATURAN SITE ICON (FAVICON & TAB BROWSER)                  */}
         {/* ================================================================= */}
-        <div id="pengaturan-siteicon" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-indigo-200/80 shadow-sm space-y-6 ring-1 ring-indigo-100">
+        {activeSettingsSection === 'pengaturan-siteicon' && (
+        <div id="pengaturan-siteicon" className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-6">
           <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-black uppercase tracking-wider mb-2">
@@ -1342,11 +1377,13 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             </div>
           </div>
         </div>
+        )}
 
         {/* ================================================================= */}
         {/* 1. KUSTOMISASI KOP SURAT RESMI & LOGO                             */}
         {/* ================================================================= */}
-        <div id="pengaturan-kop" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-6">
+        {activeSettingsSection === 'pengaturan-kop' && (
+        <div id="pengaturan-kop" className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-6">
           <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
@@ -1714,11 +1751,13 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             </div>
           </div>
         </div>
+        )}
 
         {/* ================================================================= */}
         {/* 2. KUSTOMISASI INFORMASI & DESAIN KARTU TANDA ANGGOTA (KTA)       */}
         {/* ================================================================= */}
-        <div id="pengaturan-kta" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-6">
+        {activeSettingsSection === 'pengaturan-kta' && (
+        <div id="pengaturan-kta" className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-6">
           <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
@@ -2101,11 +2140,13 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             </div>
           </div>
         </div>
+        )}
 
         {/* ================================================================= */}
         {/* 3. KUSTOMISASI LOGO WEB & INFORMASI DISPLAY PUBLIK / PORTAL       */}
         {/* ================================================================= */}
-        <div id="pengaturan-publik" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-6">
+        {activeSettingsSection === 'pengaturan-publik' && (
+        <div id="pengaturan-publik" className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-6">
           <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
@@ -3167,11 +3208,13 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
               onChange={(patch) => setFormSettings((prev) => ({ ...prev, ...patch }))}
             />
           </div>
+        )}
 
         {/* ================================================================= */}
         {/* 4. PENGATURAN PEJABAT PENANDATANGAN, TTD & STEMPEL DIGITAL        */}
         {/* ================================================================= */}
-        <div id="pengaturan-pejabat" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-6">
+        {activeSettingsSection === 'pengaturan-pejabat' && (
+        <div id="pengaturan-pejabat" className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-6">
           <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
@@ -3502,8 +3545,8 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                       </div>
                       <input
                         type="range"
-                        min={35}
-                        max={140}
+                        min={24}
+                        max={360}
                         value={formSettings.kepsekStempelUkuran ?? 72}
                         onChange={(e) =>
                           setFormSettings({ ...formSettings, kepsekStempelUkuran: Number(e.target.value) })
@@ -3521,8 +3564,8 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                         </div>
                         <input
                           type="range"
-                          min={-90}
-                          max={90}
+                          min={-180}
+                          max={180}
                           value={formSettings.kepsekStempelOffsetX ?? -28}
                           onChange={(e) =>
                             setFormSettings({ ...formSettings, kepsekStempelOffsetX: Number(e.target.value) })
@@ -3539,8 +3582,8 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                         </div>
                         <input
                           type="range"
-                          min={-50}
-                          max={50}
+                          min={-120}
+                          max={120}
                           value={formSettings.kepsekStempelOffsetY ?? 0}
                           onChange={(e) =>
                             setFormSettings({ ...formSettings, kepsekStempelOffsetY: Number(e.target.value) })
@@ -3554,14 +3597,14 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
               </div>
 
               {/* Pratinjau Langsung Posisi & Ukuran TTD + Stempel Kepala Sekolah */}
-              <div className="p-3 bg-white rounded-xl border border-slate-200 text-center">
+              <div className="p-3 bg-white rounded-xl border border-slate-200 text-center overflow-hidden">
                 <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
                   Simulasi Posisi &amp; Ukuran TTD + Stempel di Surat
                 </div>
-                <p className="text-[11px] font-bold text-slate-800">
+                <p className="text-[11px] font-bold text-slate-800 relative z-30">
                   {formSettings.jabatanKepalaSekolah || 'Kepala SMA Negeri 1 Kudus'},
                 </p>
-                <div className="relative h-24 w-56 mx-auto my-1 flex items-center justify-center select-none">
+                <div className="relative min-h-28 w-64 mx-auto my-2 flex items-center justify-center select-none">
                   {formSettings.kepsekTampilkanStempel !== false && formSettings.stempelKepalaSekolahUrl && (
                     <img
                       src={formSettings.stempelKepalaSekolahUrl}
@@ -3898,8 +3941,8 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                       </div>
                       <input
                         type="range"
-                        min={35}
-                        max={140}
+                        min={24}
+                        max={360}
                         value={formSettings.kepalaPerpusStempelUkuran ?? 72}
                         onChange={(e) =>
                           setFormSettings({
@@ -3920,8 +3963,8 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                         </div>
                         <input
                           type="range"
-                          min={-90}
-                          max={90}
+                          min={-180}
+                          max={180}
                           value={formSettings.kepalaPerpusStempelOffsetX ?? -28}
                           onChange={(e) =>
                             setFormSettings({
@@ -3941,8 +3984,8 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                         </div>
                         <input
                           type="range"
-                          min={-50}
-                          max={50}
+                          min={-120}
+                          max={120}
                           value={formSettings.kepalaPerpusStempelOffsetY ?? 0}
                           onChange={(e) =>
                             setFormSettings({
@@ -3959,14 +4002,14 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
               </div>
 
               {/* Pratinjau Langsung Posisi & Ukuran TTD + Stempel Kepala Perpustakaan */}
-              <div className="p-3 bg-white rounded-xl border border-slate-200 text-center">
+              <div className="p-3 bg-white rounded-xl border border-slate-200 text-center overflow-hidden">
                 <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
                   Simulasi Posisi &amp; Ukuran TTD + Stempel di Surat
                 </div>
-                <p className="text-[11px] font-bold text-slate-800">
+                <p className="text-[11px] font-bold text-slate-800 relative z-30">
                   {formSettings.jabatanKepalaPerpustakaan || 'Kepala Perpustakaan'},
                 </p>
-                <div className="relative h-24 w-56 mx-auto my-1 flex items-center justify-center select-none">
+                <div className="relative min-h-28 w-64 mx-auto my-2 flex items-center justify-center select-none">
                   {formSettings.kepalaPerpusTampilkanStempel !== false &&
                     formSettings.stempelKepalaPerpustakaanUrl && (
                       <img
@@ -4259,8 +4302,8 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                           </div>
                           <input
                             type="range"
-                            min={35}
-                            max={140}
+                            min={24}
+                            max={360}
                             value={ptg.stempelUkuran ?? 72}
                             onChange={(e) => updatePetugas({ stempelUkuran: Number(e.target.value) })}
                             className="w-full h-1 accent-indigo-600 cursor-pointer"
@@ -4271,8 +4314,8 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                           </div>
                           <input
                             type="range"
-                            min={-90}
-                            max={90}
+                            min={-180}
+                            max={180}
                             value={ptg.stempelOffsetX ?? -28}
                             onChange={(e) => updatePetugas({ stempelOffsetX: Number(e.target.value) })}
                             className="w-full h-1 accent-indigo-600 cursor-pointer"
@@ -4283,8 +4326,8 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                           </div>
                           <input
                             type="range"
-                            min={-50}
-                            max={50}
+                            min={-120}
+                            max={120}
                             value={ptg.stempelOffsetY ?? 0}
                             onChange={(e) => updatePetugas({ stempelOffsetY: Number(e.target.value) })}
                             className="w-full h-1 accent-indigo-600 cursor-pointer"
@@ -4294,12 +4337,12 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                     </div>
 
                     {/* Pratinjau Posisi & Ukuran Petugas */}
-                    <div className="p-2.5 bg-white rounded-xl border border-slate-200 text-center">
+                    <div className="p-2.5 bg-white rounded-xl border border-slate-200 text-center overflow-hidden">
                       <div className="text-[9px] font-bold text-slate-400 uppercase mb-0.5">
                         Simulasi Posisi &amp; Ukuran
                       </div>
-                      <p className="text-[10px] font-bold text-slate-800 truncate">{ptg.jabatan},</p>
-                      <div className="relative h-20 w-44 mx-auto my-0.5 flex items-center justify-center select-none">
+                      <p className="text-[10px] font-bold text-slate-800 truncate relative z-30">{ptg.jabatan},</p>
+                      <div className="relative min-h-24 w-52 mx-auto my-1 flex items-center justify-center select-none">
                         {ptg.tampilkanStempel && ptg.stempelUrl && (
                           <img
                             src={ptg.stempelUrl}
@@ -4332,11 +4375,13 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             </div>
           </div>
         </div>
+        )}
 
         {/* ================================================================= */}
         {/* 3. ATURAN SIRKULASI & DENDA                                       */}
         {/* ================================================================= */}
-        <div id="pengaturan-sirkulasi" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-4">
+        {activeSettingsSection === 'pengaturan-sirkulasi' && (
+        <div id="pengaturan-sirkulasi" className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-4">
           <div className="pb-3 border-b border-slate-200">
             <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
               <Sliders className="w-4 h-4 text-blue-600" />
@@ -4444,11 +4489,13 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             </div>
           </div>
         </div>
+        )}
 
         {/* ================================================================= */}
         {/* 5. INTEGRASI OTOMATIS GOOGLE SHEETS & GOOGLE APPS SCRIPT          */}
         {/* ================================================================= */}
-        <div id="pengaturan-gas" className="scroll-mt-40 bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-4">
+        {activeSettingsSection === 'pengaturan-gas' && (
+        <div id="pengaturan-gas" className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-4">
           <div className="pb-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
@@ -4496,11 +4543,14 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             </div>
           </div>
         </div>
+        )}
 
         {/* ================================================================= */}
         {/* 6. BACKUP PENUH & UNDUH SELURUH DATA, INFORMASI & PENGATURAN       */}
         {/* ================================================================= */}
-        <div id="pengaturan-backup" className="scroll-mt-40 bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 p-6 sm:p-7 rounded-3xl border border-slate-800 shadow-lg text-white space-y-5">
+        {activeSettingsSection === 'pengaturan-backup' && (
+        <div className="space-y-5">
+        <div id="pengaturan-backup" className="bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 p-5 sm:p-6 rounded-2xl border border-slate-800 text-white space-y-5">
           <div className="pb-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-bold text-base text-white flex items-center gap-2">
@@ -4638,13 +4688,42 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             )}
           </div>
         </div>
+        </div>
+        )}
 
-        {/* SUBMIT BUTTON */}
-        <div className="flex justify-end gap-3 pt-2">
+        {/* SECTION FOOTER NAVIGATION & SUBMIT BUTTON */}
+        <div className="bg-white px-5 py-3.5 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={activeSectionIndex <= 0}
+              onClick={() => {
+                if (activeSectionIndex > 0) {
+                  handleSelectSettingsSection(settingsMenuItems[activeSectionIndex - 1].id);
+                }
+              }}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              Sebelumnya
+            </button>
+            <button
+              type="button"
+              disabled={activeSectionIndex >= settingsMenuItems.length - 1}
+              onClick={() => {
+                if (activeSectionIndex < settingsMenuItems.length - 1) {
+                  handleSelectSettingsSection(settingsMenuItems[activeSectionIndex + 1].id);
+                }
+              }}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              Berikutnya
+            </button>
+          </div>
+
           <button
             type="submit"
             disabled={isSaving}
-            className="px-8 py-3.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white rounded-2xl text-xs font-bold shadow-md transition-all flex items-center gap-2 cursor-pointer"
+            className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white rounded-xl text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer"
           >
             {isSaving ? (
               <>
@@ -4654,12 +4733,14 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             ) : (
               <>
                 <Save className="w-4 h-4" />
-                <span>Simpan Seluruh Perubahan Pengaturan & Dokumen</span>
+                <span>Simpan Semua Perubahan</span>
               </>
             )}
           </button>
         </div>
-      </form>
+          </form>
+        </div>
+      </div>
 
       <ConfirmModal
         isOpen={Boolean(pendingRestoreJson)}

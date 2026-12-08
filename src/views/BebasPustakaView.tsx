@@ -1580,7 +1580,7 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                                   <input
                                     type="range"
                                     min={24}
-                                    max={240}
+                                    max={360}
                                     value={sig.stempelUkuran}
                                     onChange={(e) =>
                                       handleUpdateSignatoryTransform(sig.key, 'stempelUkuran', Number(e.target.value))

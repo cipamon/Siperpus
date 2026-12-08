@@ -21,6 +21,8 @@ import {
   QrCode as QrCodeIcon,
   Camera,
   Download,
+  ChevronUp,
+  ChevronDown,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { Anggota } from '../types';
@@ -62,7 +64,9 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterJenis, setFilterJenis] = useState('');
+  const [pickerLimit, setPickerLimit] = useState(60);
   const [showBackOfCard, setShowBackOfCard] = useState(true);
+  const selectedMemberIdSet = React.useMemo(() => new Set(selectedMemberIds), [selectedMemberIds]);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isSavingKta, setIsSavingKta] = useState(false);
   const [qrModalMember, setQrModalMember] = useState<Anggota | null>(null);
@@ -70,6 +74,9 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
   const [isBulkPhotoModalOpen, setIsBulkPhotoModalOpen] = useState(false);
   const [bulkPhotoNotice, setBulkPhotoNotice] = useState('');
 
+  const [activeKtaSubmenu, setActiveKtaSubmenu] = useState<
+    'anggota' | 'paket' | 'logo_tema' | 'isian_ttd' | null
+  >('anggota');
   const [activeTtdCardTab, setActiveTtdCardTab] = useState<'perpus' | 'osis' | 'id_card'>('perpus');
 
   // KTA Edit Form state
@@ -511,7 +518,7 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
     }
   };
 
-  const selectedList = anggota.filter((m) => selectedMemberIds.includes(m.id));
+  const selectedList = anggota.filter((m) => selectedMemberIdSet.has(m.id));
   const currentTemplate = settings.ktaTemplate || 'klasik';
   const currentTheme = settings.ktaWarnaTema || 'blue';
   const currentCardSize = settings.ktaUkuranKartu || 'cr80';
@@ -648,10 +655,96 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
         </div>
       )}
 
-      {/* QUICK CARD TYPE (KTA PERPUS / KARTU OSIS SISWA / KARTU ID GURU & KARYAWAN), TEMPLATE, THEME & BARCODE DESIGNER BAR */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3.5 no-print">
+      {/* UNIFIED ALL-VISIBLE CLICK-TO-SWITCH SUBMENU WORKSPACE */}
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden no-print">
+        {/* Non-scrolling submenu bar showing all 4 submenus at once */}
+        <div className="p-2.5 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center gap-2">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 flex-1">
+            {[
+              {
+                id: 'anggota' as const,
+                label: 'Pilih Anggota',
+                count: selectedList.length,
+                icon: CheckSquare,
+              },
+              {
+                id: 'paket' as const,
+                label: 'Paket & Template',
+                icon: LayoutTemplate,
+              },
+              {
+                id: 'logo_tema' as const,
+                label: 'Logo & Warna Tema',
+                icon: Palette,
+              },
+              {
+                id: 'isian_ttd' as const,
+                label: 'Teks, TTD & Stempel',
+                icon: Edit3,
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              const isActive = activeKtaSubmenu === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() =>
+                    setActiveKtaSubmenu((prev) => (prev === item.id ? null : item.id))
+                  }
+                  className={`flex items-center justify-center sm:justify-start gap-2 px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap min-w-0 ${
+                    isActive
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-500'}`}
+                  />
+                  <span className="truncate">{item.label}</span>
+                  {typeof item.count === 'number' && (
+                    <span
+                      className={`ml-auto text-[11px] font-mono tabular-nums shrink-0 ${
+                        isActive ? 'text-blue-100' : 'text-slate-500'
+                      }`}
+                    >
+                      ({item.count})
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setActiveKtaSubmenu((prev) => (prev ? null : 'anggota'))}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title={
+              activeKtaSubmenu
+                ? 'Sembunyikan panel sub menu agar pratinjau kartu lebih luas'
+                : 'Tampilkan panel sub menu pengaturan kartu'
+            }
+          >
+            {activeKtaSubmenu ? (
+              <>
+                <ChevronUp className="w-4 h-4 shrink-0" />
+                <span>Tutup Panel</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="w-4 h-4 shrink-0" />
+                <span>Buka Panel</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Submenu 2: Paket, Template, Ukuran & Tata Letak */}
+        {activeKtaSubmenu === 'paket' && (
+          <div className="p-4 space-y-4 max-h-[520px] overflow-y-auto">
         {/* Highlighted 4 Primary Card Print/Download Combination Options */}
-        <div className="p-3.5 bg-gradient-to-r from-blue-50/90 via-indigo-50/70 to-sky-50/90 rounded-xl border border-blue-200/80 space-y-2.5">
+        <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2.5">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
             <div>
               <span className="text-xs font-extrabold text-blue-950 flex items-center gap-1.5">
@@ -937,9 +1030,14 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
             </div>
           </div>
         </div>
+          </div>
+        )}
 
+        {/* Submenu 3: Logo & Warna Tema */}
+        {activeKtaSubmenu === 'logo_tema' && (
+          <div className="p-4 space-y-4">
         {/* Row 3: Masukkan Logo yang Dibutuhkan (Logo Pemprov/Instansi, Logo Sekolah/KTA, Logo OSIS/Kanan) */}
-        <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/90 flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-b border-slate-100">
+        <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div>
             <span className="text-[11px] font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
               <Upload className="w-3.5 h-3.5 text-blue-600" />
@@ -1058,20 +1156,57 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
           </div>
         </div>
 
-        {/* Row 4: Pengaturan Isian Teks, Ukuran Elemen & Tanda Tangan (TTD) / Stempel di Setiap Kartu */}
-        <div className="p-3.5 bg-gradient-to-r from-slate-50 via-blue-50/40 to-indigo-50/40 rounded-xl border border-slate-200/90 space-y-3">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+            {/* Color Theme Quick Selector */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[11px] font-bold text-slate-600 flex items-center gap-1 mr-1">
+                  <Palette className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Warna Tema:</span>
+                </span>
+                {KTA_COLOR_THEMES.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => handleQuickUpdateSetting({ ktaWarnaTema: t.id })}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                      currentTheme === t.id
+                        ? 'bg-white border-blue-600 text-slate-900 ring-2 ring-blue-500/20'
+                        : 'bg-slate-50 hover:bg-white text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    <span className={`w-3 h-3 rounded-full shrink-0 ${t.color}`} />
+                    <span>{t.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsEditModalOpen(true)}
+                className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                <span>Kustomisasi Teks, Logo & Background...</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Submenu 4: Pengaturan Isian Teks, Ukuran Elemen & Tanda Tangan (TTD) / Stempel di Setiap Kartu */}
+        {activeKtaSubmenu === 'isian_ttd' && (
+          <div className="p-4 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200">
             <div>
-              <span className="text-[11px] font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                <Edit3 className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Pengaturan Isian Teks, Ukuran Elemen, TTD &amp; Stempel di Setiap Kartu:</span>
+              <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                <Edit3 className="w-4 h-4 text-blue-600 shrink-0" />
+                <span>Pengaturan Isian Teks, Ukuran Elemen, TTD &amp; Stempel</span>
               </span>
-              <p className="text-[10.5px] text-slate-500 mt-0.5">
-                Atur isian teks kop/header, ukuran teks &amp; pasfoto, pejabat penandatangan, serta gambar TTD &amp; stempel untuk masing-masing kartu.
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Pilih jenis kartu di samping untuk mengatur kop/header, ukuran teks &amp; pasfoto, pejabat penandatangan, TTD, serta stempel.
               </p>
             </div>
 
-            <div className="flex flex-wrap gap-1.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 shrink-0">
               {[
                 { id: 'perpus', label: '1. Kartu Perpus (KTA)' },
                 { id: 'osis', label: '2. Kartu OSIS Siswa' },
@@ -1081,10 +1216,10 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTtdCardTab(tab.id as any)}
-                  className={`px-3 py-1.5 rounded-xl border text-[11px] font-extrabold transition-all cursor-pointer ${
+                  className={`px-3 py-2 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     activeTtdCardTab === tab.id
-                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                      : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
                   }`}
                 >
                   {tab.label}
@@ -1092,6 +1227,8 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
               ))}
             </div>
           </div>
+
+          <div className="max-h-[460px] overflow-y-auto pr-1 space-y-3">
 
           {/* Tab 1: Pengaturan Kartu Perpustakaan (KTA) */}
           {activeTtdCardTab === 'perpus' && (
@@ -1400,7 +1537,7 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
                       <input
                         type="range"
                         min={50}
-                        max={180}
+                        max={300}
                         value={ktaForm.ktaPerpusStempelUkuran}
                         onChange={(e) =>
                           handleQuickUpdateSetting({
@@ -1785,7 +1922,7 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
                       <input
                         type="range"
                         min={50}
-                        max={180}
+                        max={300}
                         value={ktaForm.ktaOsisStempelUkuran}
                         onChange={(e) =>
                           handleQuickUpdateSetting({
@@ -2163,7 +2300,7 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
                       <input
                         type="range"
                         min={50}
-                        max={180}
+                        max={300}
                         value={ktaForm.ktaIdCardStempelUkuran}
                         onChange={(e) =>
                           handleQuickUpdateSetting({
@@ -2212,131 +2349,121 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
               </div>
             </div>
           )}
-        </div>
-
-        {/* Color Theme Quick Selector */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-[11px] font-bold text-slate-600 flex items-center gap-1 mr-1">
-              <Palette className="w-3.5 h-3.5 text-blue-600" />
-              <span>Warna Tema:</span>
-            </span>
-            {KTA_COLOR_THEMES.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => handleQuickUpdateSetting({ ktaWarnaTema: t.id })}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all cursor-pointer ${
-                  currentTheme === t.id
-                    ? 'bg-white border-blue-600 text-slate-900 ring-2 ring-blue-500/20 shadow-2xs'
-                    : 'bg-slate-50 hover:bg-white text-slate-600 border-slate-200'
-                }`}
-              >
-                <span className={`w-3 h-3 rounded-full ${t.color}`} />
-                <span>{t.label}</span>
-              </button>
-            ))}
           </div>
-
-          <button
-            type="button"
-            onClick={() => setIsEditModalOpen(true)}
-            className="text-[11px] font-bold text-blue-600 hover:text-blue-800 flex items-center gap-1 cursor-pointer shrink-0"
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            <span>Kustomisasi Teks, Logo & Background...</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Selector & Filter toolbar */}
-      <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3 no-print">
-        <div className="flex items-center gap-3 flex-1 min-w-[240px]">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari nama anggota, NIS/NIP, atau nomor KTA..."
-              className="w-full pl-9 pr-8 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-blue-500"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                title="Hapus pencarian"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
           </div>
+        )}
 
-          <select
-            value={filterJenis}
-            onChange={(e) => setFilterJenis(e.target.value)}
-            className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 focus:outline-blue-500"
-          >
-            <option value="">Semua Kategori</option>
-            <option value="Siswa">Siswa</option>
-            <option value="Guru">Guru</option>
-            <option value="Tenaga Kependidikan">Tenaga Kependidikan</option>
-            <option value="Umum">Umum / Tamu</option>
-          </select>
-        </div>
+        {/* Submenu 1: Pilih Anggota */}
+        {activeKtaSubmenu === 'anggota' && (
+          <div className="p-4 space-y-3">
+            {/* Selector & Filter toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 flex-1 min-w-[240px]">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Cari nama anggota, NIS/NIP, atau nomor KTA..."
+                    className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-blue-500"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      title="Hapus pencarian"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
 
-        <button
-          onClick={handleSelectAll}
-          className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1.5 cursor-pointer"
-        >
-          {selectedMemberIds.length === filteredMembers.length ? (
-            <>
-              <CheckSquare className="w-4 h-4 text-blue-600" />
-              <span>Batal Pilih Semua</span>
-            </>
-          ) : (
-            <>
-              <Square className="w-4 h-4 text-slate-400" />
-              <span>Pilih Semua ({filteredMembers.length})</span>
-            </>
-          )}
-        </button>
-      </div>
-
-      {/* Member picker chips */}
-      <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs no-print">
-        <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-2">
-          Pilih Anggota yang Akan Dicetak Kartunya ({selectedList.length} terpilih):
-        </p>
-        <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto pr-1">
-          {filteredMembers.map((m) => {
-            const isSelected = selectedMemberIds.includes(m.id);
-            return (
-              <button
-                key={m.id}
-                onClick={() => handleToggleSelect(m.id)}
-                className={`px-3 py-1.5 rounded-lg border text-xs transition-all text-left flex items-center gap-2 cursor-pointer ${
-                  isSelected
-                    ? 'bg-blue-50 border-blue-400 text-blue-900 font-bold'
-                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                <span
-                  className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[10px] ${
-                    isSelected ? 'bg-blue-600 text-white' : 'border border-slate-400'
-                  }`}
+                <select
+                  value={filterJenis}
+                  onChange={(e) => setFilterJenis(e.target.value)}
+                  className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 focus:outline-blue-500"
                 >
-                  {isSelected && '✓'}
-                </span>
-                <span>{m.nama}</span>
-                <span className="text-[10px] text-slate-400 font-mono">
-                  (NIS/NIP: {m.nisNip || m.nomorAnggota})
-                </span>
+                  <option value="">Semua Kategori</option>
+                  <option value="Siswa">Siswa</option>
+                  <option value="Guru">Guru</option>
+                  <option value="Tenaga Kependidikan">Tenaga Kependidikan</option>
+                  <option value="Umum">Umum / Tamu</option>
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSelectAll}
+                className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                {selectedMemberIds.length === filteredMembers.length ? (
+                  <>
+                    <CheckSquare className="w-4 h-4 text-blue-600" />
+                    <span>Batal Pilih Semua</span>
+                  </>
+                ) : (
+                  <>
+                    <Square className="w-4 h-4 text-slate-400" />
+                    <span>Pilih Semua ({filteredMembers.length})</span>
+                  </>
+                )}
               </button>
-            );
-          })}
-        </div>
+            </div>
+
+            {/* Member picker chips */}
+            <div className="pt-3 border-t border-slate-100">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <p className="text-xs font-semibold text-slate-700">
+                  Pilih Anggota yang Akan Dicetak Kartunya
+                  <span className="text-slate-400 mx-1.5">·</span>
+                  <span className="font-mono tabular-nums text-blue-700">
+                    {selectedList.length} terpilih
+                  </span>
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 max-h-44 overflow-y-auto pr-1">
+                {filteredMembers.slice(0, pickerLimit).map((m) => {
+                  const isSelected = selectedMemberIdSet.has(m.id);
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => handleToggleSelect(m.id)}
+                      className={`px-3 py-1.5 rounded-lg border text-xs transition-colors text-left flex items-center gap-2 cursor-pointer ${
+                        isSelected
+                          ? 'bg-blue-50 border-blue-400 text-blue-900 font-semibold'
+                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span
+                        className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[10px] shrink-0 ${
+                          isSelected ? 'bg-blue-600 text-white' : 'border border-slate-400'
+                        }`}
+                      >
+                        {isSelected && '✓'}
+                      </span>
+                      <span>{m.nama}</span>
+                      <span className="text-[10px] text-slate-400 font-mono tabular-nums">
+                        ({m.nisNip || m.nomorAnggota})
+                      </span>
+                    </button>
+                  );
+                })}
+                {filteredMembers.length > pickerLimit && (
+                  <button
+                    type="button"
+                    onClick={() => setPickerLimit((prev) => prev + 100)}
+                    className="px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-semibold cursor-pointer"
+                  >
+                    + Muat {Math.min(100, filteredMembers.length - pickerLimit)} lagi (dari {filteredMembers.length})
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Printable Sheet View */}

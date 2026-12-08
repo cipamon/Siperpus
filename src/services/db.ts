@@ -1534,19 +1534,74 @@ class DatabaseService {
     return Array.from(bookMap.values());
   }
 
+  private normalizeMemberIdentityName(name?: string | null): string {
+    return String(name || '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+  }
+
+  private extractMemberPhotoKey(foto?: string | null): string {
+    const f = String(foto || '').trim();
+    if (!f) return '';
+    // Ignore local dummy portraits when checking cross-member duplicate photos
+    if (f.startsWith('/assets/avatars/') || f.startsWith('/assets/aistudio/')) return '';
+    const m = f.match(/[?&]id=([a-zA-Z0-9_-]{15,})|\/d\/([a-zA-Z0-9_-]{15,})/);
+    if (m) return `drive:${m[1] || m[2]}`;
+    return f.toLowerCase();
+  }
+
+  /**
+   * Ensures no two DIFFERENT members share the same official photo URL/Drive ID.
+   * When a duplicate occurs (e.g. from historical ID shift), keeps it on the first
+   * owner and clears the duplicate so the member without a photo cleanly uses a dummy avatar.
+   */
+  private deduplicateCrossMemberPhotos(members: Anggota[]): Anggota[] {
+    const usedPhotoOwners = new Map<string, string>();
+    return members.map((m) => {
+      const photoKey = this.extractMemberPhotoKey(m.foto);
+      if (!photoKey) return m;
+      const personSig =
+        (m.nisNip && m.nisNip.trim().toLowerCase()) ||
+        this.normalizeMemberIdentityName(m.nama) ||
+        m.id;
+      const existingOwner = usedPhotoOwners.get(photoKey);
+      if (!existingOwner) {
+        usedPhotoOwners.set(photoKey, personSig);
+        return m;
+      }
+      if (existingOwner === personSig) {
+        return m;
+      }
+      // Different person carrying another member's photo -> clear so dummy portrait is used
+      return { ...m, foto: '' };
+    });
+  }
+
   private mergeMembersCollection(
     localList: Anggota[] = [],
     incomingList: Anggota[] = [],
     deletedMap?: Record<string, number>,
     preferIncomingOnTie: boolean = true
   ): Anggota[] {
-    const fotoMap = new Map<string, string>();
+    // Only preserve a photo when the EXACT SAME person (verified by normalized name or NIS+name)
+    // has a photo in one side and is missing it in the other — NEVER match by raw sequential ID alone!
+    const fotoByPersonKey = new Map<string, string>();
     const collectFoto = (a: Anggota) => {
-      if (a && a.foto && a.foto.trim()) {
-        const f = a.foto.trim();
-        if (a.id) fotoMap.set(a.id, f);
-        if (a.nisNip) fotoMap.set(a.nisNip.trim().toLowerCase(), f);
-        if (a.nama) fotoMap.set(a.nama.trim().toLowerCase(), f);
+      if (!a || !a.foto || !a.foto.trim()) return;
+      const f = a.foto.trim();
+      const normName = this.normalizeMemberIdentityName(a.nama);
+      const normNis = String(a.nisNip || '').trim().toLowerCase();
+      if (a.id && normName) {
+        fotoByPersonKey.set(`id_name:${a.id}|${normName}`, f);
+      }
+      if (normNis && normName) {
+        fotoByPersonKey.set(`nis_name:${normNis}|${normName}`, f);
+      }
+      if (normName && normName.length >= 4) {
+        if (!fotoByPersonKey.has(`name:${normName}`)) {
+          fotoByPersonKey.set(`name:${normName}`, f);
+        }
       }
     };
     (localList || []).forEach(collectFoto);
@@ -1559,15 +1614,24 @@ class DatabaseService {
       preferIncomingOnTie,
       (m) => this.getMemberTombstoneKeys(m)
     );
-    return merged.map((a) => ({
-      ...a,
-      foto:
-        (a.foto && a.foto.trim()) ||
-        fotoMap.get(a.id) ||
-        (a.nisNip ? fotoMap.get(a.nisNip.trim().toLowerCase()) : '') ||
-        (a.nama ? fotoMap.get(a.nama.trim().toLowerCase()) : '') ||
-        '',
-    }));
+
+    const restored = merged.map((a) => {
+      const ownFoto = a.foto && a.foto.trim();
+      if (ownFoto) return { ...a, foto: ownFoto };
+      const normName = this.normalizeMemberIdentityName(a.nama);
+      const normNis = String(a.nisNip || '').trim().toLowerCase();
+      const safeMatch =
+        (a.id && normName ? fotoByPersonKey.get(`id_name:${a.id}|${normName}`) : '') ||
+        (normNis && normName ? fotoByPersonKey.get(`nis_name:${normNis}|${normName}`) : '') ||
+        (normName && normName.length >= 4 ? fotoByPersonKey.get(`name:${normName}`) : '') ||
+        '';
+      return {
+        ...a,
+        foto: safeMatch || '',
+      };
+    });
+
+    return this.deduplicateCrossMemberPhotos(restored);
   }
 
   private mergeExemplarsCollection(
@@ -3253,7 +3317,7 @@ class DatabaseService {
           masaBerlaku: resolvedMasaBerlaku,
         });
       }
-      raw.anggota = uniqueAnggota;
+      raw.anggota = this.deduplicateCrossMemberPhotos(uniqueAnggota);
     }
 
     // Ensure the 92 official Guru & Tenaga Kependidikan SMASA Kudus members and user accounts are always registered
@@ -3410,19 +3474,28 @@ class DatabaseService {
 
         let memberId = '';
         if (existingIdx !== -1) {
-          memberId = raw.anggota[existingIdx].id;
+          const existingMember = raw.anggota[existingIdx];
+          memberId = existingMember.id;
+          const shouldUpgradeToTendik =
+            gt.jenisAnggota === 'Tenaga Kependidikan' &&
+            (!existingMember.jenisAnggota || existingMember.jenisAnggota === 'Guru');
           raw.anggota[existingIdx] = {
-            ...raw.anggota[existingIdx],
-            nama: raw.anggota[existingIdx].nama || gt.nama,
-            nisNip: raw.anggota[existingIdx].nisNip || gt.nisNip,
-            jenisAnggota: raw.anggota[existingIdx].jenisAnggota || gt.jenisAnggota,
-            kelas: raw.anggota[existingIdx].kelas || gt.kelas,
-            rombel: raw.anggota[existingIdx].rombel || (gt.jenisAnggota === 'Guru' ? 'GURU' : 'TENDIK'),
-            jenisKelamin: raw.anggota[existingIdx].jenisKelamin || gt.jenisKelamin,
-            tanggalLahir: raw.anggota[existingIdx].tanggalLahir || tglLahir,
-            noHp: raw.anggota[existingIdx].noHp || gt.noHp,
-            status: raw.anggota[existingIdx].status || gt.status,
-            keterangan: raw.anggota[existingIdx].keterangan || gt.kelas,
+            ...existingMember,
+            nama: existingMember.nama || gt.nama,
+            nisNip: existingMember.nisNip || gt.nisNip,
+            jenisAnggota: shouldUpgradeToTendik
+              ? 'Tenaga Kependidikan'
+              : existingMember.jenisAnggota || gt.jenisAnggota,
+            kelas: existingMember.kelas || gt.kelas,
+            rombel: shouldUpgradeToTendik
+              ? 'TENDIK'
+              : existingMember.rombel || (gt.jenisAnggota === 'Guru' ? 'GURU' : 'TENDIK'),
+            jenisKelamin: existingMember.jenisKelamin || gt.jenisKelamin,
+            tanggalLahir: existingMember.tanggalLahir || tglLahir,
+            noHp: existingMember.noHp || gt.noHp,
+            status: existingMember.status || gt.status,
+            keterangan: existingMember.keterangan || gt.kelas,
+            ...(shouldUpgradeToTendik ? { updatedAt: new Date().toISOString() } : {}),
           };
         } else {
           maxAgtId++;
@@ -3458,12 +3531,12 @@ class DatabaseService {
         ) {
           continue;
         }
-        const existingUsr = raw.users.find(
+        const existingUsrIdx = raw.users.findIndex(
           (u) =>
             (u?.username && u.username.toLowerCase() === cleanUname.toLowerCase()) ||
             (u?.nisNip && u.nisNip.trim().toLowerCase() === gt.nisNip.trim().toLowerCase())
         );
-        if (!existingUsr) {
+        if (existingUsrIdx === -1) {
           maxUsrId++;
           raw.users.push({
             id: `USR-${String(maxUsrId).padStart(3, '0')}`,
@@ -3478,6 +3551,14 @@ class DatabaseService {
             kelas: gt.kelas,
             createdAt: nowIso,
           });
+        } else if (
+          gt.jenisAnggota === 'Tenaga Kependidikan' &&
+          raw.users[existingUsrIdx]?.role === 'GURU'
+        ) {
+          raw.users[existingUsrIdx] = {
+            ...raw.users[existingUsrIdx],
+            role: 'TENDIK',
+          };
         }
       }
     }
@@ -7848,10 +7929,19 @@ class DatabaseService {
     const unmatchedNames: string[] = [];
     const now = new Date().toISOString();
 
+    const assignedPhotoToMemberId = new Map<string, string>();
+    this.state.anggota.forEach((a) => {
+      const pk = this.extractMemberPhotoKey(a.foto);
+      if (pk && !assignedPhotoToMemberId.has(pk)) {
+        assignedPhotoToMemberId.set(pk, a.id);
+      }
+    });
+
     for (const row of rows) {
       const rawFoto = String(row.foto || '').trim();
       if (!rawFoto) continue;
       const formattedFoto = formatDriveCoverUrl(rawFoto);
+      const photoKey = this.extractMemberPhotoKey(formattedFoto);
 
       const cleanNis = String(row.nisNip || '').trim().toLowerCase();
       const cleanNoAgt = String(row.nomorAnggota || '').trim().toLowerCase();
@@ -7912,9 +8002,18 @@ class DatabaseService {
         }
       }
 
+      // Never assign a photo that already belongs to a different member
+      if (target && photoKey) {
+        const existingOwnerId = assignedPhotoToMemberId.get(photoKey);
+        if (existingOwnerId && existingOwnerId !== target.id) {
+          target = undefined;
+        }
+      }
+
       if (target) {
         target.foto = formattedFoto;
         target.updatedAt = now;
+        if (photoKey) assignedPhotoToMemberId.set(photoKey, target.id);
         matchedCount++;
         matchedDetails.push({
           id: target.id,
