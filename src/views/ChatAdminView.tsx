@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   MessageSquare,
   Search,
   Send,
   User,
+  Users,
   Clock,
   CheckCheck,
   Sparkles,
@@ -18,10 +19,11 @@ import {
   Check,
   ChevronRight,
   HelpCircle,
-  Laptop
+  Laptop,
+  X
 } from 'lucide-react';
 import { db } from '../services/db';
-import { ChatPesan, ChatSession, User as UserType } from '../types';
+import { Anggota, ChatPesan, ChatSession, User as UserType } from '../types';
 
 interface ChatAdminViewProps {
   currentUser?: UserType | null;
@@ -56,11 +58,16 @@ const AI_TOPIC_TEMPLATES = [
 
 export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [members, setMembers] = useState<Anggota[]>(() => db.getState().anggota || []);
+  const [users, setUsers] = useState<UserType[]>(() => db.getState().users || []);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [draftSession, setDraftSession] = useState<ChatSession | null>(null);
   const [messages, setMessages] = useState<ChatPesan[]>([]);
   const [replyInput, setReplyInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
+  const [kelasFilter, setKelasFilter] = useState<string>('ALL');
+  const [memberLimit, setMemberLimit] = useState<number>(60);
 
   // Gemini AI Auto-Reply State
   const [isAutoReplyEnabled, setIsAutoReplyEnabled] = useState<boolean>(() => {
@@ -77,17 +84,27 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
   const isAutoReplyInFlight = useRef<Record<string, boolean>>({});
 
   const loadData = () => {
+    const state = db.getState();
     const list = db.getChatSessions();
     setSessions(list);
-    if (!selectedSessionId && list.length > 0) {
-      setSelectedSessionId(list[0].sessionId);
-    }
+    setMembers(state.anggota || []);
+    setUsers(state.users || []);
+    setSelectedSessionId((prev) => {
+      if (!prev && list.length > 0) return list[0].sessionId;
+      return prev;
+    });
   };
 
   useEffect(() => {
     loadData();
+    const unsubscribe = db.subscribe(() => {
+      loadData();
+    });
     const interval = setInterval(loadData, 3000);
-    return () => clearInterval(interval);
+    return () => {
+      unsubscribe();
+      clearInterval(interval);
+    };
   }, []);
 
   useEffect(() => {
@@ -98,7 +115,7 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
     } else {
       setMessages([]);
     }
-  }, [selectedSessionId]);
+  }, [selectedSessionId, sessions]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -284,23 +301,150 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
     );
 
     setReplyInput('');
+    setDraftSession(null);
     const msgs = db.getChatMessages(selectedSessionId);
     setMessages(msgs);
     loadData();
   };
 
-  const selectedSession = sessions.find((s) => s.sessionId === selectedSessionId);
+  const mapJenisToRole = (jenis?: string): 'SISWA' | 'GURU' | 'TENDIK' | 'UMUM' => {
+    if (jenis === 'Siswa') return 'SISWA';
+    if (jenis === 'Guru') return 'GURU';
+    if (jenis === 'Tenaga Kependidikan') return 'TENDIK';
+    return 'UMUM';
+  };
 
-  const filteredSessions = sessions.filter((s) => {
-    if (roleFilter !== 'ALL' && s.senderRole !== roleFilter) return false;
-    if (!searchQuery) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      s.senderName.toLowerCase().includes(q) ||
-      (s.senderIdentity && s.senderIdentity.toLowerCase().includes(q)) ||
-      s.lastMessage.toLowerCase().includes(q)
+  const userLookup = useMemo(() => {
+    const byAnggotaId = new Map<string, UserType>();
+    const byNis = new Map<string, UserType>();
+    for (const u of users) {
+      if (u.anggotaId) byAnggotaId.set(u.anggotaId, u);
+      if (u.nisNip) byNis.set(u.nisNip.trim().toLowerCase(), u);
+      if (u.username) byNis.set(u.username.trim().toLowerCase(), u);
+    }
+    return { byAnggotaId, byNis };
+  }, [users]);
+
+  const memberBySessionId = useMemo(() => {
+    const map = new Map<string, Anggota>();
+    for (const m of members) {
+      const matchedUser =
+        userLookup.byAnggotaId.get(m.id) ||
+        (m.nisNip ? userLookup.byNis.get(m.nisNip.trim().toLowerCase()) : undefined);
+      if (matchedUser?.id) map.set(`USER-${matchedUser.id}`, m);
+      map.set(`MEMBER-${m.id}`, m);
+    }
+    return map;
+  }, [members, userLookup]);
+
+  const getMemberSessionId = (m: Anggota): string => {
+    const matchedUser =
+      userLookup.byAnggotaId.get(m.id) ||
+      (m.nisNip ? userLookup.byNis.get(m.nisNip.trim().toLowerCase()) : undefined);
+    return matchedUser?.id ? `USER-${matchedUser.id}` : `MEMBER-${m.id}`;
+  };
+
+  const sessionMapById = useMemo(() => {
+    const map = new Map<string, ChatSession>();
+    for (const s of sessions) map.set(s.sessionId, s);
+    return map;
+  }, [sessions]);
+
+  // Dynamic Kelas / Unit options based on selected Kategori
+  const availableKelasOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of members) {
+      const role = mapJenisToRole(m.jenisAnggota);
+      if (roleFilter !== 'ALL' && role !== roleFilter) continue;
+      const k = (m.kelas || '').trim();
+      if (k) set.add(k);
+    }
+    return Array.from(set).sort((a, b) =>
+      a.localeCompare(b, 'id-ID', { numeric: true, sensitivity: 'base' })
     );
-  });
+  }, [members, roleFilter]);
+
+  useEffect(() => {
+    if (kelasFilter !== 'ALL' && !availableKelasOptions.includes(kelasFilter)) {
+      setKelasFilter('ALL');
+    }
+  }, [availableKelasOptions, kelasFilter]);
+
+  useEffect(() => {
+    setMemberLimit(60);
+  }, [searchQuery, roleFilter, kelasFilter]);
+
+  const handleSelectMemberForChat = (m: Anggota) => {
+    const targetSessionId = getMemberSessionId(m);
+    const existing = sessionMapById.get(targetSessionId);
+    if (existing) {
+      setDraftSession(null);
+      setSelectedSessionId(existing.sessionId);
+      return;
+    }
+    const identityStr = [m.kelas, m.nisNip || m.nomorAnggota].filter(Boolean).join(' • ');
+    const newDraft: ChatSession = {
+      sessionId: targetSessionId,
+      senderId: m.id,
+      senderName: m.nama,
+      senderRole: mapJenisToRole(m.jenisAnggota),
+      senderIdentity: identityStr || m.nomorAnggota,
+      lastMessage: 'Belum ada pesan. Kirim pesan untuk memulai percakapan.',
+      lastMessageAt: new Date().toISOString(),
+      unreadAdminCount: 0,
+      status: 'OPEN',
+    };
+    setDraftSession(newDraft);
+    setSelectedSessionId(targetSessionId);
+  };
+
+  const selectedSession =
+    sessions.find((s) => s.sessionId === selectedSessionId) ||
+    (draftSession && draftSession.sessionId === selectedSessionId ? draftSession : undefined);
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const filteredSessions = useMemo(() => {
+    return sessions.filter((s) => {
+      if (roleFilter !== 'ALL' && s.senderRole !== roleFilter) return false;
+      const linkedMember = memberBySessionId.get(s.sessionId);
+      if (kelasFilter !== 'ALL') {
+        const sessKelas = (linkedMember?.kelas || '').trim();
+        const identityText = (s.senderIdentity || '').toLowerCase();
+        if (sessKelas !== kelasFilter && !identityText.includes(kelasFilter.toLowerCase())) {
+          return false;
+        }
+      }
+      if (!normalizedQuery) return true;
+      return (
+        s.senderName.toLowerCase().includes(normalizedQuery) ||
+        (s.senderIdentity && s.senderIdentity.toLowerCase().includes(normalizedQuery)) ||
+        (linkedMember?.kelas && linkedMember.kelas.toLowerCase().includes(normalizedQuery)) ||
+        (linkedMember?.nisNip && linkedMember.nisNip.toLowerCase().includes(normalizedQuery)) ||
+        s.lastMessage.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [sessions, roleFilter, kelasFilter, normalizedQuery, memberBySessionId]);
+
+  const filteredMembers = useMemo(() => {
+    return members
+      .filter((m) => {
+        const role = mapJenisToRole(m.jenisAnggota);
+        if (roleFilter !== 'ALL' && role !== roleFilter) return false;
+        if (kelasFilter !== 'ALL' && (m.kelas || '').trim() !== kelasFilter) return false;
+        if (!normalizedQuery) return true;
+        return (
+          (m.nama || '').toLowerCase().includes(normalizedQuery) ||
+          (m.nisNip || '').toLowerCase().includes(normalizedQuery) ||
+          (m.nomorAnggota || '').toLowerCase().includes(normalizedQuery) ||
+          (m.kelas || '').toLowerCase().includes(normalizedQuery) ||
+          (m.jenisAnggota || '').toLowerCase().includes(normalizedQuery)
+        );
+      })
+      .sort((a, b) => (a.nama || '').localeCompare(b.nama || '', 'id-ID'));
+  }, [members, roleFilter, kelasFilter, normalizedQuery]);
+
+  const hasActiveFilters = Boolean(normalizedQuery) || roleFilter !== 'ALL' || kelasFilter !== 'ALL';
 
   const getRoleBadge = (role: string) => {
     switch (role) {
@@ -401,89 +545,267 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
       <div className="flex-1 min-h-0 bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden flex flex-col md:flex-row">
         {/* Left column: Session List */}
         <div className="w-full md:w-80 lg:w-96 border-r border-slate-200 flex flex-col h-full bg-slate-50/50">
-          {/* Search & filter */}
-          <div className="p-3 border-b border-slate-200 space-y-2">
+          {/* Pencarian Cepat + Dropdown Kategori & Dropdown Kelas */}
+          <div className="p-3 border-b border-slate-200 space-y-2.5 bg-white">
+            {/* Pencarian Cepat */}
             <div className="relative">
-              <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
               <input
                 type="text"
-                placeholder="Cari pemustaka atau pesan..."
+                placeholder="Pencarian cepat: nama siswa, NIS/NIP, kelas, atau pesan..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="w-full pl-9 pr-8 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-colors"
               />
-            </div>
-            <div className="flex gap-1 overflow-x-auto pb-1 text-[11px]">
-              {(['ALL', 'SISWA', 'GURU', 'TENDIK', 'UMUM'] as const).map((r) => (
+              {searchQuery && (
                 <button
-                  key={r}
-                  onClick={() => setRoleFilter(r)}
-                  className={`px-2.5 py-1 rounded-lg font-medium whitespace-nowrap transition cursor-pointer ${
-                    roleFilter === r
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
-                  }`}
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer p-0.5"
+                  title="Hapus pencarian"
                 >
-                  {r === 'ALL' ? 'Semua' : r}
+                  <X className="w-3.5 h-3.5" />
                 </button>
-              ))}
+              )}
+            </div>
+
+            {/* Dropdown Kategori & Dropdown Kelas */}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="min-w-0">
+                <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                  Kategori
+                </label>
+                <select
+                  aria-label="Filter Kategori Anggota"
+                  value={roleFilter}
+                  onChange={(e) => setRoleFilter(e.target.value)}
+                  className="w-full px-2.5 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white cursor-pointer"
+                >
+                  <option value="ALL">Semua Kategori</option>
+                  <option value="SISWA">Siswa</option>
+                  <option value="GURU">Guru</option>
+                  <option value="TENDIK">Tenaga Kependidikan</option>
+                  <option value="UMUM">Umum / Tamu</option>
+                </select>
+              </div>
+
+              <div className="min-w-0">
+                <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                  Kelas / Unit
+                </label>
+                <select
+                  aria-label="Filter Kelas Anggota"
+                  value={kelasFilter}
+                  onChange={(e) => setKelasFilter(e.target.value)}
+                  className="w-full px-2.5 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white cursor-pointer"
+                >
+                  <option value="ALL">Semua Kelas ({availableKelasOptions.length})</option>
+                  {availableKelasOptions.map((kls) => (
+                    <option key={kls} value={kls}>
+                      {kls}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Ringkasan Hasil & Reset */}
+            <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
+              <span className="truncate">
+                <span className="font-mono tabular-nums font-semibold text-slate-800">
+                  {filteredMembers.length}
+                </span>{' '}
+                anggota
+                <span className="mx-1 text-slate-300">·</span>
+                <span className="font-mono tabular-nums font-semibold text-blue-700">
+                  {filteredSessions.length}
+                </span>{' '}
+                sesi chat
+              </span>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setRoleFilter('ALL');
+                    setKelasFilter('ALL');
+                  }}
+                  className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  Reset Filter
+                </button>
+              )}
             </div>
           </div>
 
-          {/* Session list items */}
+          {/* Daftar Sesi Aktif & Nama Siswa / Anggota */}
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-            {filteredSessions.length === 0 ? (
-              <div className="p-6 text-center text-slate-400 text-xs">
-                Tidak ada percakapan ditemukan.
-              </div>
-            ) : (
-              filteredSessions.map((s) => {
-                const isSelected = s.sessionId === selectedSessionId;
-                return (
-                  <button
-                    key={s.sessionId}
-                    onClick={() => setSelectedSessionId(s.sessionId)}
-                    className={`w-full text-left p-3.5 flex items-start space-x-3 transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-blue-50/80 border-l-4 border-blue-600'
-                        : 'hover:bg-slate-100/60'
-                    }`}
-                  >
-                    <div className="w-9 h-9 rounded-xl bg-slate-200 text-slate-700 font-bold flex items-center justify-center flex-shrink-0 text-xs shadow-xs">
-                      {s.senderName.charAt(0)}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="font-semibold text-xs text-slate-800 truncate">
-                          {s.senderName}
-                        </span>
-                        <span className="text-[10px] text-slate-400 flex-shrink-0 ml-1">
-                          {new Date(s.lastMessageAt).toLocaleTimeString('id-ID', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </span>
-                      </div>
-                      <div className="flex items-center space-x-1.5 mb-1">
-                        {getRoleBadge(s.senderRole)}
-                        {s.senderIdentity && (
-                          <span className="text-[10px] text-slate-500 truncate">
-                            {s.senderIdentity}
+            {/* 1. Sesi Percakapan Aktif */}
+            {filteredSessions.length > 0 && (
+              <div>
+                <div className="px-3.5 py-2 bg-slate-100/80 border-b border-slate-200/70 flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    Percakapan Aktif
+                  </span>
+                  <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                    {filteredSessions.length}
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {filteredSessions.map((s) => {
+                    const isSelected = s.sessionId === selectedSessionId;
+                    const linkedMember = memberBySessionId.get(s.sessionId);
+                    return (
+                      <button
+                        key={s.sessionId}
+                        type="button"
+                        onClick={() => {
+                          setDraftSession(null);
+                          setSelectedSessionId(s.sessionId);
+                        }}
+                        className={`w-full text-left p-3 flex items-start space-x-3 transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-blue-50 text-blue-950'
+                            : 'hover:bg-slate-100/70 bg-white'
+                        }`}
+                      >
+                        <div
+                          className={`w-9 h-9 rounded-xl font-bold flex items-center justify-center shrink-0 text-xs ${
+                            isSelected ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {s.senderName.charAt(0)}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between mb-0.5 gap-1">
+                            <span className="font-semibold text-xs text-slate-900 truncate">
+                              {s.senderName}
+                            </span>
+                            <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
+                              {new Date(s.lastMessageAt).toLocaleTimeString('id-ID', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[10px] text-slate-500 mb-0.5 truncate">
+                            <span className="font-semibold text-blue-700">{s.senderRole}</span>
+                            {(linkedMember?.kelas || s.senderIdentity) && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate">
+                                  {linkedMember?.kelas || s.senderIdentity}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 truncate">{s.lastMessage}</p>
+                        </div>
+
+                        {s.unreadAdminCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums font-bold bg-red-600 text-white shrink-0">
+                            {s.unreadAdminCount}
                           </span>
                         )}
-                      </div>
-                      <p className="text-xs text-slate-500 truncate">{s.lastMessage}</p>
-                    </div>
-
-                    {s.unreadAdminCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-red-500 text-white shadow-xs">
-                        {s.unreadAdminCount}
-                      </span>
-                    )}
-                  </button>
-                );
-              })
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             )}
+
+            {/* 2. Daftar Nama Siswa / Anggota (Muncul Langsung & Bisa Diklik Mulai Chat) */}
+            <div>
+              <div className="px-3.5 py-2 bg-slate-100/80 border-b border-slate-200/70 flex items-center justify-between sticky top-0 z-10">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+                  <Users className="w-3 h-3 text-blue-600" />
+                  <span>
+                    Daftar Nama{' '}
+                    {roleFilter === 'SISWA'
+                      ? 'Siswa'
+                      : roleFilter === 'GURU'
+                      ? 'Guru'
+                      : roleFilter === 'TENDIK'
+                      ? 'Tenaga Kependidikan'
+                      : roleFilter === 'UMUM'
+                      ? 'Umum'
+                      : 'Siswa & Anggota'}
+                    {kelasFilter !== 'ALL' ? ` — ${kelasFilter}` : ''}
+                  </span>
+                </span>
+                <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                  {filteredMembers.length}
+                </span>
+              </div>
+
+              {filteredMembers.length === 0 ? (
+                <div className="p-6 text-center text-slate-400 text-xs">
+                  Tidak ada nama siswa/anggota yang cocok dengan filter.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {filteredMembers.slice(0, memberLimit).map((m) => {
+                    const mSessionId = getMemberSessionId(m);
+                    const hasSession = sessionMapById.has(mSessionId);
+                    const isSelected = selectedSessionId === mSessionId;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => handleSelectMemberForChat(m)}
+                        className={`w-full text-left px-3.5 py-2.5 flex items-center gap-2.5 transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-blue-50 text-blue-950'
+                            : 'hover:bg-slate-100/70 bg-white'
+                        }`}
+                      >
+                        <div
+                          className={`w-8 h-8 rounded-lg font-bold flex items-center justify-center shrink-0 text-xs ${
+                            isSelected
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-slate-100 text-slate-700 border border-slate-200'
+                          }`}
+                        >
+                          {(m.nama || '?').charAt(0).toUpperCase()}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="text-xs font-semibold text-slate-900 truncate">
+                            {m.nama}
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[10.5px] text-slate-500 truncate">
+                            <span>{m.kelas || m.jenisAnggota}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">
+                              {m.nisNip || m.nomorAnggota}
+                            </span>
+                          </div>
+                        </div>
+                        <span
+                          className={`text-[10px] font-semibold shrink-0 whitespace-nowrap ${
+                            hasSession ? 'text-emerald-700' : 'text-blue-600'
+                          }`}
+                        >
+                          {hasSession ? 'Buka Chat' : 'Mulai Chat'}
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                  {filteredMembers.length > memberLimit && (
+                    <div className="p-2.5 bg-slate-50 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setMemberLimit((prev) => prev + 60)}
+                        className="w-full py-2 px-3 text-xs font-semibold text-blue-700 bg-white hover:bg-blue-50 border border-blue-200 rounded-xl transition-colors cursor-pointer"
+                      >
+                        Muat {Math.min(60, filteredMembers.length - memberLimit)} nama lagi (dari{' '}
+                        {filteredMembers.length})
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -537,6 +859,19 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
 
               {/* Messages area */}
               <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-slate-50/30">
+                {messages.length === 0 && (
+                  <div className="h-full flex flex-col items-center justify-center text-center py-10 px-4">
+                    <div className="w-11 h-11 rounded-2xl bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center mb-3">
+                      <MessageSquare className="w-5 h-5" />
+                    </div>
+                    <p className="text-sm font-semibold text-slate-800">
+                      Mulai Percakapan dengan {selectedSession.senderName}
+                    </p>
+                    <p className="text-xs text-slate-500 max-w-sm mt-1">
+                      Belum ada riwayat pesan. Ketik pesan di kolom bawah atau pilih Template Cepat untuk langsung mengirim pesan ke pemustaka ini.
+                    </p>
+                  </div>
+                )}
                 {messages.map((m) => {
                   const isAdmin = m.senderRole === 'ADMIN' || m.recipient === 'USER';
                   return (
@@ -642,6 +977,12 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
                     rows={2}
                     value={replyInput}
                     onChange={(e) => setReplyInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendReply();
+                      }
+                    }}
                     placeholder="Ketik tanggapan balasan atau buat draf menggunakan Gemini AI..."
                     className="flex-1 px-4 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white text-slate-800 transition resize-none"
                   />

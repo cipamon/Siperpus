@@ -64,6 +64,7 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterJenis, setFilterJenis] = useState('');
+  const [filterKelas, setFilterKelas] = useState('');
   const [pickerLimit, setPickerLimit] = useState(60);
   const [showBackOfCard, setShowBackOfCard] = useState(true);
   const selectedMemberIdSet = React.useMemo(() => new Set(selectedMemberIds), [selectedMemberIds]);
@@ -493,28 +494,66 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
     }
   };
 
-  const filteredMembers = anggota.filter((m) => {
-    const matchQuery =
-      m.nama.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      m.nomorAnggota.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (m.nisNip && m.nisNip.toLowerCase().includes(searchQuery.toLowerCase()));
-    const matchJenis = !filterJenis || m.jenisAnggota === filterJenis;
-    return matchQuery && matchJenis;
-  });
+  const availableKelasOptions = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const m of anggota) {
+      if (filterJenis && m.jenisAnggota !== filterJenis) continue;
+      const k = (m.kelas || '').trim();
+      if (!k) continue;
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => a.localeCompare(b, 'id-ID', { numeric: true, sensitivity: 'base' }))
+      .map(([kelas, count]) => ({ kelas, count }));
+  }, [anggota, filterJenis]);
+
+  useEffect(() => {
+    if (filterKelas && !availableKelasOptions.some((o) => o.kelas === filterKelas)) {
+      setFilterKelas('');
+    }
+  }, [availableKelasOptions, filterKelas]);
+
+  useEffect(() => {
+    setPickerLimit(60);
+  }, [searchQuery, filterJenis, filterKelas]);
+
+  const filteredMembers = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return anggota.filter((m) => {
+      const matchQuery =
+        !q ||
+        m.nama.toLowerCase().includes(q) ||
+        m.nomorAnggota.toLowerCase().includes(q) ||
+        (m.nisNip && m.nisNip.toLowerCase().includes(q)) ||
+        (m.kelas && m.kelas.toLowerCase().includes(q));
+      const matchJenis = !filterJenis || m.jenisAnggota === filterJenis;
+      const matchKelas = !filterKelas || (m.kelas || '').trim() === filterKelas;
+      return matchQuery && matchJenis && matchKelas;
+    });
+  }, [anggota, searchQuery, filterJenis, filterKelas]);
+
+  const allFilteredSelected =
+    filteredMembers.length > 0 && filteredMembers.every((m) => selectedMemberIdSet.has(m.id));
 
   const handleToggleSelect = (id: string) => {
-    if (selectedMemberIds.includes(id)) {
-      setSelectedMemberIds(selectedMemberIds.filter((item) => item !== id));
+    if (selectedMemberIdSet.has(id)) {
+      setSelectedMemberIds((prev) => prev.filter((item) => item !== id));
     } else {
-      setSelectedMemberIds([...selectedMemberIds, id]);
+      setSelectedMemberIds((prev) => [...prev, id]);
     }
   };
 
   const handleSelectAll = () => {
-    if (selectedMemberIds.length === filteredMembers.length) {
-      setSelectedMemberIds([]);
+    const filteredIds = filteredMembers.map((m) => m.id);
+    if (allFilteredSelected) {
+      const removeSet = new Set(filteredIds);
+      setSelectedMemberIds((prev) => prev.filter((id) => !removeSet.has(id)));
     } else {
-      setSelectedMemberIds(filteredMembers.map((m) => m.id));
+      setSelectedMemberIds((prev) => {
+        const merged = new Set(prev);
+        filteredIds.forEach((id) => merged.add(id));
+        return Array.from(merged);
+      });
     }
   };
 
@@ -2357,16 +2396,16 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
         {activeKtaSubmenu === 'anggota' && (
           <div className="p-4 space-y-3">
             {/* Selector & Filter toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 flex-1 min-w-[240px]">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Cari nama anggota, NIS/NIP, atau nomor KTA..."
-                    className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-blue-500"
+                    placeholder="Cari nama anggota, NIS/NIP, kelas, atau KTA..."
+                    className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-blue-500 focus:bg-white"
                   />
                   {searchQuery && (
                     <button
@@ -2381,9 +2420,10 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
                 </div>
 
                 <select
+                  aria-label="Filter Kategori Anggota"
                   value={filterJenis}
                   onChange={(e) => setFilterJenis(e.target.value)}
-                  className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 focus:outline-blue-500"
+                  className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 focus:outline-blue-500 focus:bg-white cursor-pointer"
                 >
                   <option value="">Semua Kategori</option>
                   <option value="Siswa">Siswa</option>
@@ -2391,66 +2431,130 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
                   <option value="Tenaga Kependidikan">Tenaga Kependidikan</option>
                   <option value="Umum">Umum / Tamu</option>
                 </select>
+
+                <select
+                  aria-label="Filter Per Kelas atau Unit"
+                  value={filterKelas}
+                  onChange={(e) => setFilterKelas(e.target.value)}
+                  className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-blue-500 focus:bg-white cursor-pointer min-w-[180px]"
+                >
+                  <option value="">
+                    Semua Kelas / Unit ({availableKelasOptions.length})
+                  </option>
+                  {availableKelasOptions.map((opt) => (
+                    <option key={opt.kelas} value={opt.kelas}>
+                      {opt.kelas} ({opt.count})
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              <button
-                type="button"
-                onClick={handleSelectAll}
-                className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                {selectedMemberIds.length === filteredMembers.length ? (
-                  <>
-                    <CheckSquare className="w-4 h-4 text-blue-600" />
-                    <span>Batal Pilih Semua</span>
-                  </>
-                ) : (
-                  <>
-                    <Square className="w-4 h-4 text-slate-400" />
-                    <span>Pilih Semua ({filteredMembers.length})</span>
-                  </>
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleSelectAll}
+                  disabled={filteredMembers.length === 0}
+                  className="text-xs font-semibold text-blue-600 hover:text-blue-800 disabled:text-slate-400 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  {allFilteredSelected ? (
+                    <>
+                      <CheckSquare className="w-4 h-4 text-blue-600" />
+                      <span>
+                        Batal Pilih{filterKelas ? ` ${filterKelas}` : ' Semua'} ({filteredMembers.length})
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Square className="w-4 h-4 text-slate-400" />
+                      <span>
+                        Pilih Semua{filterKelas ? ` ${filterKelas}` : ''} ({filteredMembers.length})
+                      </span>
+                    </>
+                  )}
+                </button>
+
+                {selectedList.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMemberIds([])}
+                    className="text-xs font-semibold text-rose-600 hover:text-rose-800 cursor-pointer whitespace-nowrap"
+                  >
+                    Kosongkan ({selectedList.length})
+                  </button>
                 )}
-              </button>
+              </div>
             </div>
 
             {/* Member picker chips */}
             <div className="pt-3 border-t border-slate-100">
-              <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                 <p className="text-xs font-semibold text-slate-700">
                   Pilih Anggota yang Akan Dicetak Kartunya
+                  {filterKelas && (
+                    <>
+                      <span className="text-slate-400 mx-1.5">·</span>
+                      <span className="text-slate-900">{filterKelas}</span>
+                    </>
+                  )}
                   <span className="text-slate-400 mx-1.5">·</span>
                   <span className="font-mono tabular-nums text-blue-700">
                     {selectedList.length} terpilih
                   </span>
+                  <span className="text-slate-400 mx-1.5">·</span>
+                  <span className="font-mono tabular-nums text-slate-500">
+                    {filteredMembers.length} ditampilkan
+                  </span>
                 </p>
+
+                {(searchQuery || filterJenis || filterKelas) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setFilterJenis('');
+                      setFilterKelas('');
+                    }}
+                    className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 cursor-pointer whitespace-nowrap"
+                  >
+                    Reset Filter
+                  </button>
+                )}
               </div>
               <div className="flex flex-wrap gap-2 max-h-44 overflow-y-auto pr-1">
-                {filteredMembers.slice(0, pickerLimit).map((m) => {
-                  const isSelected = selectedMemberIdSet.has(m.id);
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => handleToggleSelect(m.id)}
-                      className={`px-3 py-1.5 rounded-lg border text-xs transition-colors text-left flex items-center gap-2 cursor-pointer ${
-                        isSelected
-                          ? 'bg-blue-50 border-blue-400 text-blue-900 font-semibold'
-                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      <span
-                        className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[10px] shrink-0 ${
-                          isSelected ? 'bg-blue-600 text-white' : 'border border-slate-400'
+                {filteredMembers.length === 0 ? (
+                  <div className="w-full py-6 text-center text-xs text-slate-400">
+                    Tidak ada anggota yang sesuai dengan filter kelas/unit atau kata kunci pencarian.
+                  </div>
+                ) : (
+                  filteredMembers.slice(0, pickerLimit).map((m) => {
+                    const isSelected = selectedMemberIdSet.has(m.id);
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => handleToggleSelect(m.id)}
+                        className={`px-3 py-1.5 rounded-lg border text-xs transition-colors text-left flex items-center gap-2 cursor-pointer ${
+                          isSelected
+                            ? 'bg-blue-50 border-blue-400 text-blue-900 font-semibold'
+                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
                         }`}
                       >
-                        {isSelected && '✓'}
-                      </span>
-                      <span>{m.nama}</span>
-                      <span className="text-[10px] text-slate-400 font-mono tabular-nums">
-                        ({m.nisNip || m.nomorAnggota})
-                      </span>
-                    </button>
-                  );
-                })}
+                        <span
+                          className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[10px] shrink-0 ${
+                            isSelected ? 'bg-blue-600 text-white' : 'border border-slate-400'
+                          }`}
+                        >
+                          {isSelected && '✓'}
+                        </span>
+                        <span>{m.nama}</span>
+                        <span className="text-[10px] text-slate-400 font-mono tabular-nums">
+                          ({m.nisNip || m.nomorAnggota}
+                          {!filterKelas && m.kelas ? ` · ${m.kelas}` : ''})
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
                 {filteredMembers.length > pickerLimit && (
                   <button
                     type="button"

@@ -9250,6 +9250,67 @@ class DatabaseService {
 
   public getChatSessions(): ChatSession[] {
     if (!Array.isArray(this.state.chatPesan)) return [];
+
+    const usersById = new Map<string, User>();
+    const anggotaById = new Map<string, Anggota>();
+    if (Array.isArray(this.state.users)) {
+      for (const u of this.state.users) {
+        if (u?.id) usersById.set(u.id, u);
+      }
+    }
+    if (Array.isArray(this.state.anggota)) {
+      for (const a of this.state.anggota) {
+        if (a?.id) anggotaById.set(a.id, a);
+      }
+    }
+
+    const resolveMemberMetaFromSessionId = (sessionId: string) => {
+      let matchedUser: User | undefined;
+      let matchedAnggota: Anggota | undefined;
+      if (sessionId.startsWith('USER-')) {
+        const uid = sessionId.slice(5);
+        matchedUser = usersById.get(uid);
+        if (matchedUser?.anggotaId) matchedAnggota = anggotaById.get(matchedUser.anggotaId);
+      } else if (sessionId.startsWith('MEMBER-')) {
+        const aid = sessionId.slice(7);
+        matchedAnggota = anggotaById.get(aid);
+      }
+      if (!matchedAnggota && matchedUser?.nisNip) {
+        const targetNis = matchedUser.nisNip.trim().toLowerCase();
+        matchedAnggota = (this.state.anggota || []).find(
+          (a) => a?.nisNip && a.nisNip.trim().toLowerCase() === targetNis
+        );
+      }
+      const roleFromJenis = (jenis?: string) => {
+        if (jenis === 'Siswa') return 'SISWA';
+        if (jenis === 'Guru') return 'GURU';
+        if (jenis === 'Tenaga Kependidikan') return 'TENDIK';
+        return 'UMUM';
+      };
+      if (matchedAnggota) {
+        const idParts = [matchedAnggota.kelas, matchedAnggota.nisNip || matchedAnggota.nomorAnggota]
+          .filter(Boolean)
+          .join(' • ');
+        return {
+          senderId: matchedUser?.id || matchedAnggota.id,
+          senderName: matchedAnggota.nama,
+          senderRole: roleFromJenis(matchedAnggota.jenisAnggota),
+          senderIdentity: idParts || matchedAnggota.nomorAnggota,
+        };
+      }
+      if (matchedUser) {
+        return {
+          senderId: matchedUser.id,
+          senderName: matchedUser.nama,
+          senderRole: matchedUser.role || 'UMUM',
+          senderIdentity: [matchedUser.kelas, matchedUser.nisNip || matchedUser.username]
+            .filter(Boolean)
+            .join(' • '),
+        };
+      }
+      return null;
+    };
+
     const sessionMap = new Map<string, {
       senderId: string;
       senderName: string;
@@ -9266,11 +9327,12 @@ class DatabaseService {
       const unread = (m.recipient === 'ADMIN' && !m.isReadByAdmin) ? 1 : 0;
 
       if (!existing) {
+        const resolved = !isFromUser ? resolveMemberMetaFromSessionId(m.sessionId) : null;
         sessionMap.set(m.sessionId, {
-          senderId: isFromUser ? m.senderId : 'guest',
-          senderName: isFromUser ? m.senderName : 'Pengguna Perpustakaan',
-          senderRole: isFromUser ? m.senderRole : 'UMUM',
-          senderIdentity: m.senderIdentity,
+          senderId: isFromUser ? m.senderId : resolved?.senderId || 'guest',
+          senderName: isFromUser ? m.senderName : resolved?.senderName || 'Pengguna Perpustakaan',
+          senderRole: isFromUser ? m.senderRole : resolved?.senderRole || 'UMUM',
+          senderIdentity: isFromUser ? m.senderIdentity : resolved?.senderIdentity || m.senderIdentity,
           lastMessage: m.text,
           lastMessageAt: m.timestamp,
           unreadAdminCount: unread,

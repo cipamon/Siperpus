@@ -110,3 +110,178 @@ export const BookLabel: React.FC<BookLabelProps> = ({
     </div>
   );
 };
+
+export interface KartuInventarisBukuProps {
+  namaSekolah?: string;
+  noInv?: string;
+  noBuku?: string;
+  pengarangNama?: string;
+  bukuJudul?: string;
+  isBlank?: boolean;
+  paperColor?: 'blue' | 'white';
+  cardSize?: 'standar' | 'besar';
+}
+
+export const KartuInventarisBuku: React.FC<KartuInventarisBukuProps> = ({
+  namaSekolah = 'SMA NEGERI 1 KUDUS',
+  noInv = '',
+  noBuku = '',
+  pengarangNama = '',
+  bukuJudul = '',
+  isBlank = false,
+  paperColor = 'blue',
+  cardSize = 'standar',
+}) => {
+  const isLarge = cardSize === 'besar';
+  const bgClass = paperColor === 'blue' ? 'bg-[#bde6fc]' : 'bg-white';
+  const sizeClass = isLarge ? 'w-[340px] px-4 py-4' : 'w-[285px] px-3 py-3';
+  const rowHeightClass = isLarge ? 'h-[26px]' : 'h-[22px]';
+
+  const displayInv = isBlank ? '' : noInv;
+  const displayNoBuku = isBlank ? '' : noBuku;
+  const displayPengarang = isBlank ? '' : pengarangNama;
+  const displayJudul = isBlank ? '' : bukuJudul;
+
+  // Split long title neatly across 2 dotted lines just like the physical card
+  let judulLine1 = displayJudul;
+  let judulLine2 = '';
+  const maxCharsLine1 = isLarge ? 30 : 25;
+  if (displayJudul.length > maxCharsLine1) {
+    const cutIdx = displayJudul.lastIndexOf(' ', maxCharsLine1);
+    const splitAt = cutIdx > 8 ? cutIdx : maxCharsLine1;
+    judulLine1 = displayJudul.slice(0, splitAt).trim();
+    judulLine2 = displayJudul.slice(splitAt).trim();
+  }
+
+  return (
+    <div
+      className={`${sizeClass} ${bgClass} text-slate-950 border border-slate-400/80 shadow-xs select-none print:shadow-none print:break-inside-avoid print:border-slate-500`}
+      style={{ WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact' }}
+    >
+      {/* Header Judul Sekolah & Perpustakaan */}
+      <div className="text-center mb-3">
+        <div
+          className={`font-serif font-extrabold tracking-wide uppercase leading-tight text-slate-950 ${
+            isLarge ? 'text-[17px]' : 'text-[14.5px]'
+          }`}
+        >
+          {namaSekolah.toUpperCase()}
+        </div>
+        <div
+          className={`font-serif font-extrabold tracking-wider uppercase leading-tight text-slate-950 ${
+            isLarge ? 'text-[16px]' : 'text-[13.5px]'
+          }`}
+        >
+          PERPUSTAKAAN
+        </div>
+      </div>
+
+      {/* Identitas Buku: No. Inv., No. Buku, Pengarang, Judul buku */}
+      <div className={`space-y-1.5 font-sans text-slate-950 mb-2.5 ${isLarge ? 'text-[12px]' : 'text-[10.5px]'}`}>
+        {/* Baris 1: No. Inv. & No. Buku */}
+        <div className="flex items-end gap-1">
+          <span className={`font-bold shrink-0 ${isLarge ? 'w-[68px]' : 'w-[58px]'}`}>No. Inv.</span>
+          <span className="font-bold shrink-0">:</span>
+          <span className="flex-1 min-w-0 border-b border-dotted border-slate-950 px-1 font-semibold leading-tight truncate">
+            {displayInv || '\u00A0'}
+          </span>
+          <span className="font-bold shrink-0 ml-1">No. Buku :</span>
+          <span className="w-[62px] shrink-0 border-b border-dotted border-slate-950 px-1 font-semibold leading-tight truncate">
+            {displayNoBuku || '\u00A0'}
+          </span>
+        </div>
+
+        {/* Baris 2: Pengarang */}
+        <div className="flex items-end gap-1">
+          <span className={`font-bold shrink-0 ${isLarge ? 'w-[68px]' : 'w-[58px]'}`}>Pengarang</span>
+          <span className="font-bold shrink-0">:</span>
+          <span className="flex-1 min-w-0 border-b border-dotted border-slate-950 px-1 font-semibold leading-tight truncate">
+            {displayPengarang || '\u00A0'}
+          </span>
+        </div>
+
+        {/* Baris 3: Judul buku (baris 1) */}
+        <div className="flex items-end gap-1">
+          <span className={`font-bold shrink-0 ${isLarge ? 'w-[68px]' : 'w-[58px]'}`}>Judul buku</span>
+          <span className="font-bold shrink-0">:</span>
+          <span className="flex-1 min-w-0 border-b border-dotted border-slate-950 px-1 font-semibold leading-tight truncate">
+            {judulLine1 || '\u00A0'}
+          </span>
+        </div>
+
+        {/* Baris 4: Judul buku (baris 2) */}
+        <div className="flex items-end gap-1">
+          <span className={`shrink-0 ${isLarge ? 'w-[68px]' : 'w-[58px]'}`}>&nbsp;</span>
+          <span className="shrink-0">&nbsp;</span>
+          <span className="flex-1 min-w-0 border-b border-dotted border-slate-950 px-1 font-semibold leading-tight truncate">
+            {judulLine2 || '\u00A0'}
+          </span>
+        </div>
+      </div>
+
+      {/* Garis Ganda Pemisah */}
+      <div className="border-t-[2px] border-b-[2px] border-slate-950 h-[5px] mb-0" />
+
+      {/* Tabel Riwayat Peminjaman Buku (12 Baris, persis format asli) */}
+      <table className="w-full border-collapse table-fixed text-slate-950">
+        <thead>
+          <tr className={isLarge ? 'text-[12px]' : 'text-[10.5px]'}>
+            <th
+              rowSpan={2}
+              className="w-[43%] font-bold text-center py-1 border-r-[1.5px] border-b-[1.5px] border-slate-950 align-middle"
+            >
+              Nama
+            </th>
+            <th
+              colSpan={2}
+              className="w-[42%] font-bold text-center py-0.5 border-r-[1.5px] border-b-[1.5px] border-slate-950"
+            >
+              Tanggal
+            </th>
+            <th
+              rowSpan={2}
+              className="w-[15%] font-bold text-center py-1 border-b-[1.5px] border-slate-950 align-middle"
+            >
+              Paraf
+            </th>
+          </tr>
+          <tr className={isLarge ? 'text-[11px]' : 'text-[9.5px]'}>
+            <th className="w-[21%] font-bold text-center py-0.5 border-r-[1.5px] border-b-[1.5px] border-slate-950">
+              Pinjam
+            </th>
+            <th className="w-[21%] font-bold text-center py-0.5 border-r-[1.5px] border-b-[1.5px] border-slate-950">
+              Kembali
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {Array.from({ length: 12 }).map((_, rowIdx) => (
+            <tr key={rowIdx} className={rowHeightClass}>
+              <td
+                className={`border-r-[1.5px] border-slate-950 ${
+                  rowIdx === 11 ? 'border-b-[2px]' : 'border-b-[1.25px]'
+                }`}
+              />
+              <td
+                className={`border-r-[1.5px] border-slate-950 ${
+                  rowIdx === 11 ? 'border-b-[2px]' : 'border-b-[1.25px]'
+                }`}
+              />
+              <td
+                className={`border-r-[1.5px] border-slate-950 ${
+                  rowIdx === 11 ? 'border-b-[2px]' : 'border-b-[1.25px]'
+                }`}
+              />
+              <td
+                className={`border-slate-950 ${
+                  rowIdx === 11 ? 'border-b-[2px]' : 'border-b-[1.25px]'
+                }`}
+              />
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+};
+
