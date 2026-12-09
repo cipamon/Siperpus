@@ -15,8 +15,10 @@ import {
   Save,
   Users,
   Sliders,
+  ShieldCheck,
+  ShieldAlert,
+  Image as ImageIcon,
 } from 'lucide-react';
-import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import { DatabaseState, db } from '../services/db';
 import { Anggota, PejabatPenandatangan } from '../types';
@@ -28,7 +30,11 @@ import {
   buildResetAllSignatoriesPatch,
 } from '../components/InteractiveSignatureBlock';
 import { QrCodeRenderer } from '../components/QrCodeRenderer';
-import { executeReliablePrint } from '../utils/printAndDownload';
+import {
+  downloadBebasPustakaPng,
+  downloadBebasPustakaPdfIdentical,
+  printBebasPustakaIdentical,
+} from '../utils/documentParityPrint';
 import { exportToExcel } from '../utils/exportImport';
 import { voiceNotifier } from '../utils/voiceNotifier';
 
@@ -85,6 +91,7 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
   const [nomorSuratPrefix, setNomorSuratPrefix] = useState('421.3 / BP-PERPUS');
   const [previewMode, setPreviewMode] = useState<'SINGLE' | 'BATCH'>('SINGLE');
   const [isGeneratingDoc, setIsGeneratingDoc] = useState(false);
+  const [allowOverrideIneligible, setAllowOverrideIneligible] = useState(false);
 
   // Sync signatory toggles with settings
   const defaultPetugasList: PejabatPenandatangan[] = useMemo(() => {
@@ -392,13 +399,21 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
   }, [checkedMemberIds, memberClearanceList, selectedStatus]);
 
   useEffect(() => {
+    setAllowOverrideIneligible(false);
     if (checkedMemberIds.length > 1) {
       setPreviewMode('BATCH');
     } else if (checkedMemberIds.length === 1) {
       const found = memberClearanceList.find((c) => c.member.id === checkedMemberIds[0]);
       if (found) setSelectedMember(found.member);
     }
-  }, [checkedMemberIds.length]);
+  }, [checkedMemberIds.length, selectedMember?.id]);
+
+  const ineligibleTargetItems = useMemo(
+    () => targetClearanceItems.filter((it) => !it.isEligible),
+    [targetClearanceItems]
+  );
+  const hasIneligibleTarget = ineligibleTargetItems.length > 0;
+  const isOutputLocked = hasIneligibleTarget && !allowOverrideIneligible;
 
   const handleToggleCheckMember = (id: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -429,7 +444,7 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
       setSavedNotice(msg);
       setTimeout(() => setSavedNotice(null), 4000);
       voiceNotifier.notify({
-        type: 'Save',
+        type: 'success',
         title: 'Pilihan Siswa Disimpan',
         message: msg,
         voiceText: `${checkedMemberIds.length} data siswa bebas pustaka berhasil disimpan.`,
@@ -731,301 +746,45 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
     }
   };
 
-  // Download as Official PDF (.pdf) using jsPDF with Kop Surat from Settings, TTD & Stempel images, & multi-page support
-  const handleDownloadPdf = async () => {
-    if (targetClearanceItems.length === 0) return;
+  const buildParityRenderParams = () => ({
+    items: targetClearanceItems.map((it) => ({
+      member: it.member,
+      borrowedBooksCount: it.borrowedBooksCount,
+      totalUnpaidFine: it.totalUnpaidFine,
+      isEligible: it.isEligible,
+    })),
+    settings,
+    activeSignatories,
+    nomorSuratPrefix,
+    keperluanSurat,
+    todayFormatted,
+  });
+
+  const handlePrintIdentical = async () => {
+    if (targetClearanceItems.length === 0 || isOutputLocked) return;
     setIsGeneratingDoc(true);
     try {
-      const pdf = new jsPDF({
-        orientation: 'portrait',
-        unit: 'mm',
-        format: 'a4',
-      });
+      await printBebasPustakaIdentical(buildParityRenderParams());
+    } finally {
+      setIsGeneratingDoc(false);
+    }
+  };
 
-      const loadImgDataUrl = (src?: string): Promise<string | null> =>
-        new Promise((resolve) => {
-          if (!src) return resolve(null);
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.onload = () => {
-            try {
-              const canvas = document.createElement('canvas');
-              canvas.width = img.width || 160;
-              canvas.height = img.height || 160;
-              const ctx = canvas.getContext('2d');
-              if (ctx) {
-                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-                resolve(canvas.toDataURL('image/png'));
-                return;
-              }
-            } catch {}
-            resolve(null);
-          };
-          img.onerror = () => resolve(null);
-          img.src = src;
-        });
+  const handleDownloadPdf = async () => {
+    if (targetClearanceItems.length === 0 || isOutputLocked) return;
+    setIsGeneratingDoc(true);
+    try {
+      await downloadBebasPustakaPdfIdentical(buildParityRenderParams());
+    } finally {
+      setIsGeneratingDoc(false);
+    }
+  };
 
-      const leftLogoData =
-        settings.kopTampilkanLogoKiri !== false
-          ? await loadImgDataUrl(settings.kopLogoKiriUrl)
-          : null;
-      const rightLogoData =
-        settings.kopTampilkanLogoKanan !== false
-          ? await loadImgDataUrl(settings.kopLogoKananUrl)
-          : null;
-
-      // Preload TTD & Stempel images for active signatories
-      const sigAssets = await Promise.all(
-        activeSignatories.map(async (sig) => ({
-          ...sig,
-          ttdData: sig.showTtd ? await loadImgDataUrl(sig.ttdUrl) : null,
-          stempelData: sig.showStempel ? await loadImgDataUrl(sig.stempelUrl) : null,
-        }))
-      );
-
-      for (let i = 0; i < targetClearanceItems.length; i++) {
-        if (i > 0) pdf.addPage();
-        const item = targetClearanceItems[i];
-        const m = item.member;
-
-        // 1. KOP SURAT RESMI MENGIKUTI PENGATURAN
-        let y = 15;
-        if (leftLogoData) {
-          try {
-            pdf.addImage(leftLogoData, 'PNG', 18, 11, 22, 22);
-          } catch {}
-        }
-        if (rightLogoData) {
-          try {
-            pdf.addImage(rightLogoData, 'PNG', 170, 11, 22, 22);
-          } catch {}
-        }
-
-        pdf.setFont('helvetica', 'bold');
-        if (kopInstansiAtas) {
-          pdf.setFontSize(10);
-          pdf.text(kopInstansiAtas.toUpperCase(), 105, y, { align: 'center' });
-          y += 5;
-        }
-        if (kopDinas) {
-          pdf.setFontSize(11);
-          pdf.text(kopDinas.toUpperCase(), 105, y, { align: 'center' });
-          y += 5.5;
-        }
-        pdf.setFontSize(13);
-        pdf.text(kopNamaSekolah.toUpperCase(), 105, y, { align: 'center' });
-        y += 5;
-
-        if (kopTampilkanSubUnit && kopSubUnit) {
-          pdf.setFontSize(9.5);
-          pdf.setTextColor(30, 58, 138);
-          pdf.text(kopSubUnit.toUpperCase(), 105, y, { align: 'center' });
-          pdf.setTextColor(0, 0, 0);
-          y += 4.5;
-        }
-
-        pdf.setFont('helvetica', 'normal');
-        pdf.setFontSize(8.5);
-        if (kopAlamat) {
-          pdf.text(kopAlamat, 105, y, { align: 'center' });
-          y += 4;
-        }
-        if (kopKontak) {
-          pdf.text(kopKontak, 105, y, { align: 'center' });
-          y += 4;
-        }
-        pdf.text(`Laman: ${kopWebsite}  •  Pos-el: ${kopEmail}`, 105, y, { align: 'center' });
-        y += 4;
-
-        // Garis ganda kop surat
-        pdf.setLineWidth(0.9);
-        pdf.line(18, y, 192, y);
-        pdf.setLineWidth(0.3);
-        pdf.line(18, y + 1.2, 192, y + 1.2);
-
-        // 2. JUDUL SURAT
-        y += 11;
-        pdf.setFont('times', 'bold');
-        pdf.setFontSize(13.5);
-        const titleText = 'SURAT KETERANGAN BEBAS PUSTAKA';
-        pdf.text(titleText, 105, y, { align: 'center' });
-        const titleWidth = pdf.getTextWidth(titleText);
-        pdf.setLineWidth(0.4);
-        pdf.line(105 - titleWidth / 2, y + 1, 105 + titleWidth / 2, y + 1);
-
-        y += 5.5;
-        pdf.setFont('times', 'normal');
-        pdf.setFontSize(10.5);
-        const nomorSurat = `Nomor: ${nomorSuratPrefix} / ${m.nomorAnggota.replace('AGT-', '')} / ${currentYear}`;
-        pdf.text(nomorSurat, 105, y, { align: 'center' });
-
-        // 3. ISI SURAT
-        y += 10;
-        pdf.setFontSize(11);
-        const introLines = pdf.splitTextToSize(
-          `Yang bertanda tangan di bawah ini, Pengelola Perpustakaan ${kopNamaSekolah}, menerangkan dengan sesungguhnya bahwa:`,
-          174
-        );
-        pdf.text(introLines, 18, y);
-        y += introLines.length * 5.5 + 3;
-
-        const fieldRows = [
-          ['Nama Lengkap', m.nama.toUpperCase()],
-          ['Nomor Anggota', m.nomorAnggota],
-          ['NIS / NIP', m.nisNip || '-'],
-          ['Kategori / Kelas', `${m.jenisAnggota} — ${m.kelas || '-'}`],
-          ['Keperluan', keperluanSurat],
-        ];
-
-        fieldRows.forEach(([label, val]) => {
-          pdf.setFont('times', 'bold');
-          pdf.text(label, 24, y);
-          pdf.setFont('times', 'normal');
-          pdf.text(':', 68, y);
-          if (label === 'Nama Lengkap' || label === 'Keperluan') {
-            pdf.setFont('times', 'bold');
-          }
-          const valLines = pdf.splitTextToSize(String(val), 118);
-          pdf.text(valLines, 72, y);
-          y += valLines.length * 6;
-        });
-
-        y += 4;
-        pdf.setFont('times', 'normal');
-        const statusStatement = item.isEligible
-          ? 'BEBAS DARI TANGGUNGAN PINJAMAN BUKU DAN DENDA PERPUSTAKAAN'
-          : `MASIH MEMILIKI TANGGUNGAN PINJAMAN (${item.borrowedBooksCount} BUKU / DENDA Rp${item.totalUnpaidFine.toLocaleString('id-ID')})`;
-
-        const bodyPara = pdf.splitTextToSize(
-          `Berdasarkan data sirkulasi pada Sistem Informasi Perpustakaan ${kopNamaSekolah}, nama tersebut di atas dinyatakan ${statusStatement}.`,
-          174
-        );
-        pdf.text(bodyPara, 18, y);
-        y += bodyPara.length * 5.5 + 3;
-
-        const closingPara = pdf.splitTextToSize(
-          'Demikian Surat Keterangan Bebas Pustaka ini diterbitkan dengan sebenarnya untuk dapat dipergunakan sebagaimana mestinya.',
-          174
-        );
-        pdf.text(closingPara, 18, y);
-        y += closingPara.length * 5.5 + 6;
-
-        // 4. QR CODE VERIFIKASI DIGITAL
-        const qrValue = `SMASA-BEBAS-PUSTAKA|${m.nomorAnggota}|${m.nisNip}|${
-          item.isEligible ? 'VALID' : 'PENDING'
-        }|${new Date().toISOString().split('T')[0]}`;
-        try {
-          const qrPng = await QRCode.toDataURL(qrValue, { width: 110, margin: 1 });
-          pdf.setDrawColor(203, 213, 225);
-          pdf.roundedRect(18, y, 86, 22, 2, 2);
-          pdf.addImage(qrPng, 'PNG', 20, y + 2, 18, 18);
-          pdf.setFont('helvetica', 'bold');
-          pdf.setFontSize(7.5);
-          pdf.text('TERVERIFIKASI DIGITAL SIPERPUS', 41, y + 6.5);
-          pdf.setFont('helvetica', 'normal');
-          pdf.setFontSize(7);
-          pdf.text(`ID: ${m.nomorAnggota} • NIS/NIP: ${m.nisNip || '-'}`, 41, y + 11);
-          pdf.text(`Status: ${item.isEligible ? 'BEBAS PUSTAKA' : 'BELUM BEBAS'}`, 41, y + 15.5);
-          pdf.text(settings.namaPerpustakaan || 'SIPERPUS SMASA Kudus', 41, y + 19.5);
-        } catch {}
-
-        y += 28;
-
-        // 5. KOLOM TANDA TANGAN & STEMPEL PEJABAT / PETUGAS TERPILIH (Mendukung Left/Center/Right/Justify/Around & Geser Bebas)
-        const pxToMm = 0.264583;
-        const marginX = 18;
-        const usableWidth = 174;
-        const alignMode = settings.suratTtdAlign || (sigAssets.length === 1 ? 'right' : 'justify');
-        const textAlignMode = settings.suratTtdTextAlign || 'center';
-
-        sigAssets.forEach((sig, sIdx) => {
-          const rowIdx = Math.floor(sIdx / 3);
-          const colIdx = sIdx % 3;
-          const rowStart = rowIdx * 3;
-          const rowCount = Math.min(3, sigAssets.length - rowStart);
-          const blockW = Math.min(54, usableWidth / Math.max(1, rowCount));
-          const gap = 6;
-          const groupW = rowCount * blockW + Math.max(0, rowCount - 1) * gap;
-
-          let baseCenterX = marginX + (colIdx + 0.5) * (usableWidth / rowCount);
-          if (alignMode === 'left') {
-            baseCenterX = marginX + colIdx * (blockW + gap) + blockW / 2;
-          } else if (alignMode === 'center') {
-            baseCenterX = marginX + (usableWidth - groupW) / 2 + colIdx * (blockW + gap) + blockW / 2;
-          } else if (alignMode === 'right') {
-            baseCenterX = marginX + usableWidth - groupW + colIdx * (blockW + gap) + blockW / 2;
-          } else if (alignMode === 'justify') {
-            if (rowCount === 1) {
-              baseCenterX = marginX + blockW / 2;
-            } else {
-              const step = (usableWidth - blockW) / (rowCount - 1);
-              baseCenterX = marginX + blockW / 2 + colIdx * step;
-            }
-          }
-
-          const centerX = baseCenterX + (sig.blockOffsetX || 0) * pxToMm;
-          const baseY = y + rowIdx * 42 + (sig.blockOffsetY || 0) * pxToMm;
-          const textX =
-            textAlignMode === 'left'
-              ? centerX - blockW / 2 + 2
-              : textAlignMode === 'right'
-              ? centerX + blockW / 2 - 2
-              : centerX;
-
-          pdf.setFont('times', 'normal');
-          pdf.setFontSize(10);
-          if (sig.prefixLine) {
-            pdf.text(sig.prefixLine, textX, baseY, { align: textAlignMode });
-          }
-          pdf.setFont('times', 'bold');
-          pdf.text(`${sig.jabatan},`, textX, baseY + 5, { align: textAlignMode });
-
-          // Stempel & TTD Digital Overlay (Mengikuti Ukuran & Posisi X/Y dari Pengaturan)
-          const areaCenterY = baseY + 16;
-
-          if (sig.stempelData) {
-            try {
-              const sHmm = sig.stempelUkuran * pxToMm;
-              const sWmm = sHmm;
-              const sX = centerX - sWmm / 2 + sig.stempelOffsetX * pxToMm;
-              const sY = areaCenterY - sHmm / 2 + sig.stempelOffsetY * pxToMm;
-              pdf.addImage(sig.stempelData, 'PNG', sX, sY, sWmm, sHmm);
-            } catch {}
-          }
-          if (sig.ttdData) {
-            try {
-              const tHmm = sig.ttdUkuran * pxToMm;
-              const tWmm = tHmm * 1.55;
-              const tX = centerX - tWmm / 2 + sig.ttdOffsetX * pxToMm;
-              const tY = areaCenterY - tHmm / 2 + sig.ttdOffsetY * pxToMm;
-              pdf.addImage(sig.ttdData, 'PNG', tX, tY, tWmm, tHmm);
-            } catch {}
-          }
-
-          pdf.setFont('times', 'bold');
-          pdf.setFontSize(10);
-          pdf.text(sig.nama, textX, baseY + 27, { align: textAlignMode });
-          const nameW = pdf.getTextWidth(sig.nama);
-          const lineStartX =
-            textAlignMode === 'left'
-              ? textX
-              : textAlignMode === 'right'
-              ? textX - nameW
-              : textX - nameW / 2;
-          pdf.setLineWidth(0.3);
-          pdf.line(lineStartX, baseY + 28, lineStartX + nameW, baseY + 28);
-
-          pdf.setFont('times', 'normal');
-          pdf.setFontSize(9);
-          pdf.text(`NIP. ${sig.nip}`, textX, baseY + 32.5, { align: textAlignMode });
-        });
-      }
-
-      const fileSuffix =
-        targetClearanceItems.length === 1
-          ? targetClearanceItems[0].member.nama.replace(/\s+/g, '_')
-          : `${targetClearanceItems.length}_Siswa_Kolektif`;
-      pdf.save(`Surat_Bebas_Pustaka_${fileSuffix}_${new Date().toISOString().split('T')[0]}.pdf`);
+  const handleDownloadPng = async () => {
+    if (targetClearanceItems.length === 0 || isOutputLocked) return;
+    setIsGeneratingDoc(true);
+    try {
+      await downloadBebasPustakaPng(buildParityRenderParams());
     } finally {
       setIsGeneratingDoc(false);
     }
@@ -1325,50 +1084,145 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                   )}
                 </div>
 
-                {/* Action Buttons: Cetak, Unduh Word (.doc), Unduh PDF (.pdf) */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
+                {/* Automatic Validation Status Banner: LAYAK vs TERTAHAN */}
+                {!hasIneligibleTarget ? (
+                  <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl flex items-center justify-between gap-3 text-xs">
+                    <div className="flex items-center gap-2.5 text-emerald-900">
+                      <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0" />
+                      <div>
+                        <div className="font-extrabold text-emerald-800 uppercase tracking-wide">
+                          STATUS VALIDASI OTOMATIS: LAYAK CETAK (BEBAS PUSTAKA)
+                        </div>
+                        <p className="text-[11px] text-emerald-700">
+                          {targetClearanceItems.length} pemustaka terpilih tidak memiliki pinjaman buku aktif maupun tunggakan denda. Hasil Cetak, Unduh PDF &amp; PNG 100% identik.
+                        </p>
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full bg-emerald-600 text-white text-[10px] font-black uppercase shrink-0">
+                      LAYAK
+                    </span>
+                  </div>
+                ) : (
+                  <div className="p-3.5 bg-rose-50 border border-rose-300 rounded-xl text-xs text-rose-900 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 font-extrabold text-rose-800">
+                        <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0" />
+                        <span>
+                          STATUS VALIDASI OTOMATIS: TERTAHAN ({ineligibleTargetItems.length} Pemustaka Masih Memiliki Tanggungan)
+                        </span>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full bg-rose-600 text-white text-[10px] font-black uppercase shrink-0">
+                        TERTAHAN
+                      </span>
+                    </div>
+
+                    <div className="bg-white/90 border border-rose-200 rounded-lg p-2.5 space-y-1.5 max-h-36 overflow-y-auto">
+                      {ineligibleTargetItems.map((it) => {
+                        const openTitles = it.activeLoans
+                          .flatMap((loan) =>
+                            (loan.items || [])
+                              .filter((bi) => bi.status === 'DIPINJAM' || bi.status === 'TERLAMBAT')
+                              .map((bi) => `${bi.judul} (${bi.barcode})`)
+                          )
+                          .slice(0, 3);
+                        return (
+                          <div
+                            key={it.member.id}
+                            className="text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-rose-100 last:border-b-0 pb-1 last:pb-0"
+                          >
+                            <div>
+                              <strong className="text-rose-950">{it.member.nama}</strong>{' '}
+                              <span className="text-rose-600">({it.member.kelas || it.member.nomorAnggota})</span>
+                              {openTitles.length > 0 && (
+                                <div className="text-[10px] text-slate-600">
+                                  Buku belum kembali: {openTitles.join(', ')}
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0 font-bold">
+                              {it.borrowedBooksCount > 0 && (
+                                <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px]">
+                                  {it.borrowedBooksCount} Buku
+                                </span>
+                              )}
+                              {it.totalUnpaidFine > 0 && (
+                                <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px]">
+                                  Denda Rp{it.totalUnpaidFine.toLocaleString('id-ID')}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <label className="inline-flex items-center gap-2 text-[11px] font-bold text-rose-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={allowOverrideIneligible}
+                          onChange={(e) => setAllowOverrideIneligible(e.target.checked)}
+                          className="w-4 h-4 rounded accent-rose-600 cursor-pointer"
+                        />
+                        <span>
+                          Izinkan cetak/unduh surat keterangan berstatus &quot;MASIH MEMILIKI TANGGUNGAN&quot; (Override Petugas)
+                        </span>
+                      </label>
+                      {onNavigateToSirkulasi && (
+                        <button
+                          type="button"
+                          onClick={onNavigateToSirkulasi}
+                          className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                        >
+                          Selesaikan di Menu Sirkulasi &rarr;
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Action Buttons: Cetak (Identik), Unduh PDF (Identik), Unduh PNG (Identik), Unduh Word */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100">
                   <button
                     type="button"
-                    onClick={() =>
-                      executeReliablePrint(
-                        'bebas-pustaka-print-area',
-                        `Surat_Bebas_Pustaka_${
-                          targetClearanceItems.length === 1
-                            ? targetClearanceItems[0].member.nama
-                            : `${targetClearanceItems.length}_Siswa`
-                        }`
-                      )
-                    }
-                    className="py-2.5 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-xs cursor-pointer transition-all"
+                    disabled={isGeneratingDoc || isOutputLocked}
+                    onClick={handlePrintIdentical}
+                    className="py-2.5 px-3 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-all"
                   >
                     <Printer className="w-4 h-4 shrink-0" />
                     <span>
-                      Cetak Surat ({targetClearanceItems.length > 1 ? `${targetClearanceItems.length} Siswa` : 'A4'})
+                      Cetak ({targetClearanceItems.length > 1 ? `${targetClearanceItems.length}` : 'A4'})
                     </span>
                   </button>
 
                   <button
                     type="button"
-                    disabled={isGeneratingDoc}
-                    onClick={handleDownloadWord}
-                    className="py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-xs cursor-pointer transition-all"
-                  >
-                    <FileText className="w-4 h-4 shrink-0" />
-                    <span>
-                      Unduh Word (.DOC) {targetClearanceItems.length > 1 ? `(${targetClearanceItems.length})` : ''}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isGeneratingDoc}
+                    disabled={isGeneratingDoc || isOutputLocked}
                     onClick={handleDownloadPdf}
-                    className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-xs cursor-pointer transition-all"
+                    className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-all"
                   >
                     <Download className="w-4 h-4 shrink-0" />
-                    <span>
-                      Unduh PDF (.PDF) {targetClearanceItems.length > 1 ? `(${targetClearanceItems.length})` : ''}
-                    </span>
+                    <span>Unduh PDF</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isGeneratingDoc || isOutputLocked}
+                    onClick={handleDownloadPng}
+                    className="py-2.5 px-3 bg-cyan-600 hover:bg-cyan-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-all"
+                  >
+                    <ImageIcon className="w-4 h-4 shrink-0" />
+                    <span>Unduh PNG</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isGeneratingDoc || isOutputLocked}
+                    onClick={handleDownloadWord}
+                    className="py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-all"
+                  >
+                    <FileText className="w-4 h-4 shrink-0" />
+                    <span>Word (.DOC)</span>
                   </button>
                 </div>
 
@@ -1661,36 +1515,16 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                     </select>
                   </div>
                 </div>
-
-                {/* Warning if any selected member still has active loans or fines */}
-                {targetClearanceItems.some((it) => !it.isEligible) && (
-                  <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-xs text-rose-900 space-y-2">
-                    <div className="font-bold flex items-center gap-2 text-rose-800">
-                      <AlertTriangle className="w-4 h-4 shrink-0" />
-                      <span>
-                        Terdapat {targetClearanceItems.filter((it) => !it.isEligible).length} Pemustaka Terpilih yang Masih Memiliki Tanggungan!
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-rose-700">
-                      Pemustaka dengan tanggungan pinjaman buku atau denda tetap dapat dilihat pratinjaunya, namun status pada surat akan tertulis <strong>MASIH MEMILIKI TANGGUNGAN</strong> hingga buku dikembalikan.
-                    </p>
-                    {onNavigateToSirkulasi && (
-                      <button
-                        type="button"
-                        onClick={onNavigateToSirkulasi}
-                        className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold cursor-pointer"
-                      >
-                        Buka Menu Pengembalian & Denda &rarr;
-                      </button>
-                    )}
-                  </div>
-                )}
               </div>
 
               {/* Official Letter Document Sheet(s) */}
-              <div className="bg-white p-6 sm:p-10 rounded-xl border border-slate-300 shadow-sm overflow-x-auto max-h-[820px] overflow-y-auto">
+              <div
+                data-print-paper="true"
+                className="bg-white p-6 sm:p-10 rounded-xl border border-slate-300 shadow-sm overflow-x-auto max-h-[820px] overflow-y-auto print-paper-preserve"
+              >
                 <div
                   id="bebas-pustaka-print-area"
+                  data-print-paper="true"
                   className="bg-white text-slate-900 max-w-[210mm] mx-auto font-serif leading-relaxed space-y-12"
                 >
                   {(previewMode === 'SINGLE' && selectedStatus ? [selectedStatus] : targetClearanceItems).map(

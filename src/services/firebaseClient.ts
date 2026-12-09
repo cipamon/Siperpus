@@ -34,7 +34,7 @@ function createFirestoreDb() {
   try {
     return initializeFirestore(
       app,
-      { experimentalForceLongPolling: true },
+      { experimentalAutoDetectLongPolling: true },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
@@ -46,8 +46,39 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-// Circuit breaker when Firestore free daily write quota is exhausted
-export let isFirestoreQuotaExhausted = false;
+const QUOTA_COOLDOWN_STORAGE_KEY = 'siperpus_firestore_quota_until';
+const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+
+function readPersistedQuotaExhausted(): boolean {
+  try {
+    if (typeof sessionStorage === 'undefined') return false;
+    const until = Number(sessionStorage.getItem(QUOTA_COOLDOWN_STORAGE_KEY) || '0');
+    return Number.isFinite(until) && Date.now() < until;
+  } catch {
+    return false;
+  }
+}
+
+// Circuit breaker when Firestore free daily read/write quota is exhausted
+export let isFirestoreQuotaExhausted = readPersistedQuotaExhausted();
+
+export function markFirestoreQuotaExhausted(): void {
+  isFirestoreQuotaExhausted = true;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(QUOTA_COOLDOWN_STORAGE_KEY, String(Date.now() + QUOTA_COOLDOWN_MS));
+    }
+  } catch {}
+}
+
+export function resetFirestoreQuotaCircuitBreaker(): void {
+  isFirestoreQuotaExhausted = false;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(QUOTA_COOLDOWN_STORAGE_KEY);
+    }
+  } catch {}
+}
 
 function isQuotaExceededError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error);
@@ -55,6 +86,7 @@ function isQuotaExceededError(error: unknown): boolean {
   return (
     code === 'resource-exhausted' ||
     msg.includes('resource-exhausted') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
     msg.includes('Quota limit exceeded') ||
     msg.includes('Quota exceeded') ||
     msg.includes('FIRESTORE_QUOTA_EXHAUSTED')
@@ -68,6 +100,7 @@ export const FIREBASE_PROJECT_INFO = {
 };
 
 export const GOOGLE_FIRESTORE_CONSOLE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data`;
+export const GOOGLE_FIRESTORE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
 export const GOOGLE_FIREBASE_AUTH_CONSOLE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/users`;
 export const GOOGLE_SHEETS_NEW_URL = 'https://sheets.new';
 export const GOOGLE_APPS_SCRIPT_URL = 'https://script.google.com';
@@ -104,7 +137,7 @@ export function handleFirestoreError(
   path: string | null
 ): void {
   if (isQuotaExceededError(error)) {
-    isFirestoreQuotaExhausted = true;
+    markFirestoreQuotaExhausted();
     return;
   }
   const errInfo: FirestoreErrorInfo = {
@@ -127,6 +160,39 @@ export function handleFirestoreError(
   console.warn('Firestore Notice: ', JSON.stringify(errInfo));
 }
 
+async function probeFirestoreEndpointStatus(): Promise<'ok' | 'quota' | 'config_error' | 'offline'> {
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseConfig.projectId
+    )}/databases/${encodeURIComponent(
+      firebaseConfig.firestoreDatabaseId
+    )}/documents/test/connection?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(6000) : undefined,
+    });
+    if (res.status === 429) {
+      return 'quota';
+    }
+    if (res.status === 403 || res.status === 200) {
+      return 'ok';
+    }
+    const bodyText = await res.text().catch(() => '');
+    if (bodyText.includes('RESOURCE_EXHAUSTED') || bodyText.includes('Quota')) {
+      return 'quota';
+    }
+    if (res.status === 404 && bodyText.includes('does not exist')) {
+      return 'config_error';
+    }
+    if (res.status === 400) {
+      return 'config_error';
+    }
+    return 'ok';
+  } catch {
+    return 'offline';
+  }
+}
+
 // Validate connection to Firestore on boot (non-blocking)
 async function testConnection() {
   if (isFirestoreQuotaExhausted) return;
@@ -135,20 +201,19 @@ async function testConnection() {
     await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
   } catch (error) {
     if (isQuotaExceededError(error)) {
-      isFirestoreQuotaExhausted = true;
+      markFirestoreQuotaExhausted();
     } else if (error instanceof Error && error.message.includes('the client is offline')) {
-      // Retry once after brief warm-up delay in case the initial transport handshake is still settling
-      try {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-        await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
-      } catch (retryError) {
-        if (isQuotaExceededError(retryError)) {
-          isFirestoreQuotaExhausted = true;
-        } else if (retryError instanceof Error && retryError.message.includes('the client is offline')) {
-          console.error('Please check your Firebase configuration.');
-        }
+      // Distinguish genuine misconfiguration from HTTP 429 daily free-tier quota exhaustion
+      const status = await probeFirestoreEndpointStatus();
+      if (status === 'quota') {
+        markFirestoreQuotaExhausted();
+        console.warn(
+          `[Firestore] Kuota harian gratis Firestore sementara tercapai (reset tengah malam waktu Pasifik). Aplikasi tetap berjalan normal menggunakan database server lokal.`
+        );
+      } else if (status === 'config_error') {
+        console.error('Please check your Firebase configuration.');
       }
+      // If status === 'ok' or transient 'offline', Firebase config is valid (transient transport hiccup)
     }
   }
 }
@@ -396,6 +461,7 @@ export async function saveLibraryShardToFirestore(
 export async function loadLibraryShardFromFirestore(
   shardId: LibraryShardId
 ): Promise<{ version: number; recordCount: number; payload: Record<string, unknown>; updatedAtMs: number } | null> {
+  if (isFirestoreQuotaExhausted) return null;
   const cleanShardId = sanitizeId(shardId, 64);
   const path = `library_shards/${cleanShardId}`;
 
@@ -431,6 +497,7 @@ export function subscribeLibraryShard(
     fromCache: boolean;
   }) => void
 ): Unsubscribe | null {
+  if (isFirestoreQuotaExhausted) return null;
   const cleanShardId = sanitizeId(shardId, 64);
   const path = `library_shards/${cleanShardId}`;
   const shardRef = doc(firestoreDb, 'library_shards', cleanShardId);
@@ -546,6 +613,17 @@ export async function inspectFirestoreShards(): Promise<FirestoreShardInspection
 
   return Promise.all(
     shardMeta.map(async (s): Promise<FirestoreShardInspection> => {
+      if (isFirestoreQuotaExhausted) {
+        return {
+          shardId: s.id,
+          label: s.label,
+          exists: false,
+          version: 0,
+          recordCount: 0,
+          status: 'TERSIMPAN_DI_SERVER_LOKAL',
+          updatedByUid: '-',
+        };
+      }
       const path = `library_shards/${s.id}`;
       try {
         const snap = await getDoc(doc(firestoreDb, 'library_shards', s.id));

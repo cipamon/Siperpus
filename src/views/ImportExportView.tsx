@@ -791,7 +791,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({ dbState }) =
       r.judulBuku,
       r.barcode,
       r.kondisiBuku,
-      r.hariTerlambat ?? (r as any).keterlambatanHari ?? 0,
+      r.keterlambatanHari ?? (r as any).hariTerlambat ?? 0,
       r.dendaTerlambat || 0,
       r.dendaKerusakan || 0,
       r.totalDenda || 0,
@@ -815,9 +815,9 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({ dbState }) =
       k.tanggal,
       k.waktuMasuk,
       k.nomorAnggota || '-',
-      k.nisNip || '-',
+      (k as any).nisNip || k.nomorAnggota || '-',
       k.nama,
-      k.jenisAnggota || (k as any).jenisPengunjung || '-',
+      k.jenisPengunjung || (k as any).jenisAnggota || '-',
       k.kelas || '-',
       k.keperluan,
     ]);
@@ -964,20 +964,30 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({ dbState }) =
     const penerbitHeaders = ['ID Penerbit', 'Nama Penerbit', 'Kota Terbit', 'Keterangan'];
     const penerbitData = penerbit.map((p) => [p.id, p.nama, p.kota || '-', p.keterangan || '']);
 
-    const kategoriHeaders = ['ID Kategori', 'Nama Kategori', 'Keterangan'];
-    const kategoriData = kategori.map((k) => [k.id, k.nama, k.keterangan || '']);
+    const kategoriHeaders = ['ID Kategori', 'Nama Kategori', 'Kode / Keterangan'];
+    const kategoriData = kategori.map((k) => [k.id, k.nama, k.kode || (k as any).keterangan || '']);
 
     const subjekHeaders = ['ID Subjek', 'Nama Subjek', 'Kode DDC', 'Keterangan'];
-    const subjekData = subjek.map((s) => [s.id, s.nama, s.kodeDdc || '-', s.keterangan || '']);
+    const subjekData = subjek.map((s) => [s.id, s.nama, s.kodeDdc || '-', (s as any).keterangan || '']);
 
     const rakHeaders = ['ID Rak', 'Kode Rak', 'Nama Rak', 'Lokasi', 'Keterangan'];
     const rakData = rak.map((r) => [r.id, r.kodeRak, r.namaRak, r.lokasi, r.keterangan || '']);
 
     const kelasHeaders = ['ID Kelas', 'Nama Kelas', 'Tingkat', 'Jurusan', 'Wali Kelas', 'Keterangan'];
-    const kelasData = kelas.map((kl) => [kl.id, kl.namaKelas, kl.tingkat, kl.jurusan, kl.waliKelas || '-', kl.keterangan || '']);
+    const kelasData = kelas.map((kl) => [kl.id, kl.namaKelas, kl.tingkat, kl.jurusan, kl.waliKelas || '-', (kl as any).keterangan || '']);
 
     const logHeaders = ['ID Log', 'Waktu (Timestamp)', 'User ID', 'Nama Pengguna', 'Role', 'Modul', 'Aksi', 'Deskripsi Aktivitas', 'Target ID'];
-    const logData = logs.map((l) => [l.id, l.timestamp, l.userId, l.namaUser, l.role, l.modul, l.aksi, l.deskripsi, l.targetId || '-']);
+    const logData = logs.map((l) => [
+      l.id,
+      l.timestamp,
+      l.userId,
+      l.userName || (l as any).namaUser || '-',
+      l.role,
+      l.modul,
+      l.aktivitas || (l as any).aksi || '-',
+      l.keterangan || (l as any).deskripsi || '-',
+      l.idData || (l as any).targetId || '-',
+    ]);
 
     const settingsHeaders = ['Kunci Pengaturan (Parameter)', 'Nilai / Isi Pengaturan & Informasi Layanan'];
     const settingsData = Object.entries(settings || {}).map(([key, val]) => [

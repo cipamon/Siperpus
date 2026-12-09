@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   BookOpen,
-  ArrowLeftRight,
   Clock,
   CheckCircle2,
   AlertTriangle,
@@ -11,7 +10,6 @@ import {
   CreditCard,
   User as UserIcon,
   LogOut,
-  Sparkles,
   ExternalLink,
   Plus,
   Trash2,
@@ -20,10 +18,8 @@ import {
   Printer,
   History,
   Info,
-  ShieldCheck,
   Camera,
   Upload,
-  UserCheck,
   QrCode as QrCodeIcon,
   Download,
   MessageSquarePlus,
@@ -33,6 +29,14 @@ import {
   KeyRound,
   CalendarClock,
   BellRing,
+  LayoutDashboard,
+  Palette,
+  Library,
+  Bell,
+  ArrowRight,
+  MapPin,
+  Phone,
+  FileCheck2,
 } from 'lucide-react';
 import { DatabaseState, db, formatMasaBerlakuDisplay } from '../services/db';
 import { User, Anggota, Buku, Eksemplar, Peminjaman, PeminjamanItem, UserRole, Settings } from '../types';
@@ -41,24 +45,38 @@ import { KartuAnggota, KTA_TEMPLATES } from '../components/KartuAnggota';
 import { QrMemberModal } from '../components/QrMemberModal';
 import { MemberPhotoStudioModal } from '../components/MemberPhotoStudioModal';
 import { BuktiPeminjamanSlip } from '../components/CetakBukti';
-import { KopSurat } from '../components/KopSurat';
+import { KopSurat, LogoSmasaKudus } from '../components/KopSurat';
 import { BookCover } from '../components/BookCover';
 import { BookDetailModal } from '../components/BookDetailModal';
-import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ChangePasswordModal } from '../components/ChangePasswordModal';
 import { RuangBacaVirtualSibi } from '../components/RuangBacaVirtualSibi';
 import { FloatingChatButton } from '../components/FloatingChatButton';
 import { MemberPhoto } from '../components/MemberPhoto';
 import { hasOfficialMemberPhoto } from '../utils/memberPhotoHelper';
 import {
+  DASHBOARD_THEMES,
+  DashboardThemeId,
+  DashboardThemePreset,
+} from '../utils/dashboardTheme';
+import {
   downloadLoanReceiptPng,
+  printLoanReceiptIdentical,
   downloadMemberCardPng,
   printMemberCardsIdentical,
-  executeReliablePrint,
 } from '../utils/printAndDownload';
 import { voiceNotifier } from '../utils/voiceNotifier';
 
-export type MandiriTab = 'koleksi' | 'ruangbaca' | 'profil' | 'kartu' | 'pinjam' | 'perpanjang' | 'riwayat' | 'request' | 'reservasi';
+export type MandiriTab =
+  | 'dashboard'
+  | 'koleksi'
+  | 'ruangbaca'
+  | 'profil'
+  | 'kartu'
+  | 'pinjam'
+  | 'perpanjang'
+  | 'riwayat'
+  | 'request'
+  | 'reservasi';
 
 interface LayananMandiriViewProps {
   dbState: DatabaseState;
@@ -66,6 +84,8 @@ interface LayananMandiriViewProps {
   onLogout: () => void;
   onGoToPublic: () => void;
   onSwitchUser?: (role: UserRole) => void;
+  theme?: DashboardThemePreset;
+  onChangeTheme?: (id: DashboardThemeId) => void;
 }
 
 export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
@@ -73,13 +93,17 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
   currentUser,
   onLogout,
   onGoToPublic,
-  onSwitchUser,
+  theme = DASHBOARD_THEMES[0],
+  onChangeTheme,
 }) => {
-  const { anggota, buku, eksemplar, peminjaman, denda, settings } = dbState;
+  const { anggota, buku, eksemplar, peminjaman, denda, kunjungan, settings } = dbState;
+  const isDark = theme.isDark;
 
-  // Active tab state - default to koleksi as requested
-  const [activeTab, setActiveTab] = useState<MandiriTab>('koleksi');
+  // Active tab state - default to themed Dashboard Pemustaka
+  const [activeTab, setActiveTab] = useState<MandiriTab>('dashboard');
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+  const [isThemePickerOpen, setIsThemePickerOpen] = useState(false);
+  const [isNotificationOpen, setIsNotificationOpen] = useState(false);
 
   const handleSelectTab = (tab: MandiriTab) => {
     setActiveTab(tab);
@@ -148,36 +172,105 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
         updatedAt: currentUser.createdAt,
       };
 
-  // Determine borrowing rules based on role
+  // Determine borrowing rules & role-specific messaging synced with db.getMemberLoanLimit
   const role = currentUser.role;
-  let maxBooks = 3;
-  let durationDays = 7;
-  let roleLabel = 'Siswa';
-  let badgeColor = 'bg-blue-600 text-white';
+  const roleLimits = db.getMemberLoanLimit(currentMember.jenisAnggota);
+  const maxBooks = roleLimits.maxBooks;
+  const durationDays = roleLimits.durationDays;
 
-  if (role === 'GURU') {
-    maxBooks = 5;
-    durationDays = 14;
-    roleLabel = 'Guru / Tenaga Pengajar';
-    badgeColor = 'bg-emerald-600 text-white';
-  } else if (role === 'TENDIK') {
-    maxBooks = 4;
-    durationDays = 10;
-    roleLabel = 'Tenaga Kependidikan (Tendik)';
-    badgeColor = 'bg-indigo-600 text-white';
-  } else if (role === 'TAMU') {
-    maxBooks = 2;
-    durationDays = 7;
-    roleLabel = 'Pemustaka Tamu / Umum';
-    badgeColor = 'bg-amber-600 text-white';
-  }
+  const roleMeta = useMemo(() => {
+    if (role === 'GURU') {
+      return {
+        label: 'Guru / Tenaga Pendidik',
+        shortLabel: 'Guru',
+        portalTitle: 'Dashboard Layanan Guru',
+        idLabel: 'NIP',
+        unitLabel: 'Mata Pelajaran / Unit',
+        unitFallback: 'Tenaga Pendidik',
+        subtitle:
+          'Pantau referensi ajar, pinjaman hingga 5 buku selama 14 hari, Buku Panduan Guru SIBI, dan pengajuan pengadaan koleksi.',
+        entitlementNote:
+          'Sebagai Tenaga Pendidik, Anda berhak meminjam hingga 5 koleksi sekaligus selama 14 hari, mengakses Buku Panduan Guru di Ruang Baca Virtual, serta mengajukan prioritas pengadaan buku referensi.',
+        recHeading: 'Rekomendasi Referensi & Bahan Ajar',
+        recSub: 'Koleksi terbaru untuk mendukung pembelajaran dan literasi kelas',
+        quickActions: [
+          { label: 'Pinjam Mandiri', tab: 'pinjam' as MandiriTab, icon: BarcodeIcon, primary: true },
+          { label: 'Ruang Baca Virtual', tab: 'ruangbaca' as MandiriTab, icon: BookOpen, primary: false },
+          { label: 'Request Buku Ajar', tab: 'request' as MandiriTab, icon: MessageSquarePlus, primary: false },
+        ],
+      };
+    }
+    if (role === 'TENDIK') {
+      return {
+        label: 'Tenaga Kependidikan',
+        shortLabel: 'Tendik',
+        portalTitle: 'Dashboard Layanan Tendik',
+        idLabel: 'NIP / ID Pegawai',
+        unitLabel: 'Unit / Bagian',
+        unitFallback: 'Tata Usaha / Staf Sekolah',
+        subtitle:
+          'Akses katalog buku kerja & literasi hingga 4 buku selama 10 hari, perpanjangan mandiri, serta layanan kartu digital.',
+        entitlementNote:
+          'Sebagai Tenaga Kependidikan, Anda berhak meminjam hingga 4 koleksi selama 10 hari, melakukan perpanjangan mandiri online, serta memanfaatkan koleksi digital Ruang Baca Virtual.',
+        recHeading: 'Rekomendasi Koleksi & Literasi Umum',
+        recSub: 'Pilihan buku pengembangan diri, administrasi, dan bacaan populer',
+        quickActions: [
+          { label: 'Pinjam Mandiri', tab: 'pinjam' as MandiriTab, icon: BarcodeIcon, primary: true },
+          { label: 'Perpanjangan Buku', tab: 'perpanjang' as MandiriTab, icon: RotateCw, primary: false },
+          { label: 'Ruang Baca Virtual', tab: 'ruangbaca' as MandiriTab, icon: BookOpen, primary: false },
+        ],
+      };
+    }
+    if (role === 'TAMU') {
+      return {
+        label: 'Pemustaka Umum / Tamu',
+        shortLabel: 'Umum',
+        portalTitle: 'Dashboard Pemustaka Umum',
+        idLabel: 'NIK / Identitas Tamu',
+        unitLabel: 'Instansi / Asal',
+        unitFallback: 'Masyarakat Umum / Alumni',
+        subtitle:
+          'Jelajahi katalog OPAC sekolah, akses ribuan e-book gratis di Ruang Baca Virtual, dan pantau status kunjungan Anda.',
+        entitlementNote:
+          'Pemustaka Umum / Tamu dapat memanfaatkan layanan baca di tempat, meminjam hingga 2 koleksi selama 7 hari sesuai ketentuan keanggotaan, serta mengakses koleksi digital Ruang Baca Virtual.',
+        recHeading: 'Koleksi Pilihan Perpustakaan',
+        recSub: 'Buku populer, sejarah, dan bacaan umum yang tersedia di rak',
+        quickActions: [
+          { label: 'Jelajahi Katalog OPAC', tab: 'koleksi' as MandiriTab, icon: Search, primary: true },
+          { label: 'Ruang Baca Virtual', tab: 'ruangbaca' as MandiriTab, icon: BookOpen, primary: false },
+          { label: 'Kartu & QR Check-In', tab: 'kartu' as MandiriTab, icon: CreditCard, primary: false },
+        ],
+      };
+    }
+    return {
+      label: 'Siswa',
+      shortLabel: 'Siswa',
+      portalTitle: 'Dashboard Layanan Siswa',
+      idLabel: 'NIS',
+      unitLabel: 'Kelas',
+      unitFallback: 'Siswa Aktif',
+      subtitle:
+        'Pantau buku pelajaran & literasi yang dipinjam, sisa waktu pengembalian, status bebas pustaka, serta ribuan e-book gratis.',
+      entitlementNote:
+        'Sebagai Siswa aktif, Anda berhak meminjam hingga 3 buku selama 7 hari, memperpanjang pinjaman secara mandiri, mengakses Ruang Baca Virtual, dan mencetak Kartu Anggota digital.',
+      recHeading: 'Rekomendasi Buku Pelajaran & Fiksi Populer',
+      recSub: 'Pilihan koleksi menarik yang tersedia untuk langsung dipinjam',
+      quickActions: [
+        { label: 'Pinjam Mandiri', tab: 'pinjam' as MandiriTab, icon: BarcodeIcon, primary: true },
+        { label: 'Ruang Baca Virtual', tab: 'ruangbaca' as MandiriTab, icon: BookOpen, primary: false },
+        { label: 'Kartu Anggota & QR', tab: 'kartu' as MandiriTab, icon: CreditCard, primary: false },
+      ],
+    };
+  }, [role]);
+
+  const roleLabel = roleMeta.label;
 
   // Active loans for this user
   const userLoans = peminjaman.filter(
     (p) =>
       p.anggotaId === currentMember.id ||
       p.nomorAnggota === currentMember.nomorAnggota ||
-      p.nisNip === currentMember.nisNip
+      (currentMember.nisNip && currentMember.nisNip !== '-' && p.nisNip === currentMember.nisNip)
   );
 
   const activeBorrowedItems: { loan: Peminjaman; item: PeminjamanItem; book?: Buku }[] = [];
@@ -190,8 +283,27 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
     });
   });
 
+  const todayIso = new Date().toISOString().split('T')[0];
+  const overdueBorrowedItems = activeBorrowedItems.filter(
+    ({ item }) => todayIso > item.tanggalJatuhTempo
+  );
+  const totalHistoryBooks = userLoans.reduce((sum, l) => sum + (l.items?.length || l.jumlahBuku || 0), 0);
+
   const totalBorrowed = activeBorrowedItems.length;
   const remainingQuota = Math.max(0, maxBooks - totalBorrowed);
+
+  // Member visits history
+  const myVisits = useMemo(
+    () =>
+      (kunjungan || []).filter(
+        (k) =>
+          (k.anggotaId && k.anggotaId === currentMember.id) ||
+          (k.nomorAnggota &&
+            k.nomorAnggota.toLowerCase() === currentMember.nomorAnggota.toLowerCase()) ||
+          k.nama.toLowerCase() === currentMember.nama.toLowerCase()
+      ),
+    [kunjungan, currentMember.id, currentMember.nomorAnggota, currentMember.nama]
+  );
 
   // Unpaid fines for this member
   const memberFines = denda.filter(
@@ -200,6 +312,13 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
       d.status !== 'LUNAS'
   );
   const totalUnpaidFines = memberFines.reduce((sum, d) => sum + d.sisaDenda, 0);
+  const isEligibleBebasPustaka = totalBorrowed === 0 && totalUnpaidFines === 0;
+  const masaBerlakuFormatted = formatMasaBerlakuDisplay(
+    currentMember.masaBerlaku,
+    currentMember.kelas,
+    currentMember.jenisAnggota,
+    currentMember.rombel
+  );
 
   // Active book reservations for this member/student
   const myReservations = (dbState.reservasiBuku || []).filter(
@@ -212,6 +331,90 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
 
   const readyReservations = myReservations.filter((r) => r.status === 'SIAP_DIAMBIL');
   const hasReadyReservation = readyReservations.length > 0;
+
+  // Dynamic greeting & formatted date matching Admin DashboardView
+  const greetingText = useMemo(() => {
+    const h = new Date().getHours();
+    if (h < 11) return 'Selamat Pagi';
+    if (h < 15) return 'Selamat Siang';
+    if (h < 18) return 'Selamat Sore';
+    return 'Selamat Malam';
+  }, []);
+
+  const formattedDateDisplay = useMemo(() => {
+    return new Date().toLocaleDateString('id-ID', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    });
+  }, []);
+
+  // Role-tailored recommended books (books with verified cover & available copies first)
+  const recommendedBooks = useMemo(() => {
+    const availByBook = new Map<string, number>();
+    for (const e of eksemplar) {
+      if (e.status === 'TERSEDIA') {
+        availByBook.set(e.bukuId, (availByBook.get(e.bukuId) || 0) + 1);
+      }
+    }
+    const roleMatch = (b: Buku): number => {
+      const text = `${b.judul} ${b.subjudul || ''} ${b.klasifikasiDdc || ''}`.toLowerCase();
+      if (role === 'GURU') {
+        return /\b(kurikulum|panduan|pendidikan|pengajaran|metode|fisika|kimia|biologi|matematika|ekonomi|sejarah|sosiologi|geografi)\b/.test(
+          text
+        )
+          ? 2
+          : 0;
+      }
+      if (role === 'SISWA') {
+        return /\b(novel|laskar|bumi|negeri|sma|kelas|matematika|fisika|kimia|biologi|sejarah|bahasa|utbk|olimpiade)\b/.test(
+          text
+        )
+          ? 2
+          : 0;
+      }
+      if (role === 'TENDIK') {
+        return /\b(manajemen|administrasi|komputer|perpustakaan|komunikasi|kepemimpinan|psikologi|motivasi|hukum)\b/.test(
+          text
+        )
+          ? 2
+          : 0;
+      }
+      return /\b(sejarah|biografi|budaya|novel|ensiklopedia|indonesia|kudus|filsafat|agama)\b/.test(
+        text
+      )
+        ? 2
+        : 0;
+    };
+
+    return [...buku]
+      .sort((a, b) => {
+        const scoreA =
+          (a.coverUrl ? 4 : 0) +
+          ((availByBook.get(a.id) || 0) > 0 ? 3 : 0) +
+          roleMatch(a);
+        const scoreB =
+          (b.coverUrl ? 4 : 0) +
+          ((availByBook.get(b.id) || 0) > 0 ? 3 : 0) +
+          roleMatch(b);
+        return scoreB - scoreA;
+      })
+      .slice(0, 6);
+  }, [buku, eksemplar, role]);
+
+  const pageTitles: Record<MandiriTab, string> = {
+    dashboard: roleMeta.portalTitle,
+    koleksi: 'Katalog Koleksi Buku (OPAC)',
+    reservasi: 'Reservasi & Antrean Buku Saya',
+    ruangbaca: 'Ruang Baca Virtual (E-Book)',
+    pinjam: 'Peminjaman Mandiri Barcode',
+    perpanjang: 'Perpanjangan & Pengembalian Mandiri',
+    riwayat: 'Riwayat Transaksi Peminjaman',
+    request: 'Request / Usulan Pengadaan Buku',
+    profil: 'Data Diri & Foto Profil Anggota',
+    kartu: 'Kartu Anggota Digital (KTA)',
+  };
 
   const handleCancelReservation = (rsvId: string) => {
     if (window.confirm('Apakah Anda yakin ingin membatalkan antrean pemesanan (reservasi) buku ini?')) {
@@ -528,624 +731,1823 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
     );
   });
 
+  const activeMenuStyles: Record<
+    MandiriTab,
+    { gradient: string; shadow: string; accent: string }
+  > = {
+    dashboard: {
+      gradient: 'linear-gradient(135deg, #3B82F6 0%, #2563EB 55%, #1D4ED8 100%)',
+      shadow: '0 10px 20px -8px rgba(37, 99, 235, 0.58), inset 0 1px 0 rgba(255,255,255,0.35)',
+      accent: '#2563EB',
+    },
+    koleksi: {
+      gradient: 'linear-gradient(135deg, #6366F1 0%, #4F46E5 55%, #4338CA 100%)',
+      shadow: '0 10px 20px -8px rgba(79, 70, 229, 0.58), inset 0 1px 0 rgba(255,255,255,0.35)',
+      accent: '#4F46E5',
+    },
+    ruangbaca: {
+      gradient: 'linear-gradient(135deg, #D946EF 0%, #C026D3 55%, #A21CAF 100%)',
+      shadow: '0 10px 20px -8px rgba(192, 38, 211, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
+      accent: '#C026D3',
+    },
+    pinjam: {
+      gradient: 'linear-gradient(135deg, #06B6D4 0%, #0891B2 55%, #0E7490 100%)',
+      shadow: '0 10px 20px -8px rgba(8, 145, 178, 0.58), inset 0 1px 0 rgba(255,255,255,0.35)',
+      accent: '#0891B2',
+    },
+    perpanjang: {
+      gradient: 'linear-gradient(135deg, #10B981 0%, #059669 55%, #047857 100%)',
+      shadow: '0 10px 20px -8px rgba(5, 150, 105, 0.58), inset 0 1px 0 rgba(255,255,255,0.35)',
+      accent: '#059669',
+    },
+    reservasi: {
+      gradient: 'linear-gradient(135deg, #8B5CF6 0%, #7C3AED 55%, #6D28D9 100%)',
+      shadow: '0 10px 20px -8px rgba(124, 58, 237, 0.58), inset 0 1px 0 rgba(255,255,255,0.35)',
+      accent: '#7C3AED',
+    },
+    riwayat: {
+      gradient: 'linear-gradient(135deg, #0EA5E9 0%, #0284C7 55%, #0369A1 100%)',
+      shadow: '0 10px 20px -8px rgba(2, 132, 199, 0.58), inset 0 1px 0 rgba(255,255,255,0.35)',
+      accent: '#0284C7',
+    },
+    request: {
+      gradient: 'linear-gradient(135deg, #F59E0B 0%, #D97706 55%, #B45309 100%)',
+      shadow: '0 10px 20px -8px rgba(217, 119, 6, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
+      accent: '#D97706',
+    },
+    profil: {
+      gradient: 'linear-gradient(135deg, #14B8A6 0%, #0D9488 55%, #0F766E 100%)',
+      shadow: '0 10px 20px -8px rgba(13, 148, 136, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
+      accent: '#0D9488',
+    },
+    kartu: {
+      gradient: 'linear-gradient(135deg, #A855F7 0%, #9333EA 55%, #7E22CE 100%)',
+      shadow: '0 10px 20px -8px rgba(147, 51, 234, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
+      accent: '#9333EA',
+    },
+  };
+
+  const memberNavItems: {
+    key: MandiriTab;
+    label: string;
+    shortLabel: string;
+    icon: React.ReactNode;
+    group?: string;
+    badge?: string | number;
+    badgeAlert?: boolean;
+  }[] = [
+    {
+      key: 'dashboard',
+      label: 'Dashboard Pemustaka',
+      shortLabel: 'Dashboard',
+      icon: <LayoutDashboard className="w-[18px] h-[18px]" />,
+    },
+    {
+      key: 'koleksi',
+      label: 'Koleksi Buku (OPAC)',
+      shortLabel: 'Katalog',
+      icon: <Search className="w-[18px] h-[18px]" />,
+      group: 'Katalog & Layanan',
+    },
+    {
+      key: 'ruangbaca',
+      label: 'Ruang Baca Virtual',
+      shortLabel: 'E-Book',
+      icon: <BookOpen className="w-[18px] h-[18px]" />,
+      badge: 'E-BOOK',
+    },
+    {
+      key: 'pinjam',
+      label: 'Pinjam Mandiri',
+      shortLabel: 'Pinjam',
+      icon: <BarcodeIcon className="w-[18px] h-[18px]" />,
+      badge: cart.length > 0 ? cart.length : undefined,
+    },
+    {
+      key: 'perpanjang',
+      label: 'Perpanjangan Mandiri',
+      shortLabel: 'Perpanjang',
+      icon: <RotateCw className="w-[18px] h-[18px]" />,
+      badge: activeBorrowedItems.length > 0 ? activeBorrowedItems.length : undefined,
+      badgeAlert: overdueBorrowedItems.length > 0,
+    },
+    {
+      key: 'reservasi',
+      label: 'Reservasi Buku Saya',
+      shortLabel: 'Reservasi',
+      icon: <CalendarClock className="w-[18px] h-[18px]" />,
+      badge: myReservations.length > 0 ? myReservations.length : undefined,
+      badgeAlert: hasReadyReservation,
+    },
+    {
+      key: 'riwayat',
+      label: 'Riwayat Transaksi',
+      shortLabel: 'Riwayat',
+      icon: <History className="w-[18px] h-[18px]" />,
+    },
+    {
+      key: 'request',
+      label: 'Request Buku Baru',
+      shortLabel: 'Request',
+      icon: <MessageSquarePlus className="w-[18px] h-[18px]" />,
+      badge: myBookRequests.length > 0 ? myBookRequests.length : undefined,
+    },
+    {
+      key: 'profil',
+      label: 'Data Diri & Foto',
+      shortLabel: 'Profil',
+      icon: <UserIcon className="w-[18px] h-[18px]" />,
+      group: 'Profil & Kartu',
+    },
+    {
+      key: 'kartu',
+      label: 'Cetak Kartu (KTA)',
+      shortLabel: 'Kartu KTA',
+      icon: <CreditCard className="w-[18px] h-[18px]" />,
+    },
+  ];
+
+  const dashboardKpiCards = [
+    {
+      label: 'Buku Sedang Dipinjam',
+      value: `${totalBorrowed}`,
+      subMetric: `/ ${maxBooks} Maks`,
+      meta:
+        overdueBorrowedItems.length > 0
+          ? `${overdueBorrowedItems.length} buku melewati jatuh tempo`
+          : `Sisa kuota pinjam ${remainingQuota} buku`,
+      accentColor: overdueBorrowedItems.length > 0 ? '#E11D48' : theme.primary,
+      icon: BookOpen,
+      orb: theme.kpiOrbs[0],
+      tab: 'perpanjang' as MandiriTab,
+    },
+    {
+      label: 'Aktivitas Baca & Kunjungan',
+      value: `${totalHistoryBooks}`,
+      subMetric: `${myVisits.length} Kunj.`,
+      meta: `Durasi ${durationDays} hari · ${userLoans.length} transaksi`,
+      accentColor: '#10B981',
+      icon: History,
+      orb: theme.kpiOrbs[1],
+      tab: 'riwayat' as MandiriTab,
+    },
+    {
+      label: 'Reservasi & Usulan Buku',
+      value: `${myReservations.length}`,
+      subMetric: `${myBookRequests.length} Request`,
+      meta: hasReadyReservation
+        ? `${readyReservations.length} buku siap diambil di meja sirkulasi`
+        : 'Antrean pesanan & usulan koleksi',
+      accentColor: hasReadyReservation ? '#059669' : '#D97706',
+      icon: CalendarClock,
+      orb: theme.kpiOrbs[2],
+      tab: 'reservasi' as MandiriTab,
+    },
+    role === 'SISWA'
+      ? {
+          label: 'Denda & Bebas Pustaka',
+          value: totalUnpaidFines > 0 ? `Rp${totalUnpaidFines.toLocaleString('id-ID')}` : 'Rp0',
+          subMetric: isEligibleBebasPustaka ? 'Layak' : 'Tertahan',
+          meta: isEligibleBebasPustaka
+            ? 'Memenuhi syarat Surat Bebas Pustaka'
+            : 'Selesaikan pinjaman/denda terlebih dulu',
+          accentColor: isEligibleBebasPustaka ? '#059669' : '#E11D48',
+          icon: FileCheck2,
+          orb: theme.kpiOrbs[3],
+          tab: 'perpanjang' as MandiriTab,
+        }
+      : {
+          label: 'Status Denda & Anggota',
+          value: totalUnpaidFines > 0 ? `Rp${totalUnpaidFines.toLocaleString('id-ID')}` : 'Bebas',
+          subMetric: currentMember.status,
+          meta: `Berlaku s.d. ${masaBerlakuFormatted}`,
+          accentColor: totalUnpaidFines > 0 ? '#E11D48' : '#059669',
+          icon: CheckCircle2,
+          orb: theme.kpiOrbs[3],
+          tab: 'profil' as MandiriTab,
+        },
+  ];
+
+  const getDaysDiffFromToday = (dueDate: string) => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const due = new Date(`${dueDate}T00:00:00`);
+    return Math.round((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  };
+
   return (
-    <div className="min-h-screen bg-slate-100 flex flex-col font-sans">
-      {/* Top Bar Navigation */}
-      <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30 shadow-md no-print">
-        <div className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setIsMobileNavOpen(!isMobileNavOpen)}
-              className="lg:hidden p-2 rounded-xl bg-slate-800 text-slate-300 hover:text-white border border-slate-700 cursor-pointer transition-colors"
-              title="Menu Navigasi Pemustaka"
-            >
-              {isMobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-            </button>
-            <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-md shrink-0">
-              <BookOpen className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-black text-sm sm:text-base tracking-tight text-white">
-                  LAYANAN MANDIRI PEMUSTAKA
-                </span>
-                <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${badgeColor}`}>
-                  {role}
-                </span>
-              </div>
-              <p className="text-[11px] text-blue-300">
-                {settings.namaPerpustakaan && settings.namaSekolah && !settings.namaPerpustakaan.toLowerCase().includes(settings.namaSekolah.toLowerCase()) && !settings.namaSekolah.toLowerCase().includes(settings.namaPerpustakaan.toLowerCase())
-                  ? `${settings.namaPerpustakaan} • ${settings.namaSekolah}`
-                  : (settings.namaPerpustakaan || settings.namaSekolah || 'Perpustakaan SMA Negeri 1 Kudus')}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowChangePasswordModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-400/30 rounded-xl text-xs font-bold transition-all cursor-pointer"
-              title="Ganti Password Akun"
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Ganti Password</span>
-            </button>
-
-            <button
-              onClick={onGoToPublic}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-blue-200 border border-slate-700 rounded-xl text-xs font-bold transition-all cursor-pointer"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Portal Publik</span>
-            </button>
-
-            <button
-              onClick={onLogout}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 rounded-xl text-xs font-bold transition-all cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Keluar</span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* Layout Container: Dashboard Navigasi di Sisi Kiri & Konten di Sisi Kanan */}
-      <div className="flex-1 flex flex-col lg:flex-row w-full min-h-0">
+    <div
+      data-admin-theme={theme.id}
+      data-dark={isDark ? 'true' : 'false'}
+      style={
+        {
+          background: theme.canvasStyle,
+          '--t3d-card-bg': theme.cardBg,
+          '--t3d-card-border': theme.cardBorder,
+          '--t3d-card-shadow': theme.cardShadow,
+          '--t3d-card-hover-shadow': theme.cardHoverShadow,
+          '--t3d-accent': theme.primary,
+          '--t3d-accent-soft': theme.primarySoftBg,
+        } as React.CSSProperties
+      }
+      className="min-h-[100dvh] w-full overflow-x-clip flex flex-col font-sans transition-colors duration-300"
+    >
+      <div className="flex-1 flex">
         {/* Mobile Backdrop */}
         {isMobileNavOpen && (
           <div
             onClick={() => setIsMobileNavOpen(false)}
-            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-40 lg:hidden transition-opacity"
+            className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-40 lg:hidden transition-opacity"
           />
         )}
 
         {/* ======================================================== */}
-        {/* DASHBOARD NAVIGASI SISI KIRI (USER / PEMUSTAKA)          */}
+        {/* SIDEBAR NAVIGASI 3D (DISAMAKAN DENGAN DASHBOARD ADMIN)   */}
         {/* ======================================================== */}
         <aside
-          className={`${
-            isMobileNavOpen ? 'fixed inset-y-0 left-0 z-50 flex' : 'hidden'
-          } lg:flex w-72 shrink-0 bg-white border-r border-slate-200/90 lg:sticky lg:top-[61px] lg:h-[calc(100vh-61px)] flex-col shadow-2xl lg:shadow-xs no-print`}
+          style={{
+            background: theme.sidebarBg,
+            borderColor: theme.sidebarBorder,
+            color: theme.sidebarText,
+          }}
+          className={`fixed lg:sticky top-0 left-0 z-50 w-[276px] h-[100dvh] max-h-[100dvh] self-start shrink-0 overflow-hidden backdrop-blur-xl flex flex-col transition-transform duration-300 ease-in-out no-print border-r shadow-xl lg:shadow-none ${
+            isMobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+          }`}
         >
-          {/* User Mini Profile Header */}
-          <div className="p-4 border-b border-slate-100 bg-gradient-to-b from-slate-50/80 to-white">
-            <div className="flex items-center gap-3">
-              <div className="relative w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-700 to-indigo-600 text-white flex items-center justify-center font-black shadow-md border-2 border-white shrink-0 overflow-hidden">
-                <MemberPhoto
-                  foto={currentMember.foto}
-                  jenisAnggota={currentMember.jenisAnggota}
-                  jenisKelamin={currentMember.jenisKelamin}
-                  alt={currentMember.nama}
-                  className="w-full h-full object-cover object-top"
-                />
-                <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 border-2 border-white rounded-full"></span>
-              </div>
-              <div className="min-w-0 flex-1">
-                <h2 className="text-sm font-extrabold text-slate-900 truncate leading-snug">
-                  {currentMember.nama}
-                </h2>
-                <div className="flex items-center gap-1.5 mt-0.5">
-                  <span className={`px-2 py-0.2 rounded-full text-[10px] font-black uppercase shadow-2xs ${badgeColor}`}>
-                    {roleLabel}
-                  </span>
-                  <span className="text-[11px] font-mono text-slate-500 truncate">
-                    {currentMember.nomorAnggota}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Quick Stats Pill */}
-            <div className="grid grid-cols-2 gap-2 mt-3 pt-3 border-t border-slate-100">
-              <div className="p-2 bg-blue-50/70 rounded-xl border border-blue-100 text-center">
-                <span className="text-[9px] font-bold text-blue-700 uppercase block">Dipinjam</span>
-                <span className="text-sm font-black text-blue-900">
-                  {totalBorrowed} <span className="text-[10px] font-normal text-blue-600">/ {maxBooks}</span>
-                </span>
-              </div>
-              <div className="p-2 bg-emerald-50/70 rounded-xl border border-emerald-100 text-center">
-                <span className="text-[9px] font-bold text-emerald-700 uppercase block">Sisa Kuota</span>
-                <span className="text-sm font-black text-emerald-800">
-                  {remainingQuota} <span className="text-[10px] font-normal text-emerald-600">Buku</span>
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Vertical Dashboard Nav Menu */}
-          <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-            <div className="px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-              Navigasi Layanan Pemustaka
-            </div>
-
-            <button
-              type="button"
-              onClick={() => handleSelectTab('koleksi')}
-              className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-between cursor-pointer ${
-                activeTab === 'koleksi'
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-600/20'
-                  : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <Search className="w-4 h-4 shrink-0" />
-                <span>Koleksi Buku (Katalog)</span>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSelectTab('reservasi')}
-              className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-between cursor-pointer ${
-                activeTab === 'reservasi'
-                  ? 'bg-violet-600 text-white shadow-md shadow-violet-600/20'
-                  : 'text-violet-800 hover:bg-violet-50/80'
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <CalendarClock className="w-4 h-4 shrink-0" />
-                <span>Reservasi Buku Saya</span>
-              </div>
-              {myReservations.length > 0 && (
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                    hasReadyReservation
-                      ? 'bg-emerald-400 text-slate-950 animate-pulse'
-                      : activeTab === 'reservasi'
-                      ? 'bg-white/25 text-white'
-                      : 'bg-violet-200 text-violet-900'
-                  }`}
-                >
-                  {myReservations.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSelectTab('ruangbaca')}
-              className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-between cursor-pointer ${
-                activeTab === 'ruangbaca'
-                  ? 'bg-teal-600 text-white shadow-md shadow-teal-600/20'
-                  : 'text-teal-800 hover:bg-teal-50/80'
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <BookOpen className="w-4 h-4 shrink-0" />
-                <span>Ruang Baca Virtual</span>
-              </div>
-              <span
-                className={`px-1.5 py-0.2 rounded-full text-[9px] font-extrabold ${
-                  activeTab === 'ruangbaca' ? 'bg-white/20 text-white' : 'bg-teal-100 text-teal-800'
-                }`}
+          {/* Brand Header (Identik dengan Sidebar Admin) */}
+          <div
+            style={{ borderColor: theme.sidebarBorder }}
+            className="shrink-0 px-4 py-3.5 border-b flex items-center justify-between"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className="orb-3d w-10 h-10 rounded-xl flex items-center justify-center shrink-0 p-1"
+                style={{
+                  background: theme.kpiOrbs[0].bg,
+                  boxShadow: theme.kpiOrbs[0].shadow,
+                }}
               >
-                E-BOOK
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSelectTab('pinjam')}
-              className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-between cursor-pointer ${
-                activeTab === 'pinjam'
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-600/20'
-                  : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <BarcodeIcon className="w-4 h-4 shrink-0" />
-                <span>Pinjam Mandiri</span>
+                {settings?.webLogoUrl ? (
+                  <img
+                    src={settings.webLogoUrl}
+                    alt="Logo"
+                    className="w-full h-full rounded-lg object-contain bg-white/95 p-0.5"
+                  />
+                ) : (
+                  <LogoSmasaKudus className="w-8 h-8 object-contain" />
+                )}
               </div>
-              {cart.length > 0 && (
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                    activeTab === 'pinjam' ? 'bg-white text-blue-600' : 'bg-blue-100 text-blue-700'
-                  }`}
+              <div className="min-w-0">
+                <h1
+                  style={{ color: theme.textPrimary }}
+                  className="text-[15px] font-extrabold tracking-tight truncate max-w-[178px]"
                 >
-                  {cart.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSelectTab('perpanjang')}
-              className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-between cursor-pointer ${
-                activeTab === 'perpanjang'
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-600/20'
-                  : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <RotateCw className="w-4 h-4 shrink-0" />
-                <span>Perpanjangan Mandiri</span>
-              </div>
-              {activeBorrowedItems.length > 0 && (
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                    activeTab === 'perpanjang' ? 'bg-white/25 text-white' : 'bg-slate-100 text-slate-700'
-                  }`}
+                  {settings?.namaPerpustakaan
+                    ? settings.namaPerpustakaan.split(' ')[0] +
+                      ' ' +
+                      (settings.namaPerpustakaan.split(' ')[1] || '')
+                    : 'SIPERPUS'}
+                </h1>
+                <p
+                  style={{ color: theme.primary }}
+                  className="text-xs font-semibold truncate max-w-[178px]"
                 >
-                  {activeBorrowedItems.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSelectTab('riwayat')}
-              className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2.5 cursor-pointer ${
-                activeTab === 'riwayat'
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-600/20'
-                  : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <History className="w-4 h-4 shrink-0" />
-              <span>Riwayat Transaksi</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSelectTab('request')}
-              className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-between cursor-pointer ${
-                activeTab === 'request'
-                  ? 'bg-amber-500 text-slate-950 shadow-md shadow-amber-500/20'
-                  : 'text-amber-800 hover:bg-amber-50/80'
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <MessageSquarePlus className="w-4 h-4 shrink-0" />
-                <span>Request Buku Baru</span>
-              </div>
-              {myBookRequests.length > 0 && (
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                    activeTab === 'request' ? 'bg-slate-950 text-amber-300' : 'bg-amber-100 text-amber-900'
-                  }`}
-                >
-                  {myBookRequests.length}
-                </span>
-              )}
-            </button>
-
-            <div className="pt-3 pb-1 px-3 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-              Profil & Kartu
-            </div>
-
-            <button
-              type="button"
-              onClick={() => handleSelectTab('profil')}
-              className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2.5 cursor-pointer ${
-                activeTab === 'profil'
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-600/20'
-                  : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <UserIcon className="w-4 h-4 shrink-0" />
-              <span>Data Diri & Input Foto</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSelectTab('kartu')}
-              className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2.5 cursor-pointer ${
-                activeTab === 'kartu'
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-600/20'
-                  : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <CreditCard className="w-4 h-4 shrink-0" />
-              <span>Cetak Kartu Mandiri</span>
-            </button>
-          </nav>
-
-          {/* Sidebar Footer Actions */}
-          <div className="p-3 border-t border-slate-100 bg-slate-50/60 space-y-1">
-            <button
-              type="button"
-              onClick={() => setShowChangePasswordModal(true)}
-              className="w-full px-3 py-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer"
-            >
-              <KeyRound className="w-3.5 h-3.5 text-amber-600" />
-              <span>Ganti Password Akun</span>
-            </button>
-            <button
-              type="button"
-              onClick={onLogout}
-              className="w-full px-3 py-2 text-rose-600 hover:text-rose-700 hover:bg-rose-50 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Keluar dari Akun</span>
-            </button>
-          </div>
-        </aside>
-
-        {/* ======================================================== */}
-        {/* KONTEN UTAMA (SISI KANAN)                                */}
-        {/* ======================================================== */}
-        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 space-y-6">
-        {/* User Profile Card & Quota Bar */}
-        <div className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200 shadow-sm relative overflow-hidden no-print">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-700 to-indigo-600 text-white flex items-center justify-center text-xl font-black shadow-md border-2 border-white shrink-0 overflow-hidden">
-                <MemberPhoto
-                  foto={currentMember.foto}
-                  jenisAnggota={currentMember.jenisAnggota}
-                  jenisKelamin={currentMember.jenisKelamin}
-                  alt={currentMember.nama}
-                  className="w-full h-full object-cover object-top"
-                />
-              </div>
-
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h1 className="text-lg sm:text-xl font-black text-slate-900">
-                    {currentMember.nama}
-                  </h1>
-                  <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase shadow-xs ${badgeColor}`}>
-                    {roleLabel}
-                  </span>
-                </div>
-                <div className="text-xs text-slate-500 mt-1 flex items-center gap-3 flex-wrap font-medium">
-                  <span>No. Anggota: <strong className="font-mono text-slate-800">{currentMember.nomorAnggota}</strong></span>
-                  <span>•</span>
-                  {role === 'SISWA' ? (
-                    <>
-                      <span>NIS: <strong className="font-mono text-slate-800">{currentMember.nisNip}</strong></span>
-                      <span>•</span>
-                      <span>NISN: <strong className="font-mono text-blue-700">{currentMember.nisn || currentUser.nisn || '0061234567'}</strong></span>
-                      <span>•</span>
-                      <span>Kelas: <strong className="text-slate-800">{currentMember.kelas || '-'}</strong></span>
-                    </>
-                  ) : role === 'GURU' || role === 'TENDIK' ? (
-                    <>
-                      <span>NIP: <strong className="font-mono text-emerald-800">{currentMember.nisNip}</strong></span>
-                      <span>•</span>
-                      <span>Unit / Bidang: <strong className="text-slate-800">{currentMember.kelas || (role === 'GURU' ? 'Tenaga Pendidik' : 'Tata Usaha')}</strong></span>
-                    </>
-                  ) : (
-                    <>
-                      <span>Identitas Tamu: <strong className="font-mono text-slate-800">{currentMember.nisNip || 'Umum'}</strong></span>
-                      <span>•</span>
-                      <span>Instansi: <strong className="text-slate-800">{currentMember.kelas || 'Tamu Luar / Alumni'}</strong></span>
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Quota and Fine Status Badges */}
-            <div className="flex items-center gap-3 flex-wrap">
-              <div className="px-4 py-2 bg-blue-50 border border-blue-200 rounded-2xl text-center">
-                <span className="text-[10px] font-bold text-blue-700 uppercase block">Sedang Dipinjam</span>
-                <span className="text-lg font-black text-blue-900">
-                  {totalBorrowed} <span className="text-xs font-normal text-blue-600">/ {maxBooks} Buku</span>
-                </span>
-              </div>
-
-              <div className="px-4 py-2 bg-emerald-50 border border-emerald-200 rounded-2xl text-center">
-                <span className="text-[10px] font-bold text-emerald-700 uppercase block">Sisa Kuota Pinjam</span>
-                <span className="text-lg font-black text-emerald-800">
-                  {remainingQuota} <span className="text-xs font-normal text-emerald-600">Buku</span>
-                </span>
-              </div>
-
-              <div className="px-4 py-2 bg-slate-50 border border-slate-200 rounded-2xl text-center">
-                <span className="text-[10px] font-bold text-slate-600 uppercase block">Durasi Pinjam</span>
-                <span className="text-lg font-black text-slate-900">
-                  {durationDays} <span className="text-xs font-normal text-slate-500">Hari</span>
-                </span>
-              </div>
-
-              {totalUnpaidFines > 0 ? (
-                <div className="px-4 py-2 bg-rose-50 border border-rose-200 rounded-2xl text-center">
-                  <span className="text-[10px] font-bold text-rose-700 uppercase block">Tanggungan Denda</span>
-                  <span className="text-base font-black text-rose-700">
-                    Rp{totalUnpaidFines.toLocaleString('id-ID')}
-                  </span>
-                </div>
-              ) : (
-                <div className="px-4 py-2 bg-emerald-50 border border-emerald-200 rounded-2xl text-center">
-                  <span className="text-[10px] font-bold text-emerald-700 uppercase block">Status Denda</span>
-                  <span className="text-xs font-extrabold text-emerald-800 flex items-center justify-center gap-1 mt-1">
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Bebas Denda
-                  </span>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Global Feedback Messages */}
-        {errorMsg && (
-          <div className="p-4 bg-rose-50 border border-rose-300 text-rose-800 rounded-2xl text-xs flex items-center gap-3 shadow-xs">
-            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
-            <div className="font-medium">{errorMsg}</div>
-          </div>
-        )}
-
-        {successMsg && (
-          <div className="p-4 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-2xl text-xs flex items-center gap-3 shadow-xs">
-            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-            <div className="font-semibold">{successMsg}</div>
-          </div>
-        )}
-
-        {/* Banner Notifikasi: Buku Reservasi Siap Diambil */}
-        {hasReadyReservation && (
-          <div className="bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 text-white rounded-3xl p-5 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-in fade-in duration-300">
-            <div className="flex items-start gap-3.5">
-              <div className="p-3 bg-white/20 rounded-2xl shrink-0">
-                <BellRing className="w-6 h-6 text-amber-300 animate-bounce" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] uppercase tracking-wider">
-                    Buku Reservasi Siap Diambil
-                  </span>
-                  <span className="text-emerald-100 text-xs font-semibold">
-                    {readyReservations.length} Buku Tersedia
-                  </span>
-                </div>
-                <h3 className="font-extrabold text-base mt-1">
-                  {readyReservations[0].judulBuku}
-                </h3>
-                <p className="text-xs text-emerald-100/90 mt-0.5">
-                  Buku pesanan Anda telah dikembalikan peminjam sebelumnya dan disiapkan di meja sirkulasi perpustakaan. Harap ambil sebelum{' '}
-                  <strong className="text-amber-300">{readyReservations[0].batasAmbil || '3 hari ke depan'}</strong>.
+                  {settings?.namaSekolah || 'SMA Negeri 1 Kudus'}
                 </p>
               </div>
             </div>
 
             <button
-              onClick={() => handleSelectTab('reservasi')}
-              className="px-4 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl text-xs font-black shadow-md transition-all shrink-0 cursor-pointer self-start sm:self-center"
+              type="button"
+              onClick={() => setIsMobileNavOpen(false)}
+              style={{ color: theme.textMuted }}
+              className="lg:hidden p-1.5 rounded-lg hover:bg-slate-500/10 cursor-pointer"
+              aria-label="Tutup menu"
             >
-              Lihat Detail Reservasi Saya →
+              <X className="w-4 h-4" />
             </button>
           </div>
-        )}
 
-        {/* Tab Selection Navigation (Hanya tampil di layar ponsel/tablet kecil) */}
-        <div className="lg:hidden flex border-b border-slate-200 bg-white rounded-2xl p-1.5 shadow-xs gap-1 overflow-x-auto no-print">
-          <button
-            onClick={() => handleSelectTab('koleksi')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
-              activeTab === 'koleksi'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
+          {/* Ringkasan Identitas Pemustaka di Sidebar */}
+          <div
+            style={{ borderColor: theme.sidebarBorder }}
+            className="shrink-0 px-4 py-3 border-b"
           >
-            <Search className="w-4 h-4" />
-            <span>Koleksi Buku (Katalog)</span>
-          </button>
-
-          <button
-            onClick={() => handleSelectTab('reservasi')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
-              activeTab === 'reservasi'
-                ? 'bg-violet-600 text-white shadow-sm'
-                : 'text-violet-800 bg-violet-50/70 hover:bg-violet-100'
-            }`}
-          >
-            <CalendarClock className="w-4 h-4" />
-            <span>Reservasi Buku Saya</span>
-            {myReservations.length > 0 && (
-              <span
-                className={`ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-black ${
-                  hasReadyReservation
-                    ? 'bg-emerald-500 text-white animate-pulse'
-                    : 'bg-violet-200 text-violet-900'
-                }`}
+            <div className="flex items-center gap-2.5">
+              <div
+                className="w-10 h-10 rounded-xl overflow-hidden shrink-0 border-2 shadow-sm"
+                style={{ borderColor: theme.primaryBorder }}
               >
-                {myReservations.length}
-              </span>
+                <MemberPhoto
+                  foto={currentMember.foto}
+                  jenisAnggota={currentMember.jenisAnggota}
+                  jenisKelamin={currentMember.jenisKelamin}
+                  alt={currentMember.nama}
+                  className="w-full h-full object-cover object-top"
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div
+                  style={{ color: theme.textPrimary }}
+                  className="text-xs font-extrabold truncate leading-snug"
+                >
+                  {currentMember.nama}
+                </div>
+                <div
+                  style={{ color: theme.textMuted }}
+                  className="text-[11px] truncate font-medium mt-0.5"
+                >
+                  <span style={{ color: theme.primary }} className="font-bold">
+                    {roleMeta.shortLabel}
+                  </span>{' '}
+                  · <span className="font-mono">{currentMember.nomorAnggota}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Vertical Navigation Menu */}
+          <nav className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 space-y-1 text-sm">
+            {memberNavItems.map((item) => {
+              const active = activeTab === item.key;
+              const activePalette = activeMenuStyles[item.key];
+              return (
+                <React.Fragment key={item.key}>
+                  {item.group && (
+                    <div
+                      style={{ color: theme.sidebarMuted }}
+                      className="pt-4 pb-1.5 px-3 text-[11px] font-extrabold tracking-wider uppercase opacity-80"
+                    >
+                      {item.group}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab(item.key)}
+                    style={
+                      active
+                        ? {
+                            background: activePalette.gradient,
+                            color: '#FFFFFF',
+                            boxShadow: activePalette.shadow,
+                          }
+                        : undefined
+                    }
+                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[14px] leading-snug transition-all text-left cursor-pointer ${
+                      active
+                        ? 'font-bold translate-x-0.5'
+                        : isDark
+                        ? 'font-medium text-slate-200 hover:bg-slate-800/80 hover:text-white'
+                        : 'font-medium text-slate-700 hover:bg-slate-100/90 hover:text-slate-950'
+                    }`}
+                  >
+                    <span
+                      style={active ? { color: '#FFFFFF' } : { color: activePalette.accent }}
+                      className="shrink-0 transition-transform"
+                    >
+                      {item.icon}
+                    </span>
+                    <span className="truncate flex-1">{item.label}</span>
+                    {item.badge !== undefined && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold font-mono tabular-nums ${
+                          active
+                            ? 'bg-white/25 text-white'
+                            : item.badgeAlert
+                            ? 'bg-emerald-500 text-white'
+                            : isDark
+                            ? 'bg-slate-800 text-slate-200'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </nav>
+
+          {/* Bottom 3D Gradient Card & Session Controls (Identik dengan Sidebar Admin) */}
+          <div
+            style={{ borderColor: theme.sidebarBorder }}
+            className="shrink-0 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] border-t space-y-2"
+          >
+            <div
+              className="rounded-2xl p-3 text-white relative overflow-hidden"
+              style={{
+                background: theme.gradientHero,
+                boxShadow: theme.kpiOrbs[0].shadow,
+              }}
+            >
+              <div className="flex items-center gap-2 mb-1">
+                <span className="w-6 h-6 rounded-lg bg-white/20 flex items-center justify-center">
+                  <Library className="w-3.5 h-3.5 text-white" />
+                </span>
+                <span className="text-[13px] font-extrabold tracking-tight">Portal Publik OPAC</span>
+              </div>
+              <p className="text-[11px] text-white/85 leading-snug mb-2.5">
+                Katalog online, ruang baca digital &amp; buku tamu.
+              </p>
+              <button
+                type="button"
+                onClick={onGoToPublic}
+                className="btn-3d w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-white text-slate-900 text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5" style={{ color: theme.primary }} />
+                <span>Buka Portal</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div
+                style={{
+                  background: theme.surfaceSubtle,
+                  borderColor: theme.cardBorder,
+                }}
+                className="flex-1 px-2.5 py-1.5 rounded-xl border flex items-center justify-between text-xs min-w-0"
+              >
+                <span style={{ color: theme.textMuted }}>Status</span>
+                <span
+                  style={{ color: theme.primary }}
+                  className="font-bold uppercase text-[11px] truncate"
+                >
+                  {roleMeta.shortLabel}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={onLogout}
+                className={`px-3 py-1.5 rounded-xl transition-colors text-xs font-bold flex items-center gap-1.5 cursor-pointer border whitespace-nowrap ${
+                  isDark
+                    ? 'text-rose-300 border-rose-900/60 hover:bg-rose-950/50'
+                    : 'text-rose-600 border-rose-200 hover:bg-rose-50'
+                }`}
+                title="Keluar Sesi"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Keluar</span>
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        {/* ======================================================== */}
+        {/* AREA KANAN: TOPBAR + KONTEN UTAMA                        */}
+        {/* ======================================================== */}
+        <div className="flex-1 flex flex-col min-w-0">
+          {/* Frosted-Glass Topbar (Disamakan dengan Topbar Admin) */}
+          <header
+            style={{
+              background: theme.topbarBg,
+              borderColor: theme.topbarBorder,
+            }}
+            className="sticky top-0 z-30 backdrop-blur-xl border-b px-3 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between gap-2 pt-safe no-print"
+          >
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setIsMobileNavOpen((prev) => !prev)}
+                style={{ color: theme.textSecondary }}
+                className="lg:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-slate-500/10 active:scale-95 transition-all cursor-pointer shrink-0"
+                aria-label="Buka menu"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+
+              <div className="min-w-0">
+                <h2
+                  style={{ color: theme.textPrimary }}
+                  className="text-sm sm:text-base font-extrabold leading-tight truncate"
+                >
+                  {pageTitles[activeTab]}
+                </h2>
+                <p style={{ color: theme.textMuted }} className="text-[11px] hidden sm:block truncate">
+                  {settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'} ·{' '}
+                  <span style={{ color: theme.primary }} className="font-semibold">
+                    {roleMeta.label}
+                  </span>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+              {/* Theme Palette Switcher (6 Modern 3D Themes) */}
+              {onChangeTheme && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsThemePickerOpen((prev) => !prev);
+                      setIsNotificationOpen(false);
+                    }}
+                    style={{
+                      background: theme.cardBg,
+                      borderColor: theme.cardBorder,
+                      color: theme.textPrimary,
+                    }}
+                    className="btn-3d inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap"
+                    title="Pilih Tema Warna & Palet 3D"
+                  >
+                    <Palette className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" style={{ color: theme.primary }} />
+                    <span className="hidden md:inline">Tema 3D</span>
+                    <span className="hidden sm:flex items-center -space-x-1">
+                      {theme.swatches.slice(0, 3).map((sw, idx) => (
+                        <span
+                          key={idx}
+                          className="w-3 h-3 rounded-full border border-white/90 shadow-2xs"
+                          style={{ background: sw }}
+                        />
+                      ))}
+                    </span>
+                  </button>
+
+                  {isThemePickerOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-40 bg-slate-900/20 sm:bg-transparent"
+                        onClick={() => setIsThemePickerOpen(false)}
+                      />
+                      <div
+                        style={{
+                          background: theme.cardBg,
+                          borderColor: theme.cardBorder,
+                          boxShadow: theme.cardHoverShadow,
+                          color: theme.textPrimary,
+                        }}
+                        className="fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-14 sm:top-auto sm:mt-2 w-auto sm:w-80 max-h-[75dvh] overflow-y-auto rounded-2xl border p-3.5 z-50 text-xs space-y-2.5"
+                      >
+                        <div
+                          style={{ borderColor: theme.cardBorder }}
+                          className="flex items-center justify-between pb-2 border-b"
+                        >
+                          <div>
+                            <div className="font-extrabold text-xs">Tema Palet Warna 3D</div>
+                            <div style={{ color: theme.textMuted }} className="text-[11px]">
+                              Pilih nuansa modern untuk seluruh dashboard
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-1.5">
+                          {DASHBOARD_THEMES.map((preset) => {
+                            const active = preset.id === theme.id;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => {
+                                  onChangeTheme(preset.id);
+                                  setIsThemePickerOpen(false);
+                                }}
+                                style={
+                                  active
+                                    ? {
+                                        background: preset.primarySoftBg,
+                                        borderColor: preset.primary,
+                                      }
+                                    : {
+                                        background: theme.surfaceSubtle,
+                                        borderColor: theme.cardBorder,
+                                      }
+                                }
+                                className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border text-left transition-all cursor-pointer hover:opacity-95"
+                              >
+                                <div className="min-w-0">
+                                  <div
+                                    style={{ color: active ? preset.primary : theme.textPrimary }}
+                                    className="font-bold text-xs flex items-center gap-1.5"
+                                  >
+                                    <span>{preset.name}</span>
+                                    {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                                  </div>
+                                  <div
+                                    style={{ color: theme.textMuted }}
+                                    className="text-[10px] truncate mt-0.5"
+                                  >
+                                    {preset.subtitle}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {preset.swatches.map((hex, i) => (
+                                    <span
+                                      key={i}
+                                      className="orb-3d w-4 h-4 rounded-full border border-white/80"
+                                      style={{ background: hex }}
+                                    />
+                                  ))}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Notifikasi Reservasi Siap Diambil */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsNotificationOpen((prev) => !prev);
+                    setIsThemePickerOpen(false);
+                  }}
+                  style={
+                    readyReservations.length === 0
+                      ? {
+                          background: theme.cardBg,
+                          borderColor: theme.cardBorder,
+                          color: theme.textSecondary,
+                        }
+                      : undefined
+                  }
+                  className={`btn-3d relative min-w-[38px] min-h-[38px] flex items-center justify-center p-2 rounded-xl border transition-all cursor-pointer ${
+                    readyReservations.length > 0
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                      : 'hover:opacity-90'
+                  }`}
+                  title="Notifikasi Reservasi & Pengingat"
+                >
+                  <Bell className="w-4 h-4" />
+                  {readyReservations.length > 0 && (
+                    <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center shadow-xs font-mono">
+                      {readyReservations.length}
+                    </span>
+                  )}
+                </button>
+
+                {isNotificationOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-40 bg-slate-900/20 sm:bg-transparent"
+                      onClick={() => setIsNotificationOpen(false)}
+                    />
+                    <div
+                      style={{
+                        background: theme.cardBg,
+                        borderColor: theme.cardBorder,
+                        boxShadow: theme.cardHoverShadow,
+                        color: theme.textPrimary,
+                      }}
+                      className="fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-14 sm:top-auto sm:mt-2 w-auto sm:w-80 rounded-2xl border p-3.5 z-50 text-xs space-y-2.5"
+                    >
+                      <div
+                        style={{ borderColor: theme.cardBorder }}
+                        className="flex items-center justify-between pb-2 border-b"
+                      >
+                        <span className="font-extrabold">Notifikasi Pemustaka</span>
+                        <span style={{ color: theme.primary }} className="font-bold text-[11px]">
+                          {readyReservations.length} Siap Ambil
+                        </span>
+                      </div>
+
+                      {readyReservations.length === 0 && overdueBorrowedItems.length === 0 ? (
+                        <div style={{ color: theme.textMuted }} className="py-4 text-center text-[11px]">
+                          Semua aman. Tidak ada reservasi siap ambil atau keterlambatan.
+                        </div>
+                      ) : (
+                        <div className="space-y-2 max-h-64 overflow-y-auto">
+                          {readyReservations.map((rsv) => (
+                            <button
+                              key={rsv.id}
+                              type="button"
+                              onClick={() => {
+                                setIsNotificationOpen(false);
+                                handleSelectTab('reservasi');
+                              }}
+                              style={{
+                                background: theme.surfaceSubtle,
+                                borderColor: theme.cardBorder,
+                              }}
+                              className="w-full text-left p-2.5 rounded-xl border hover:opacity-95 cursor-pointer"
+                            >
+                              <div className="text-[10px] font-extrabold uppercase text-emerald-600">
+                                Reservasi Siap Diambil
+                              </div>
+                              <div className="font-bold text-xs truncate mt-0.5">
+                                {rsv.judulBuku}
+                              </div>
+                              <div style={{ color: theme.textMuted }} className="text-[10px] mt-0.5">
+                                Ambil sebelum {rsv.batasAmbil || '3 hari ke depan'}
+                              </div>
+                            </button>
+                          ))}
+                          {overdueBorrowedItems.map(({ loan, item }) => (
+                            <button
+                              key={`${loan.id}-${item.barcode}`}
+                              type="button"
+                              onClick={() => {
+                                setIsNotificationOpen(false);
+                                handleSelectTab('perpanjang');
+                              }}
+                              style={{
+                                background: theme.surfaceSubtle,
+                                borderColor: theme.cardBorder,
+                              }}
+                              className="w-full text-left p-2.5 rounded-xl border hover:opacity-95 cursor-pointer"
+                            >
+                              <div className="text-[10px] font-extrabold uppercase text-rose-600">
+                                Melewati Jatuh Tempo
+                              </div>
+                              <div className="font-bold text-xs truncate mt-0.5">{item.judul}</div>
+                              <div style={{ color: theme.textMuted }} className="text-[10px] mt-0.5">
+                                Jatuh tempo: {item.tanggalJatuhTempo}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Ganti Password */}
+              <button
+                type="button"
+                onClick={() => setShowChangePasswordModal(true)}
+                style={{
+                  background: theme.cardBg,
+                  borderColor: theme.cardBorder,
+                  color: theme.textPrimary,
+                }}
+                className="hidden sm:inline-flex btn-3d items-center gap-1.5 min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap"
+                title="Ganti Password Akun"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-amber-500" />
+                <span className="hidden lg:inline">Password</span>
+              </button>
+
+              {/* User Profile Chip */}
+              <button
+                type="button"
+                onClick={() => handleSelectTab('profil')}
+                style={{
+                  background: theme.surfaceSubtle,
+                  borderColor: theme.cardBorder,
+                }}
+                className="flex items-center gap-2 p-1 sm:pl-1.5 sm:pr-3 sm:py-1 rounded-xl border cursor-pointer hover:opacity-95"
+                title="Buka Profil Pemustaka"
+              >
+                <div
+                  className="w-8 h-8 sm:w-7 sm:h-7 rounded-lg overflow-hidden shrink-0 border"
+                  style={{ borderColor: theme.primaryBorder }}
+                >
+                  <MemberPhoto
+                    foto={currentMember.foto}
+                    jenisAnggota={currentMember.jenisAnggota}
+                    jenisKelamin={currentMember.jenisKelamin}
+                    alt={currentMember.nama}
+                    className="w-full h-full object-cover object-top"
+                  />
+                </div>
+                <div className="hidden sm:block text-left leading-tight max-w-[130px]">
+                  <div
+                    style={{ color: theme.textPrimary }}
+                    className="text-xs font-bold truncate"
+                  >
+                    {currentMember.nama}
+                  </div>
+                  <div style={{ color: theme.primary }} className="text-[10px] font-bold uppercase">
+                    {roleMeta.shortLabel}
+                  </div>
+                </div>
+              </button>
+            </div>
+          </header>
+
+          {/* ======================================================== */}
+          {/* KONTEN UTAMA                                             */}
+          {/* ======================================================== */}
+          <main className="flex-1 min-w-0 p-3 sm:p-6 lg:p-8 pb-24 lg:pb-8 space-y-5 sm:space-y-6">
+            {/* Compact Tablet Horizontal Nav Strip (phones use fixed thumb-zone bottom bar) */}
+            <div className="hidden sm:flex lg:hidden surface-3d rounded-2xl p-1.5 gap-1 overflow-x-auto no-scrollbar no-print">
+              {memberNavItems.map((item) => {
+                const active = activeTab === item.key;
+                const activePalette = activeMenuStyles[item.key];
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => handleSelectTab(item.key)}
+                    style={
+                      active
+                        ? {
+                            background: activePalette.gradient,
+                            color: '#FFFFFF',
+                            boxShadow: activePalette.shadow,
+                          }
+                        : { color: theme.textSecondary }
+                    }
+                    className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                      active ? '' : 'hover:bg-slate-500/10'
+                    }`}
+                  >
+                    <span style={active ? { color: '#FFFFFF' } : { color: activePalette.accent }}>
+                      {item.icon}
+                    </span>
+                    <span>{item.shortLabel}</span>
+                    {item.badge !== undefined && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[9px] font-black font-mono ${
+                          active
+                            ? 'bg-white/25 text-white'
+                            : item.badgeAlert
+                            ? 'bg-emerald-500 text-white'
+                            : 'bg-slate-200/80 text-slate-800'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Compact Member Context Bar (hanya tampil di sub-halaman agar Dashboard utama bersih) */}
+            {activeTab !== 'dashboard' && (
+              <div className="surface-3d rounded-2xl px-4 py-3.5 sm:px-5 flex flex-col md:flex-row md:items-center justify-between gap-3 no-print">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className="w-11 h-11 rounded-xl overflow-hidden shrink-0 border-2 shadow-sm"
+                    style={{ borderColor: theme.primaryBorder }}
+                  >
+                    <MemberPhoto
+                      foto={currentMember.foto}
+                      jenisAnggota={currentMember.jenisAnggota}
+                      jenisKelamin={currentMember.jenisKelamin}
+                      alt={currentMember.nama}
+                      className="w-full h-full object-cover object-top"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        style={{ color: theme.textPrimary }}
+                        className="text-sm sm:text-base font-extrabold truncate"
+                      >
+                        {currentMember.nama}
+                      </span>
+                      <span
+                        style={{
+                          background: theme.primarySoftBg,
+                          color: theme.primarySoftText,
+                          borderColor: theme.primaryBorder,
+                        }}
+                        className="px-2 py-0.5 rounded-lg border text-[10px] font-extrabold uppercase"
+                      >
+                        {roleMeta.label}
+                      </span>
+                    </div>
+                    <div
+                      style={{ color: theme.textMuted }}
+                      className="text-xs mt-0.5 flex items-center gap-2 flex-wrap font-medium"
+                    >
+                      <span className="font-mono">{currentMember.nomorAnggota}</span>
+                      <span>·</span>
+                      <span>
+                        {roleMeta.idLabel}:{' '}
+                        <strong style={{ color: theme.textPrimary }} className="font-mono">
+                          {currentMember.nisNip || '-'}
+                        </strong>
+                      </span>
+                      {role === 'SISWA' && (
+                        <>
+                          <span>·</span>
+                          <span>
+                            NISN:{' '}
+                            <strong style={{ color: theme.primary }} className="font-mono">
+                              {currentMember.nisn || currentUser.nisn || '-'}
+                            </strong>
+                          </span>
+                        </>
+                      )}
+                      <span>·</span>
+                      <span>
+                        {roleMeta.unitLabel}:{' '}
+                        <strong style={{ color: theme.textPrimary }}>
+                          {currentMember.kelas || roleMeta.unitFallback}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap shrink-0 text-xs font-mono tabular-nums">
+                  <div
+                    style={{
+                      background: theme.surfaceSubtle,
+                      borderColor: theme.cardBorder,
+                    }}
+                    className="px-3 py-1.5 rounded-xl border"
+                  >
+                    <span style={{ color: theme.textMuted }} className="font-sans text-[10px] font-bold uppercase block">
+                      Pinjam
+                    </span>
+                    <span style={{ color: theme.textPrimary }} className="font-black">
+                      {totalBorrowed}/{maxBooks}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      background: theme.surfaceSubtle,
+                      borderColor: theme.cardBorder,
+                    }}
+                    className="px-3 py-1.5 rounded-xl border"
+                  >
+                    <span style={{ color: theme.textMuted }} className="font-sans text-[10px] font-bold uppercase block">
+                      Durasi
+                    </span>
+                    <span style={{ color: theme.textPrimary }} className="font-black">
+                      {durationDays} Hr
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      background: theme.surfaceSubtle,
+                      borderColor: theme.cardBorder,
+                    }}
+                    className="px-3 py-1.5 rounded-xl border"
+                  >
+                    <span style={{ color: theme.textMuted }} className="font-sans text-[10px] font-bold uppercase block">
+                      Denda
+                    </span>
+                    <span
+                      className={`font-black ${
+                        totalUnpaidFines > 0 ? 'text-rose-600' : 'text-emerald-600'
+                      }`}
+                    >
+                      {totalUnpaidFines > 0
+                        ? `Rp${totalUnpaidFines.toLocaleString('id-ID')}`
+                        : 'Bebas'}
+                    </span>
+                  </div>
+                </div>
+              </div>
             )}
-          </button>
 
-          <button
-            onClick={() => handleSelectTab('ruangbaca')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
-              activeTab === 'ruangbaca'
-                ? 'bg-teal-600 text-white shadow-sm'
-                : 'text-teal-800 bg-teal-50/70 hover:bg-teal-100'
-            }`}
-          >
-            <BookOpen className="w-4 h-4" />
-            <span>Ruang Baca Virtual</span>
-          </button>
-
-          <button
-            onClick={() => handleSelectTab('profil')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
-              activeTab === 'profil'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <UserIcon className="w-4 h-4" />
-            <span>Data Diri & Input Foto</span>
-          </button>
-
-          <button
-            onClick={() => handleSelectTab('kartu')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
-              activeTab === 'kartu'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <CreditCard className="w-4 h-4" />
-            <span>Cetak Kartu Mandiri</span>
-          </button>
-
-          <button
-            onClick={() => handleSelectTab('pinjam')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
-              activeTab === 'pinjam'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <BookOpen className="w-4 h-4" />
-            <span>Pinjam Mandiri</span>
-            {cart.length > 0 && (
-              <span className="ml-1 px-1.5 py-0.5 rounded-full bg-white text-blue-600 text-[10px] font-black">
-                {cart.length}
-              </span>
+            {/* Global Feedback Messages */}
+            {errorMsg && (
+              <div className="p-4 bg-rose-50 border border-rose-300 text-rose-800 rounded-2xl text-xs flex items-center gap-3 shadow-xs">
+                <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+                <div className="font-medium">{errorMsg}</div>
+              </div>
             )}
-          </button>
 
-          <button
-            onClick={() => handleSelectTab('perpanjang')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
-              activeTab === 'perpanjang'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <RotateCw className="w-4 h-4" />
-            <span>Perpanjangan Mandiri</span>
-            {activeBorrowedItems.length > 0 && (
-              <span className="ml-1 px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-800 text-[10px] font-black">
-                {activeBorrowedItems.length}
-              </span>
+            {successMsg && (
+              <div className="p-4 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-2xl text-xs flex items-center gap-3 shadow-xs">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                <div className="font-semibold">{successMsg}</div>
+              </div>
             )}
-          </button>
 
-          <button
-            onClick={() => handleSelectTab('riwayat')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
-              activeTab === 'riwayat'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <History className="w-4 h-4" />
-            <span>Riwayat Transaksi</span>
-          </button>
+            {/* Banner Notifikasi: Buku Reservasi Siap Diambil */}
+            {hasReadyReservation && (
+              <div
+                style={{
+                  background: theme.gradientHero,
+                  boxShadow: theme.kpiOrbs[0].shadow,
+                }}
+                className="text-white rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 no-print"
+              >
+                <div className="flex items-start gap-3.5">
+                  <div className="p-2.5 bg-white/20 rounded-xl shrink-0">
+                    <BellRing className="w-5 h-5 text-amber-200" />
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-amber-200">
+                      Buku Reservasi Siap Diambil · {readyReservations.length} Koleksi
+                    </div>
+                    <h3 className="font-extrabold text-sm sm:text-base mt-0.5">
+                      {readyReservations[0].judulBuku}
+                    </h3>
+                    <p className="text-xs text-white/85 mt-0.5">
+                      Disiapkan di meja sirkulasi perpustakaan. Harap ambil sebelum{' '}
+                      <strong className="text-amber-200">
+                        {readyReservations[0].batasAmbil || '3 hari ke depan'}
+                      </strong>
+                      .
+                    </p>
+                  </div>
+                </div>
 
-          <button
-            onClick={() => handleSelectTab('request')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
-              activeTab === 'request'
-                ? 'bg-amber-500 text-slate-950 shadow-sm'
-                : 'text-amber-700 bg-amber-50/70 hover:bg-amber-100'
-            }`}
-          >
-            <MessageSquarePlus className="w-4 h-4" />
-            <span>Request Buku Baru</span>
-            {myBookRequests.length > 0 && (
-              <span className="ml-1 px-1.5 py-0.5 rounded-full bg-white text-amber-800 text-[10px] font-black">
-                {myBookRequests.length}
-              </span>
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('reservasi')}
+                  className="btn-3d px-4 py-2 bg-white text-slate-900 rounded-xl text-xs font-extrabold transition-all shrink-0 cursor-pointer self-start sm:self-center whitespace-nowrap"
+                >
+                  Lihat Reservasi →
+                </button>
+              </div>
             )}
-          </button>
-        </div>
+
+            {/* ----------------------------------------------------------------- */}
+            {/* TAB 0: DASHBOARD PEMUSTAKA 3D (DISESUAIKAN PER ROLE)              */}
+            {/* ----------------------------------------------------------------- */}
+            {activeTab === 'dashboard' && (
+              <div className="space-y-6 pb-8">
+                {/* TOP HEADER: Greeting + Role Identity + Date Capsule + Role Quick Actions */}
+                <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <h1
+                      className="text-2xl sm:text-[30px] font-extrabold tracking-tight leading-tight"
+                      style={{ color: theme.textPrimary }}
+                    >
+                      {greetingText}, {currentMember.nama}!
+                    </h1>
+                    <p
+                      className="text-xs sm:text-sm mt-1 max-w-2xl"
+                      style={{ color: theme.textSecondary }}
+                    >
+                      {roleMeta.subtitle}
+                    </p>
+                    <div
+                      style={{ color: theme.textMuted }}
+                      className="text-xs mt-2 flex items-center gap-2 flex-wrap font-medium"
+                    >
+                      <span style={{ color: theme.primary }} className="font-bold">
+                        {roleMeta.label}
+                      </span>
+                      <span>·</span>
+                      <span className="font-mono">{currentMember.nomorAnggota}</span>
+                      <span>·</span>
+                      <span>
+                        {roleMeta.idLabel}:{' '}
+                        <strong style={{ color: theme.textPrimary }} className="font-mono">
+                          {currentMember.nisNip || '-'}
+                        </strong>
+                      </span>
+                      {role === 'SISWA' && (
+                        <>
+                          <span>·</span>
+                          <span>
+                            NISN:{' '}
+                            <strong style={{ color: theme.primary }} className="font-mono">
+                              {currentMember.nisn || currentUser.nisn || '-'}
+                            </strong>
+                          </span>
+                        </>
+                      )}
+                      <span>·</span>
+                      <span>
+                        {roleMeta.unitLabel}:{' '}
+                        <strong style={{ color: theme.textPrimary }}>
+                          {currentMember.kelas || roleMeta.unitFallback}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    {/* 3D Date Capsule */}
+                    <div
+                      className="surface-3d inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold"
+                      style={{ color: theme.textPrimary }}
+                    >
+                      <Calendar className="w-4 h-4 shrink-0" style={{ color: theme.primary }} />
+                      <span className="font-mono tabular-nums">{formattedDateDisplay}</span>
+                    </div>
+
+                    {/* Role-Specific Quick Action Buttons */}
+                    {roleMeta.quickActions.map((act) => {
+                      const Icon = act.icon;
+                      if (act.primary) {
+                        return (
+                          <button
+                            key={act.label}
+                            type="button"
+                            onClick={() => handleSelectTab(act.tab)}
+                            className="btn-3d inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer whitespace-nowrap"
+                            style={{
+                              background: theme.gradientHero,
+                              boxShadow: `0 10px 20px -8px ${theme.primary}80, inset 0 1px 0 rgba(255,255,255,0.35)`,
+                            }}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                            <span>{act.label}</span>
+                          </button>
+                        );
+                      }
+                      return (
+                        <button
+                          key={act.label}
+                          type="button"
+                          onClick={() => handleSelectTab(act.tab)}
+                          className="surface-3d surface-3d-interactive inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          style={{ color: theme.textPrimary }}
+                        >
+                          <Icon className="w-3.5 h-3.5" style={{ color: theme.primary }} />
+                          <span>{act.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* INLINE 6-THEME MODERN 3D PALETTE STRIP (IDENTIK DENGAN DASHBOARD ADMIN) */}
+                {onChangeTheme && (
+                  <div className="surface-3d rounded-2xl p-3 sm:p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <div
+                        className="w-8 h-8 rounded-xl orb-3d flex items-center justify-center text-white shrink-0"
+                        style={{
+                          background: theme.gradientHero,
+                          boxShadow: theme.kpiOrbs[0].shadow,
+                        }}
+                      >
+                        <Palette className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div
+                          className="text-xs font-extrabold tracking-tight"
+                          style={{ color: theme.textPrimary }}
+                        >
+                          Palet Tema Warna 3D Modern
+                        </div>
+                        <div className="text-[11px]" style={{ color: theme.textMuted }}>
+                          Pilih suasana warna favorit Anda secara instan
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {DASHBOARD_THEMES.map((preset) => {
+                        const selected = preset.id === theme.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => onChangeTheme(preset.id)}
+                            className="btn-3d inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer border whitespace-nowrap"
+                            style={{
+                              background: selected ? theme.primarySoftBg : theme.surfaceSubtle,
+                              borderColor: selected ? theme.primary : theme.cardBorder,
+                              color: selected ? theme.primarySoftText : theme.textSecondary,
+                              boxShadow: selected
+                                ? `0 6px 14px -6px ${preset.primary}55, inset 0 1px 0 rgba(255,255,255,0.4)`
+                                : 'none',
+                            }}
+                          >
+                            <span className="flex items-center -space-x-1">
+                              {preset.swatches.slice(0, 3).map((hex, i) => (
+                                <span
+                                  key={i}
+                                  className="w-3.5 h-3.5 rounded-full border"
+                                  style={{
+                                    background: `radial-gradient(circle at 30% 30%, #ffffff99, ${hex} 65%)`,
+                                    borderColor: isDark ? '#0F172A' : '#FFFFFF',
+                                  }}
+                                />
+                              ))}
+                            </span>
+                            <span>{preset.name.replace(' 3D', '')}</span>
+                            {selected && (
+                              <Check className="w-3.5 h-3.5" style={{ color: theme.primary }} />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* ROW 1: 4 TACTILE 3D KPI CARDS WITH GLOSSY CIRCULAR ICON ORBS */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                  {dashboardKpiCards.map((card) => {
+                    const Icon = card.icon;
+                    return (
+                      <button
+                        key={card.label}
+                        type="button"
+                        onClick={() => handleSelectTab(card.tab)}
+                        className="surface-3d surface-3d-interactive rounded-2xl p-4 sm:p-5 text-left flex items-center gap-4 cursor-pointer group"
+                      >
+                        <div
+                          className="w-14 h-14 rounded-full orb-3d flex items-center justify-center text-white shrink-0 transition-transform duration-200 group-hover:scale-105"
+                          style={{
+                            background: card.orb.bg,
+                            boxShadow: card.orb.shadow,
+                          }}
+                        >
+                          <Icon className="w-6 h-6 drop-shadow-xs" />
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className="text-xs font-semibold truncate"
+                            style={{ color: theme.textSecondary }}
+                          >
+                            {card.label}
+                          </div>
+                          <div className="mt-1 flex items-baseline gap-2 flex-wrap">
+                            <span
+                              className="text-2xl sm:text-[26px] font-black tracking-tight font-mono tabular-nums leading-none"
+                              style={{ color: theme.textPrimary }}
+                            >
+                              {card.value}
+                            </span>
+                            <span
+                              className="text-xs font-bold font-mono tabular-nums"
+                              style={{ color: card.accentColor }}
+                            >
+                              {card.subMetric}
+                            </span>
+                          </div>
+                          <div
+                            className="mt-1 text-[11px] truncate"
+                            style={{ color: theme.textMuted }}
+                          >
+                            {card.meta}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* ROW 2: BENTO GRID (PINJAMAN AKTIF & REKOMENDASI | PROFIL HAK LAYANAN & INFO PERPUS) */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                  {/* KOLOM KIRI (7 cols) */}
+                  <div className="lg:col-span-7 space-y-5">
+                    {/* Card 1: Pinjaman Aktif & Jatuh Tempo */}
+                    <div className="surface-3d rounded-2xl p-5">
+                      <div className="flex items-center justify-between gap-2 mb-4">
+                        <div>
+                          <h2
+                            className="text-sm sm:text-base font-extrabold tracking-tight"
+                            style={{ color: theme.textPrimary }}
+                          >
+                            Pinjaman Aktif &amp; Jatuh Tempo
+                          </h2>
+                          <p className="text-[11px]" style={{ color: theme.textMuted }}>
+                            Pantau batas pengembalian buku atau perpanjang secara mandiri
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectTab('perpanjang')}
+                          style={{ color: theme.primary }}
+                          className="inline-flex items-center gap-1 text-xs font-bold hover:underline cursor-pointer whitespace-nowrap"
+                        >
+                          <span>Kelola</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {activeBorrowedItems.length === 0 ? (
+                        <div
+                          style={{
+                            background: theme.surfaceSubtle,
+                            borderColor: theme.cardBorder,
+                          }}
+                          className="rounded-xl border border-dashed p-6 text-center space-y-3"
+                        >
+                          <div
+                            className="w-11 h-11 rounded-full orb-3d mx-auto flex items-center justify-center text-white"
+                            style={{
+                              background: theme.kpiOrbs[1].bg,
+                              boxShadow: theme.kpiOrbs[1].shadow,
+                            }}
+                          >
+                            <BookOpen className="w-5 h-5" />
+                          </div>
+                          <div>
+                            <div
+                              style={{ color: theme.textPrimary }}
+                              className="text-sm font-bold"
+                            >
+                              Tidak Ada Pinjaman Aktif Saat Ini
+                            </div>
+                            <p style={{ color: theme.textMuted }} className="text-xs mt-0.5">
+                              Kuota pinjam Anda masih penuh ({maxBooks} buku untuk durasi {durationDays} hari).
+                            </p>
+                          </div>
+                          <div className="flex items-center justify-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => handleSelectTab('koleksi')}
+                              className="btn-3d px-3.5 py-2 rounded-xl text-xs font-bold text-white cursor-pointer whitespace-nowrap"
+                              style={{ background: theme.gradientHero }}
+                            >
+                              Cari Buku di Katalog
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectTab('ruangbaca')}
+                              style={{
+                                background: theme.cardBg,
+                                borderColor: theme.cardBorder,
+                                color: theme.textPrimary,
+                              }}
+                              className="px-3.5 py-2 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap"
+                            >
+                              Buka Ruang Baca Virtual
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {activeBorrowedItems.slice(0, 4).map(({ loan, item, book }) => {
+                            const daysLeft = getDaysDiffFromToday(item.tanggalJatuhTempo);
+                            const isLate = daysLeft < 0;
+                            const isSoon = daysLeft >= 0 && daysLeft <= 2;
+                            return (
+                              <div
+                                key={`${loan.id}-${item.barcode}`}
+                                style={{
+                                  background: theme.surfaceSubtle,
+                                  borderColor: theme.cardBorder,
+                                }}
+                                className="p-3 rounded-xl border flex items-center gap-3"
+                              >
+                                <div className="w-11 h-15 shrink-0 rounded-lg overflow-hidden shadow-xs">
+                                  <BookCover
+                                    coverUrl={book?.coverUrl}
+                                    isbn={book?.isbn}
+                                    title={item.judul}
+                                    ddc={book?.klasifikasiDdc}
+                                    year={book?.tahunTerbit}
+                                    size="sm"
+                                  />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div
+                                    style={{ color: theme.textPrimary }}
+                                    className="text-xs sm:text-sm font-bold truncate"
+                                  >
+                                    {item.judul}
+                                  </div>
+                                  <div
+                                    style={{ color: theme.textMuted }}
+                                    className="text-[11px] font-mono tabular-nums mt-0.5 flex items-center gap-2 flex-wrap"
+                                  >
+                                    <span>{item.barcode}</span>
+                                    <span>·</span>
+                                    <span>Tempo: {item.tanggalJatuhTempo}</span>
+                                  </div>
+                                  <div
+                                    className={`text-[11px] font-bold mt-1 ${
+                                      isLate
+                                        ? 'text-rose-600'
+                                        : isSoon
+                                        ? 'text-amber-600'
+                                        : 'text-emerald-600'
+                                    }`}
+                                  >
+                                    {isLate
+                                      ? `Terlambat ${Math.abs(daysLeft)} hari — segera kembalikan`
+                                      : daysLeft === 0
+                                      ? 'Jatuh tempo hari ini'
+                                      : `Sisa ${daysLeft} hari lagi`}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectTab('perpanjang')}
+                                  style={{
+                                    background: theme.primarySoftBg,
+                                    color: theme.primarySoftText,
+                                    borderColor: theme.primaryBorder,
+                                  }}
+                                  className="px-3 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer shrink-0 whitespace-nowrap"
+                                >
+                                  Perpanjang
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Card 2: Rekomendasi Koleksi Sesuai Role */}
+                    <div className="surface-3d rounded-2xl p-5">
+                      <div className="flex items-center justify-between gap-2 mb-4">
+                        <div>
+                          <h2
+                            className="text-sm sm:text-base font-extrabold tracking-tight"
+                            style={{ color: theme.textPrimary }}
+                          >
+                            {roleMeta.recHeading}
+                          </h2>
+                          <p className="text-[11px]" style={{ color: theme.textMuted }}>
+                            {roleMeta.recSub}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectTab('koleksi')}
+                          style={{ color: theme.primary }}
+                          className="inline-flex items-center gap-1 text-xs font-bold hover:underline cursor-pointer whitespace-nowrap"
+                        >
+                          <span>Semua Katalog</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                        {recommendedBooks.map((book) => {
+                          const availCount = eksemplar.filter(
+                            (e) => e.bukuId === book.id && e.status === 'TERSEDIA'
+                          ).length;
+                          return (
+                            <button
+                              key={book.id}
+                              type="button"
+                              onClick={() => setDetailBook(book)}
+                              style={{
+                                background: theme.surfaceSubtle,
+                                borderColor: theme.cardBorder,
+                              }}
+                              className="rounded-xl border p-2.5 text-left flex gap-2.5 items-start hover:opacity-95 transition-all cursor-pointer group"
+                            >
+                              <div className="w-12 shrink-0 rounded-lg overflow-hidden shadow-xs group-hover:scale-[1.03] transition-transform">
+                                <BookCover
+                                  coverUrl={book.coverUrl}
+                                  isbn={book.isbn}
+                                  title={book.judul}
+                                  ddc={book.klasifikasiDdc}
+                                  year={book.tahunTerbit}
+                                  size="sm"
+                                />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div
+                                  style={{ color: theme.textPrimary }}
+                                  className="text-xs font-bold line-clamp-2 leading-snug"
+                                >
+                                  {book.judul}
+                                </div>
+                                <div
+                                  style={{ color: theme.textMuted }}
+                                  className="text-[10px] truncate mt-1 font-mono"
+                                >
+                                  DDC {book.klasifikasiDdc || '-'} · {book.tahunTerbit}
+                                </div>
+                                <div
+                                  className={`text-[10px] font-bold mt-1 ${
+                                    availCount > 0 ? 'text-emerald-600' : 'text-amber-600'
+                                  }`}
+                                >
+                                  {availCount > 0 ? `${availCount} tersedia` : 'Sedang dipinjam'}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* KOLOM KANAN (5 cols) */}
+                  <div className="lg:col-span-5 space-y-5">
+                    {/* Card 3: Kartu Identitas & Hak Layanan Role */}
+                    <div className="surface-3d rounded-2xl p-5 space-y-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h2
+                            className="text-sm sm:text-base font-extrabold tracking-tight"
+                            style={{ color: theme.textPrimary }}
+                          >
+                            Identitas &amp; Hak Layanan
+                          </h2>
+                          <p className="text-[11px]" style={{ color: theme.textMuted }}>
+                            Ketentuan keanggotaan untuk {roleMeta.label}
+                          </p>
+                        </div>
+                        <span
+                          style={{
+                            background: theme.primarySoftBg,
+                            color: theme.primarySoftText,
+                            borderColor: theme.primaryBorder,
+                          }}
+                          className="px-2.5 py-1 rounded-lg border text-[10px] font-extrabold uppercase shrink-0"
+                        >
+                          {roleMeta.shortLabel}
+                        </span>
+                      </div>
+
+                      <div
+                        style={{
+                          background: theme.surfaceSubtle,
+                          borderColor: theme.cardBorder,
+                        }}
+                        className="p-3.5 rounded-xl border flex items-center gap-3"
+                      >
+                        <div
+                          className="w-14 h-14 rounded-xl overflow-hidden shrink-0 border-2 shadow-sm"
+                          style={{ borderColor: theme.primaryBorder }}
+                        >
+                          <MemberPhoto
+                            foto={currentMember.foto}
+                            jenisAnggota={currentMember.jenisAnggota}
+                            jenisKelamin={currentMember.jenisKelamin}
+                            alt={currentMember.nama}
+                            className="w-full h-full object-cover object-top"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div
+                            style={{ color: theme.textPrimary }}
+                            className="text-sm font-extrabold truncate"
+                          >
+                            {currentMember.nama}
+                          </div>
+                          <div
+                            style={{ color: theme.textMuted }}
+                            className="text-[11px] font-mono mt-0.5 truncate"
+                          >
+                            {currentMember.nomorAnggota}
+                          </div>
+                          <div
+                            style={{ color: theme.primary }}
+                            className="text-[11px] font-semibold truncate mt-0.5"
+                          >
+                            {currentMember.kelas || roleMeta.unitFallback}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5 text-xs">
+                        <div
+                          style={{
+                            background: theme.surfaceSubtle,
+                            borderColor: theme.cardBorder,
+                          }}
+                          className="p-2.5 rounded-xl border"
+                        >
+                          <div style={{ color: theme.textMuted }} className="text-[10px] font-semibold">
+                            {roleMeta.idLabel}
+                          </div>
+                          <div
+                            style={{ color: theme.textPrimary }}
+                            className="font-mono font-bold mt-0.5 truncate"
+                          >
+                            {currentMember.nisNip || '-'}
+                          </div>
+                        </div>
+
+                        {role === 'SISWA' ? (
+                          <div
+                            style={{
+                              background: theme.surfaceSubtle,
+                              borderColor: theme.cardBorder,
+                            }}
+                            className="p-2.5 rounded-xl border"
+                          >
+                            <div style={{ color: theme.textMuted }} className="text-[10px] font-semibold">
+                              NISN
+                            </div>
+                            <div
+                              style={{ color: theme.primary }}
+                              className="font-mono font-bold mt-0.5 truncate"
+                            >
+                              {currentMember.nisn || currentUser.nisn || '-'}
+                            </div>
+                          </div>
+                        ) : (
+                          <div
+                            style={{
+                              background: theme.surfaceSubtle,
+                              borderColor: theme.cardBorder,
+                            }}
+                            className="p-2.5 rounded-xl border"
+                          >
+                            <div style={{ color: theme.textMuted }} className="text-[10px] font-semibold">
+                              {roleMeta.unitLabel}
+                            </div>
+                            <div
+                              style={{ color: theme.textPrimary }}
+                              className="font-bold mt-0.5 truncate"
+                            >
+                              {currentMember.kelas || roleMeta.unitFallback}
+                            </div>
+                          </div>
+                        )}
+
+                        <div
+                          style={{
+                            background: theme.surfaceSubtle,
+                            borderColor: theme.cardBorder,
+                          }}
+                          className="p-2.5 rounded-xl border"
+                        >
+                          <div style={{ color: theme.textMuted }} className="text-[10px] font-semibold">
+                            Kuota &amp; Durasi Pinjam
+                          </div>
+                          <div
+                            style={{ color: theme.textPrimary }}
+                            className="font-mono font-bold mt-0.5 tabular-nums"
+                          >
+                            {maxBooks} Buku · {durationDays} Hari
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            background: theme.surfaceSubtle,
+                            borderColor: theme.cardBorder,
+                          }}
+                          className="p-2.5 rounded-xl border"
+                        >
+                          <div style={{ color: theme.textMuted }} className="text-[10px] font-semibold">
+                            Masa Berlaku KTA
+                          </div>
+                          <div
+                            style={{ color: theme.textPrimary }}
+                            className="font-mono font-bold mt-0.5 truncate"
+                          >
+                            {masaBerlakuFormatted}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            background: theme.surfaceSubtle,
+                            borderColor: theme.cardBorder,
+                          }}
+                          className="p-2.5 rounded-xl border"
+                        >
+                          <div style={{ color: theme.textMuted }} className="text-[10px] font-semibold">
+                            Maks. Perpanjangan
+                          </div>
+                          <div
+                            style={{ color: theme.textPrimary }}
+                            className="font-mono font-bold mt-0.5"
+                          >
+                            {settings.maksimalPerpanjangan || 1}x per transaksi
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            background: theme.surfaceSubtle,
+                            borderColor: theme.cardBorder,
+                          }}
+                          className="p-2.5 rounded-xl border"
+                        >
+                          <div style={{ color: theme.textMuted }} className="text-[10px] font-semibold">
+                            Tarif Denda Keterlambatan
+                          </div>
+                          <div
+                            style={{ color: theme.textPrimary }}
+                            className="font-mono font-bold mt-0.5 tabular-nums"
+                          >
+                            Rp{(settings.tarifDendaPerHari || 1000).toLocaleString('id-ID')}/hari
+                          </div>
+                        </div>
+                      </div>
+
+                      <p
+                        style={{ color: theme.textSecondary }}
+                        className="text-[11px] leading-relaxed"
+                      >
+                        {roleMeta.entitlementNote}
+                      </p>
+
+                      <div className="grid grid-cols-2 gap-2.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setShowQrPassModal(true)}
+                          className="btn-3d inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-white cursor-pointer whitespace-nowrap"
+                          style={{ background: theme.gradientHero }}
+                        >
+                          <QrCodeIcon className="w-3.5 h-3.5" />
+                          <span>QR Check-In</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectTab('kartu')}
+                          style={{
+                            background: theme.surfaceSubtle,
+                            borderColor: theme.cardBorder,
+                            color: theme.textPrimary,
+                          }}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap hover:opacity-90"
+                        >
+                          <CreditCard className="w-3.5 h-3.5" style={{ color: theme.primary }} />
+                          <span>Kartu KTA</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Card 4: Informasi Jam Layanan, Status Bebas Pustaka (Siswa) & Pengumuman */}
+                    <div className="surface-3d rounded-2xl p-5 space-y-3.5">
+                      <h2
+                        className="text-sm sm:text-base font-extrabold tracking-tight"
+                        style={{ color: theme.textPrimary }}
+                      >
+                        Informasi Layanan Perpustakaan
+                      </h2>
+
+                      {role === 'SISWA' && (
+                        <div
+                          style={{
+                            background: isEligibleBebasPustaka
+                              ? isDark
+                                ? 'rgba(16, 185, 129, 0.14)'
+                                : '#ECFDF5'
+                              : isDark
+                              ? 'rgba(244, 63, 94, 0.14)'
+                              : '#FFF1F2',
+                            borderColor: isEligibleBebasPustaka
+                              ? isDark
+                                ? 'rgba(16, 185, 129, 0.35)'
+                                : '#A7F3D0'
+                              : isDark
+                              ? 'rgba(244, 63, 94, 0.35)'
+                              : '#FECDD3',
+                          }}
+                          className="p-3 rounded-xl border flex items-start gap-2.5"
+                        >
+                          <FileCheck2
+                            className={`w-4 h-4 shrink-0 mt-0.5 ${
+                              isEligibleBebasPustaka ? 'text-emerald-600' : 'text-rose-600'
+                            }`}
+                          />
+                          <div className="text-xs">
+                            <div
+                              className={`font-extrabold ${
+                                isEligibleBebasPustaka ? 'text-emerald-700' : 'text-rose-700'
+                              }`}
+                            >
+                              {isEligibleBebasPustaka
+                                ? 'Status Bebas Pustaka: Layak'
+                                : 'Status Bebas Pustaka: Tertahan'}
+                            </div>
+                            <p style={{ color: theme.textSecondary }} className="text-[11px] mt-0.5">
+                              {isEligibleBebasPustaka
+                                ? 'Tidak ada pinjaman aktif maupun tanggungan denda. Anda memenuhi syarat pengajuan Surat Bebas Pustaka di meja petugas.'
+                                : `Masih terdapat ${totalBorrowed} pinjaman aktif dan denda Rp${totalUnpaidFines.toLocaleString('id-ID')} yang perlu diselesaikan.`}
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="space-y-2.5 text-xs">
+                        <div className="flex items-start gap-2.5">
+                          <Clock className="w-4 h-4 shrink-0 mt-0.5" style={{ color: theme.primary }} />
+                          <div>
+                            <div style={{ color: theme.textPrimary }} className="font-bold">
+                              {settings.publikJamLayanan || 'Senin - Jumat, 07.00 - 15.30 WIB'}
+                            </div>
+                            {settings.publikJamLayananDetail && (
+                              <div style={{ color: theme.textMuted }} className="text-[11px]">
+                                {settings.publikJamLayananDetail}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {settings.alamat && (
+                          <div className="flex items-start gap-2.5">
+                            <MapPin className="w-4 h-4 shrink-0 mt-0.5" style={{ color: theme.primary }} />
+                            <div style={{ color: theme.textSecondary }} className="text-[11px] leading-snug">
+                              {settings.alamat}
+                            </div>
+                          </div>
+                        )}
+
+                        {settings.telepon && (
+                          <div className="flex items-center gap-2.5">
+                            <Phone className="w-4 h-4 shrink-0" style={{ color: theme.primary }} />
+                            <div style={{ color: theme.textSecondary }} className="text-[11px] font-mono">
+                              {settings.telepon}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {settings.publikPengumumanRunning && (
+                        <div
+                          style={{
+                            background: theme.primarySoftBg,
+                            borderColor: theme.primaryBorder,
+                          }}
+                          className="p-3 rounded-xl border text-[11px] leading-relaxed"
+                        >
+                          <div
+                            style={{ color: theme.primarySoftText }}
+                            className="font-extrabold uppercase tracking-wider text-[10px] mb-0.5"
+                          >
+                            Pengumuman Perpustakaan
+                          </div>
+                          <div style={{ color: theme.textPrimary }}>
+                            {settings.publikPengumumanRunning}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
 
         {/* ----------------------------------------------------------------- */}
         {/* TAB: RUANG BACA VIRTUAL (SIBI KEMENDIKDASMEN)                     */}
@@ -1399,12 +2801,7 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          executeReliablePrint(
-                            'mandiri-recent-slip-print',
-                            `Bukti_Peminjaman_${recentSlip.nomorPeminjaman}`
-                          )
-                        }
+                        onClick={() => printLoanReceiptIdentical(recentSlip, settings)}
                         className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg flex items-center gap-1 cursor-pointer"
                       >
                         <Printer className="w-3.5 h-3.5" /> Cetak Struk
@@ -1696,25 +3093,6 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                 );
               })}
             </div>
-
-            <BookDetailModal
-              book={detailBook}
-              isOpen={Boolean(detailBook)}
-              onClose={() => setDetailBook(null)}
-              dbState={dbState}
-              isPublicDisplay={true}
-              currentMember={currentMember}
-              onBorrowBook={(bookToBorrow, exemplarToBorrow) => {
-                setDetailBook(null);
-                setActiveTab('pinjam');
-                if (exemplarToBorrow) {
-                  handleAddBarcodeToCart(exemplarToBorrow.barcode);
-                } else {
-                  const avail = eksemplar.find((e) => e.bukuId === bookToBorrow.id && e.status === 'TERSEDIA');
-                  if (avail) handleAddBarcodeToCart(avail.barcode);
-                }
-              }}
-            />
           </div>
         )}
 
@@ -1789,13 +3167,7 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                               type="button"
                               onClick={() => {
                                 setRecentSlip(loan);
-                                setActiveTab('pinjam');
-                                setTimeout(() => {
-                                  executeReliablePrint(
-                                    'mandiri-recent-slip-print',
-                                    `Bukti_Peminjaman_${loan.nomorPeminjaman}`
-                                  );
-                                }, 150);
+                                printLoanReceiptIdentical(loan, settings);
                               }}
                               className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                               title="Cetak Struk Peminjaman"
@@ -1829,9 +3201,8 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                   Lengkapi data diri dan perbarui foto profil Anda. Foto otomatis tercetak pada Kartu Tanda Anggota (KTA) digital.
                 </p>
               </div>
-              <div className="px-3 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-full text-xs font-semibold flex items-center gap-1.5 self-start">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                <span>1 Database Terpusat</span>
+              <div style={{ color: theme.textMuted }} className="text-xs font-semibold self-start">
+                Tersinkronisasi · 1 Database Terpusat
               </div>
             </div>
 
@@ -1917,7 +3288,7 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
 
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
-                    Nomor Identitas ({role === 'GURU' || role === 'TENDIK' ? 'NIP' : 'NIS'})
+                    Nomor Identitas ({roleMeta.idLabel})
                   </label>
                   <input
                     type="text"
@@ -1943,12 +3314,12 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
 
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
-                    Kelas / Unit / Bidang
+                    {roleMeta.unitLabel}
                   </label>
                   <input
                     type="text"
                     readOnly
-                    value={currentMember.kelas || '-'}
+                    value={currentMember.kelas || roleMeta.unitFallback}
                     className="w-full px-3.5 py-2.5 bg-slate-100 border border-slate-300 rounded-xl text-slate-600 font-medium cursor-not-allowed"
                   />
                 </div>
@@ -2630,6 +4001,25 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
           </div>
         )}
 
+        <BookDetailModal
+          book={detailBook}
+          isOpen={Boolean(detailBook)}
+          onClose={() => setDetailBook(null)}
+          dbState={dbState}
+          isPublicDisplay={true}
+          currentMember={currentMember}
+          onBorrowBook={(bookToBorrow, exemplarToBorrow) => {
+            setDetailBook(null);
+            setActiveTab('pinjam');
+            if (exemplarToBorrow) {
+              handleAddBarcodeToCart(exemplarToBorrow.barcode);
+            } else {
+              const avail = eksemplar.find((e) => e.bukuId === bookToBorrow.id && e.status === 'TERSEDIA');
+              if (avail) handleAddBarcodeToCart(avail.barcode);
+            }
+          }}
+        />
+
         <QrMemberModal
           anggota={showQrPassModal ? currentMember : null}
           settings={settings}
@@ -2647,8 +4037,77 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
           onClose={() => setShowChangePasswordModal(false)}
           user={currentUser}
         />
-      </main>
+          </main>
+        </div>
       </div>
+
+      {/* Mobile & Tablet Thumb-Zone Bottom Navigation Bar (< lg) */}
+      <nav
+        aria-label="Navigasi Cepat Pemustaka"
+        style={{
+          background: theme.topbarBg,
+          borderColor: theme.topbarBorder,
+        }}
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 backdrop-blur-xl border-t shadow-[0_-8px_24px_-12px_rgba(15,23,42,0.22)] pb-safe no-print"
+      >
+        <div className="grid grid-cols-5 items-center h-[58px] px-1">
+          {[
+            { key: 'dashboard' as MandiriTab, label: 'Beranda', icon: LayoutDashboard },
+            { key: 'koleksi' as MandiriTab, label: 'Katalog', icon: Search },
+            { key: 'ruangbaca' as MandiriTab, label: 'E-Book', icon: BookOpen },
+            { key: 'pinjam' as MandiriTab, label: 'Pinjam', icon: BarcodeIcon },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => {
+                  handleSelectTab(item.key);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                style={{ color: active ? theme.primary : theme.textMuted }}
+                className="min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl active:scale-95 transition-transform cursor-pointer"
+              >
+                <span
+                  style={
+                    active
+                      ? { background: theme.primarySoftBg, color: theme.primary }
+                      : undefined
+                  }
+                  className="w-9 h-7 rounded-lg flex items-center justify-center transition-colors"
+                >
+                  <Icon className="w-[19px] h-[19px]" />
+                </span>
+                <span className={`text-[10px] leading-none tracking-tight ${active ? 'font-extrabold' : 'font-semibold'}`}>
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setIsMobileNavOpen(true)}
+            style={{ color: isMobileNavOpen ? theme.primary : theme.textMuted }}
+            className="min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl active:scale-95 transition-transform cursor-pointer"
+          >
+            <span
+              style={
+                isMobileNavOpen
+                  ? { background: theme.primarySoftBg, color: theme.primary }
+                  : undefined
+              }
+              className="w-9 h-7 rounded-lg flex items-center justify-center transition-colors"
+            >
+              <Menu className="w-[19px] h-[19px]" />
+            </span>
+            <span className={`text-[10px] leading-none tracking-tight ${isMobileNavOpen ? 'font-extrabold' : 'font-semibold'}`}>
+              Menu
+            </span>
+          </button>
+        </div>
+      </nav>
 
       <FloatingChatButton currentUser={currentUser} />
     </div>

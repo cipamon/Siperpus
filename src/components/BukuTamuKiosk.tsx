@@ -1147,10 +1147,11 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
   const umumToday = useMemo(() => {
     const map = new Map<string, { nama: string; instansi: string; count: number }>();
     todayVisits.forEach((k) => {
+      const rawJenis = String(k.jenisPengunjung || '').trim();
       const isUmum =
-        k.jenisPengunjung === 'Umum' ||
-        k.jenisPengunjung === 'Tamu' ||
-        k.jenisPengunjung === 'Alumni';
+        rawJenis === 'Umum' ||
+        rawJenis === 'Tamu' ||
+        rawJenis === 'Alumni';
       if (isUmum) {
         const key = k.nama.trim().toLowerCase();
         const existing = map.get(key);
@@ -1348,10 +1349,11 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
   const periodUmum = useMemo(() => {
     const map = new Map<string, { nama: string; instansi: string; count: number }>();
     periodVisits.forEach((k) => {
+      const rawJenis = String(k.jenisPengunjung || '').trim();
       const isUmum =
-        k.jenisPengunjung === 'Umum' ||
-        k.jenisPengunjung === 'Tamu' ||
-        k.jenisPengunjung === 'Alumni';
+        rawJenis === 'Umum' ||
+        rawJenis === 'Tamu' ||
+        rawJenis === 'Alumni';
       if (isUmum) {
         const key = k.nama.trim().toLowerCase();
         const existing = map.get(key);
@@ -1492,7 +1494,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
     let umum = 0;
 
     periodVisits.forEach((v) => {
-      const jp = v.jenisPengunjung;
+      const jp = String(v.jenisPengunjung || '').trim();
       if (
         jp === 'Guru' ||
         jp === 'Tenaga Kependidikan' ||

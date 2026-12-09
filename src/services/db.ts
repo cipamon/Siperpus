@@ -1160,10 +1160,28 @@ class DatabaseService {
   constructor() {
     this.state = this.loadFromStorage();
     if (typeof window !== 'undefined') {
-      this.initIndexedDbBackup();
-      this.initServerSync();
+      // Restore saved ETag & revision metadata for instant 304 Not Modified revalidation
+      try {
+        const metaRaw = localStorage.getItem(META_KEY);
+        if (metaRaw) {
+          const meta = JSON.parse(metaRaw);
+          if (typeof meta?.etag === 'string' && meta.etag) {
+            this.lastServerEtag = meta.etag;
+          }
+        }
+      } catch {}
+
       this.initBroadcastChannel();
       this.initFirebaseSync();
+
+      // Hydrate from local IndexedDB first (~10-20ms) with a 250ms ceiling,
+      // then revalidate with /api/db?rev=... (returns instant 304 Not Modified when up to date!)
+      Promise.race([
+        this.initIndexedDbBackup().catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, 250)),
+      ]).finally(() => {
+        this.initServerSync();
+      });
 
       // Guarantee pending uploads & Firestore mutations are flushed immediately when user closes or switches tab
       const flushAllPending = () => {
@@ -1274,7 +1292,14 @@ class DatabaseService {
   private saveLightweightLocalMeta(): void {
     if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
     try {
-      localStorage.setItem(META_KEY, JSON.stringify({ revision: this.stateRevision, updatedAt: Date.now() }));
+      localStorage.setItem(
+        META_KEY,
+        JSON.stringify({
+          revision: this.stateRevision,
+          etag: this.lastServerEtag || '',
+          updatedAt: Date.now(),
+        })
+      );
       if (this.state.settings) {
         const settingsJson = JSON.stringify(this.state.settings);
         if (settingsJson.length < 1_500_000) {
@@ -2234,38 +2259,16 @@ class DatabaseService {
   }
 
   private scheduleDeferredFirestorePull() {
-    if (this.deferredFirestorePullTimer) clearTimeout(this.deferredFirestorePullTimer);
-    this.deferredFirestorePullTimer = setTimeout(() => {
+    // Intentionally disabled: local server SSE + manual sync handle reconciliation without burning Firestore read units
+    if (this.deferredFirestorePullTimer) {
+      clearTimeout(this.deferredFirestorePullTimer);
       this.deferredFirestorePullTimer = null;
-      if (!isFirestoreQuotaExhausted) {
-        this.pullFromFirestore().catch(() => {});
-      }
-    }, 4200);
+    }
   }
 
   private initFirebaseSync() {
     if (typeof window !== 'undefined') {
-      // 1. Real-time onSnapshot listeners on ALL 8 shards (delivers initial state & live updates with 1 batched persist)
-      for (const shardId of ALL_LIBRARY_SHARD_IDS) {
-        try {
-          const unsub = subscribeLibraryShard(shardId, (data) => {
-            if (this.isApplyingRemoteFirestoreUpdate) return;
-            if (this.hasPendingPush || Date.now() - this.lastLocalMutationTime < 3500) {
-              this.scheduleDeferredFirestorePull();
-              return;
-            }
-            const changed = this.mergeRemoteShardPayload(shardId, data.payload || {}, data.updatedAtMs);
-            this.isFirestoreConnected = true;
-            this.lastFirestoreSync = new Date().toISOString();
-            if (changed) {
-              this.schedulePersistRemoteStateLocally();
-            }
-          });
-          if (unsub) this.firestoreSubscriptions.push(unsub);
-        } catch {}
-      }
-
-      // 2. Automatic online & tab-focus reconciliation (throttled to 30s to avoid unnecessary network bursts)
+      // Automatic online & tab-focus reconciliation: only push pending authenticated mutations (zero read bursts)
       const triggerOnlineReconcile = () => {
         const now = Date.now();
         if (now - this.lastVisibilitySyncTime < 30000) return;
@@ -2284,7 +2287,7 @@ class DatabaseService {
       });
     }
 
-    // 3. When Google Auth connects: only push if local changes are actually pending
+    // When Google Auth connects: only push if local changes are actually pending (avoid auto-reading all 8 huge shards on every page refresh)
     subscribeFirebaseAuth((fbUser) => {
       if (fbUser) {
         this.firebaseAuthUser = {
@@ -2293,7 +2296,7 @@ class DatabaseService {
           displayName: fbUser.displayName,
           photoURL: fbUser.photoURL,
         };
-        this.isFirestoreConnected = true;
+        this.isFirestoreConnected = !isFirestoreQuotaExhausted;
         this.notifyListeners();
         if (this.hasPendingCloudPush && !isFirestoreQuotaExhausted) {
           this.pushToFirestore().catch(() => {});
@@ -2567,6 +2570,9 @@ class DatabaseService {
   }
 
   public async pullFromFirestore(): Promise<boolean> {
+    if (isFirestoreQuotaExhausted) {
+      return false;
+    }
     try {
       const [
         catalog,
@@ -2773,8 +2779,22 @@ class DatabaseService {
 
   private async initServerSync() {
     try {
-      const res = await fetch('/api/db');
-      if (res.ok) {
+      const hasCachedState =
+        Array.isArray(this.state.buku) &&
+        this.state.buku.length > 0 &&
+        this.stateRevision > 0;
+      const syncUrl = hasCachedState
+        ? `/api/db?rev=${encodeURIComponent(String(this.stateRevision))}`
+        : '/api/db';
+      const reqHeaders: HeadersInit =
+        hasCachedState && this.lastServerEtag
+          ? { 'If-None-Match': this.lastServerEtag }
+          : {};
+      const res = await fetch(syncUrl, { headers: reqHeaders });
+      if (res.status === 304) {
+        this.isServerConnected = true;
+        this.lastServerSync = new Date().toISOString();
+      } else if (res.ok) {
         const json = await res.json();
         if (json.success && json.data) {
           // If user already started uploading/editing before initial GET completed, push local state!
@@ -3906,21 +3926,9 @@ class DatabaseService {
             return { ...b, coverUrl: matchedCover, kategoriId: effectiveKatId, subjekId: effectiveSubjId };
           }
 
-          // 4. Generate guaranteed vector SVG cover tailored to book title, author, category, and DDC
-          const authorName =
-            (Array.isArray(raw.pengarang)
-              ? raw.pengarang.find((p: any) => p.id === b.pengarangId)?.nama
-              : '') || 'Penulis SMASA';
-          const katName =
-            resolveBookKategoriName({ ...b, kategoriId: effectiveKatId }, raw.kategori) || 'Umum';
-          const fallbackSvgCover = generateDummyCoverDataUrl(
-            b.judul || 'Buku Perpustakaan',
-            authorName,
-            katName,
-            b.klasifikasiDdc || '000',
-            b.tahunTerbit
-          );
-          return { ...b, coverUrl: fallbackSvgCover, kategoriId: effectiveKatId, subjekId: effectiveSubjId };
+          // 4. Leave coverUrl empty when no real photo exists so BookCover renders its fast native themed cover
+          //    (avoids storing 2.6MB+ of redundant inline data:image/svg+xml strings in JSON & IndexedDB)
+          return { ...b, coverUrl: '', kategoriId: effectiveKatId, subjekId: effectiveSubjId };
         });
       }
       if (!Array.isArray(raw.eksemplar)) {
@@ -4271,15 +4279,6 @@ class DatabaseService {
       let nonDriveCover = nonDriveCurated || '';
       if (!nonDriveCover && parsed.coverUrl && hasRealBookCover(parsed.coverUrl)) {
         nonDriveCover = parsed.coverUrl.trim();
-      }
-      if (!nonDriveCover) {
-        nonDriveCover = generateDummyCoverDataUrl(
-          parsed.judul.trim(),
-          author.nama,
-          parsed.klasifikasi,
-          ddcCode,
-          yearNum
-        );
       }
 
       if (!existing) {
@@ -7465,36 +7464,70 @@ class DatabaseService {
     return updated;
   }
 
-  public promoteAcademicYear(options: { blockWithActiveLoans?: boolean } = { blockWithActiveLoans: true }): {
+  public promoteAcademicYear(
+    options: {
+      blockWithActiveLoans?: boolean;
+      blockWithUnpaidFines?: boolean;
+      blockAllLevelsWithObligations?: boolean;
+      scope?: 'ALL' | 'X_TO_XI' | 'XI_TO_XII' | 'XII_TO_ALUMNI';
+      memberIds?: string[];
+      academicYear?: string;
+    } = { blockWithActiveLoans: true, blockWithUnpaidFines: true, scope: 'ALL' }
+  ): {
     promotedXtoXI: number;
     promotedXItoXII: number;
     graduatedXII: number;
     heldBackLoans: number;
+    heldBackFines: number;
   } {
     let promotedXtoXI = 0;
     let promotedXItoXII = 0;
     let graduatedXII = 0;
     let heldBackLoans = 0;
+    let heldBackFines = 0;
     const now = new Date().toISOString();
+    const scope = options.scope || 'ALL';
+    const blockLoans = options.blockWithActiveLoans !== false;
+    const blockFines = options.blockWithUnpaidFines !== false;
+    const blockAllLevels = options.blockAllLevelsWithObligations === true;
+    const allowedIds = options.memberIds ? new Set(options.memberIds) : null;
+    const yearLabel = (options.academicYear || `${new Date().getFullYear()}/${new Date().getFullYear() + 1}`).trim();
 
     const activeLoanMembers = new Set<string>();
     this.state.peminjaman.forEach((p) => {
-      if (p.status === 'AKTIF' && p.items.some((it) => it.status === 'DIPINJAM')) {
+      const hasOpenItem = (p.items || []).some((it) => it.status === 'DIPINJAM' || it.status === 'TERLAMBAT');
+      if (hasOpenItem) {
         if (p.anggotaId) activeLoanMembers.add(p.anggotaId);
         if (p.nomorAnggota) activeLoanMembers.add(p.nomorAnggota);
       }
     });
 
+    const unpaidFineMembers = new Set<string>();
+    this.state.denda.forEach((d) => {
+      if (d.status !== 'LUNAS' && Number(d.sisaDenda || 0) > 0) {
+        if (d.anggotaId) unpaidFineMembers.add(d.anggotaId);
+      }
+    });
+
     this.state.anggota = this.state.anggota.map((m) => {
       if (m.jenisAnggota !== 'Siswa') return m;
+      if (allowedIds && !allowedIds.has(m.id)) return m;
       const rawKelas = (m.kelas || '').trim();
       const upper = rawKelas.toUpperCase();
+      if (!rawKelas || upper.startsWith('ALUMNI')) return m;
+
+      const hasLoan = activeLoanMembers.has(m.id) || (!!m.nomorAnggota && activeLoanMembers.has(m.nomorAnggota));
+      const hasFine = unpaidFineMembers.has(m.id);
 
       // Check Kelas XII -> Alumni / Lulus
       if (/^XII\b|^12\b/.test(upper)) {
-        const hasLoan = activeLoanMembers.has(m.id) || activeLoanMembers.has(m.nomorAnggota);
-        if (hasLoan && options.blockWithActiveLoans) {
+        if (scope !== 'ALL' && scope !== 'XII_TO_ALUMNI') return m;
+        if (hasLoan && blockLoans) {
           heldBackLoans++;
+          return m;
+        }
+        if (hasFine && blockFines) {
+          heldBackFines++;
           return m;
         }
         graduatedXII++;
@@ -7502,13 +7535,22 @@ class DatabaseService {
           ...m,
           kelas: `ALUMNI (${rawKelas})`,
           status: 'NONAKTIF' as StatusAnggota,
-          keterangan: `Lulus Tahun Ajaran (${new Date().getFullYear()})`,
+          keterangan: `Lulus TA ${yearLabel}`,
           updatedAt: now,
         };
       }
 
       // Check Kelas XI -> Kelas XII
       if (/^XI\b|^11\b/.test(upper)) {
+        if (scope !== 'ALL' && scope !== 'XI_TO_XII') return m;
+        if (blockAllLevels && hasLoan && blockLoans) {
+          heldBackLoans++;
+          return m;
+        }
+        if (blockAllLevels && hasFine && blockFines) {
+          heldBackFines++;
+          return m;
+        }
         const nextKelas = rawKelas.replace(/^XI\b/i, 'XII').replace(/^11\b/, '12');
         const nextRombel = (m.rombel || '').replace(/^XI\b/i, 'XII').replace(/^11\b/, '12');
         promotedXItoXII++;
@@ -7523,6 +7565,15 @@ class DatabaseService {
 
       // Check Kelas X -> Kelas XI
       if (/^X\b|^10\b/.test(upper)) {
+        if (scope !== 'ALL' && scope !== 'X_TO_XI') return m;
+        if (blockAllLevels && hasLoan && blockLoans) {
+          heldBackLoans++;
+          return m;
+        }
+        if (blockAllLevels && hasFine && blockFines) {
+          heldBackFines++;
+          return m;
+        }
         const nextKelas = rawKelas.replace(/^X\b/i, 'XI').replace(/^10\b/, '11');
         const nextRombel = (m.rombel || '').replace(/^X\b/i, 'XI').replace(/^10\b/, '11');
         promotedXtoXI++;
@@ -7541,10 +7592,10 @@ class DatabaseService {
     this.log(
       'PROMOSI_TAHUN_AJARAN',
       'ANGGOTA',
-      `Promosi Kenaikan Kelas & Kelulusan Massal: ${promotedXtoXI} Siswa X->XI, ${promotedXItoXII} Siswa XI->XII, ${graduatedXII} Siswa XII->Alumni (${heldBackLoans} ditahan karena masih meminjam buku).`
+      `Promosi Kenaikan Kelas & Kelulusan Massal (TA ${yearLabel}, Scope ${scope}): ${promotedXtoXI} Siswa X->XI, ${promotedXItoXII} Siswa XI->XII, ${graduatedXII} Siswa XII->Alumni (${heldBackLoans} ditahan pinjaman aktif, ${heldBackFines} ditahan denda belum lunas).`
     );
     this.saveToStorage();
-    return { promotedXtoXI, promotedXItoXII, graduatedXII, heldBackLoans };
+    return { promotedXtoXI, promotedXItoXII, graduatedXII, heldBackLoans, heldBackFines };
   }
 
   public changeUserPassword(userId: string, newPasswordOrOld: string, maybeNewPassword?: string): void {

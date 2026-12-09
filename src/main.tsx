@@ -41,6 +41,20 @@ class AppErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
     console.error('[SIPERPUS UI ErrorBoundary]', error, info);
+    const msg = error?.message || '';
+    if (
+      msg.includes('Failed to fetch dynamically imported module') ||
+      msg.includes('Importing a module script failed') ||
+      msg.includes('ChunkLoadError')
+    ) {
+      try {
+        const key = 'siperpus_root_chunk_reload';
+        if (sessionStorage.getItem(key) !== '1') {
+          sessionStorage.setItem(key, '1');
+          void this.handleClearCacheAndReload();
+        }
+      } catch {}
+    }
   }
 
   handleClearCacheAndReload = async () => {

@@ -2190,9 +2190,9 @@ async function verifyRealCoverImageUrl(rawUrl: string): Promise<boolean> {
 
     const clHeader = res.headers.get('content-length');
     const contentLength = clHeader ? parseInt(clHeader, 10) : 0;
-    // Reject 43-byte 1x1 blank Open Library GIFs & tiny broken icons (< 2200 bytes)
+    // Reject 43-byte 1x1 blank Open Library GIFs & tiny broken/placeholder thumbnails (< 5200 bytes)
     // Also reject the known 15567-byte Google Books "image not available" placeholder on zoom=2
-    if (contentLength > 0 && contentLength < 2200) {
+    if (contentLength > 0 && contentLength < 5200) {
       verifiedImageUrlCache.set(url, { ok: false, checkedAt: Date.now() });
       return false;
     }
@@ -2214,7 +2214,7 @@ async function verifyRealCoverImageUrl(rawUrl: string): Promise<boolean> {
         return false;
       }
       const buf = await getRes.arrayBuffer();
-      const ok = buf.byteLength >= 2500;
+      const ok = buf.byteLength >= 5200;
       verifiedImageUrlCache.set(url, { ok, checkedAt: Date.now() });
       return ok;
     }
@@ -2637,8 +2637,13 @@ async function lookupRankedRealBookCovers(params: {
     });
   }
 
-  // SOURCE 3: Wikipedia ID & EN (only when needed, and strictly verified as matching book page!)
+  // SOURCE 3: Wikipedia ID & EN (strictly verified as actual book cover — never portraits, flags, cities, or maps)
   if (cleanTitle.length > 3 && rawCandidates.filter((c) => c.score >= 70).length < 2) {
+    const WIKI_NON_COVER_RE =
+      /(portrait|flag_of|coat_of_arms|emblem|logo|map|kota_|city|skyline|press_conference|cropped|circa|president|presiden|minister|menteri|signature|statue|monument|building|gedung|mosque|masjid|church|gereja|school|sekolah|university|universitas|author|penulis|photo|foto|bust_of|painting|lukisan|seal_of|icon|banner|diagram|chart|graph|screenshot|wikimedia-button)/i;
+    const WIKI_LIKELY_COVER_RE =
+      /(cover|sampul|book|buku|novel|frontispiece|edition|edisi|judul|title_page|dust_jacket|jacket|paperback|hardcover|first_ed|1st_ed)/i;
+
     for (const lang of ['id', 'en']) {
       try {
         const wikiSearchUrl = `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
@@ -2658,7 +2663,7 @@ async function lookupRankedRealBookCovers(params: {
             queryAuthor: rawAuthor,
             candTitle: cleanPageTitle,
           });
-          if (titleScore < 58) continue;
+          if (titleScore < 72) continue;
 
           const sumRes = await fetch(
             `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(pageTitle)}`,
@@ -2667,21 +2672,35 @@ async function lookupRankedRealBookCovers(params: {
           if (!sumRes.ok) continue;
           const sumJson = await sumRes.json();
           const extract = String(sumJson?.extract || '');
+          const desc = String(sumJson?.description || '');
           const isBookArticle =
-            /buku|novel|karya|roman|karangan|diterbitkan|sastra|book|novel|published|written by/i.test(extract);
+            /\b(buku|novel|karya tulis|roman|karangan|diterbitkan|buku pelajaran|book|novel|non-fiction|memoir|published in|written by)\b/i.test(
+              `${desc} ${extract}`
+            );
           if (!isBookArticle) continue;
 
-          const imgSrc = sumJson?.originalimage?.source || sumJson?.thumbnail?.source || '';
-          if (imgSrc && !imgSrc.toLowerCase().endsWith('.svg')) {
-            pushCandidate({
-              url: imgSrc,
-              title: pageTitle,
-              author: rawAuthor || '-',
-              publisher: '-',
-              source: `Wikipedia (${lang.toUpperCase()})`,
-              score: Math.min(85, titleScore),
-            });
-          }
+          const imgSrc = String(sumJson?.originalimage?.source || sumJson?.thumbnail?.source || '');
+          if (!imgSrc || imgSrc.toLowerCase().endsWith('.svg')) continue;
+          const fileNamePart = decodeURIComponent(imgSrc.split('/').pop() || '');
+          // Reject portraits, flags, maps, buildings, and any non-book-cover Wikipedia images
+          if (WIKI_NON_COVER_RE.test(fileNamePart)) continue;
+          // Require explicit book-cover signal in filename OR explicit book/novel Wikipedia article description
+          const hasCoverFilename = WIKI_LIKELY_COVER_RE.test(fileNamePart);
+          const isExplicitBookDesc = /\b(novel|buku|book|roman|memoir|biography)\b/i.test(desc);
+          if (!hasCoverFilename && !isExplicitBookDesc) continue;
+          // Reject wide landscape photos (book covers are portrait or near-square)
+          const imgW = Number(sumJson?.originalimage?.width || sumJson?.thumbnail?.width || 0);
+          const imgH = Number(sumJson?.originalimage?.height || sumJson?.thumbnail?.height || 0);
+          if (imgW > 0 && imgH > 0 && imgW > imgH * 1.15) continue;
+
+          pushCandidate({
+            url: imgSrc,
+            title: pageTitle,
+            author: rawAuthor || '-',
+            publisher: '-',
+            source: `Wikipedia (${lang.toUpperCase()})`,
+            score: Math.min(82, titleScore),
+          });
         }
       } catch {
         // Ignore Wikipedia error
@@ -5516,6 +5535,229 @@ async function fetchUiMedanBooks(): Promise<SibiBookItem[]> {
     const books: SibiBookItem[] = [];
     const seenTokens = new Set<string>();
 
+    const UIMEDAN_CORRECTIONS: Record<
+      string,
+      { title?: string; writer?: string; subject?: string; description?: string }
+    > = {
+      bHEySlVNSzdMRHY3MWZEUS9TNzJ0Zz09: {
+        title: 'The Seven Spirits of God',
+        writer: 'Chris Oyakhilome',
+        subject: 'Agama Kristen',
+        description:
+          'Buku teologi Kristen karya Chris Oyakhilome yang membahas tujuh manifestasi Roh Kudus dalam kehidupan rohani umat percaya beserta penerapannya dalam pelayanan dan penguatan iman.',
+      },
+      bjZmMDlyREtrZlc5VUVHVzdRSEVnUT09: {
+        title: 'Royan Revolusi',
+        writer: 'Ramadhan K.H.',
+        description:
+          'Novel sastra klasik Indonesia karya Ramadhan K.H. yang menggambarkan pergulatan batin, idealisme, dan krisis moral generasi pejuang pada masa pascarevolusi kemerdekaan Indonesia.',
+      },
+      UURkN2tPazFlNlllY1I1a084bzJMZz09: {
+        title: 'Edensor',
+        writer: 'Andrea Hirata',
+        description:
+          'Buku ketiga tetralogi Laskar Pelangi karya Andrea Hirata yang mengisahkan petualangan Ikal dan Arai menempuh kuliah beasiswa di Eropa, menjelajahi berbagai negara sembari mengejar cinta sejati dan makna jati diri.',
+      },
+      bkhTeUNGWExKTTZ1WFdWUlJxcXpOdz09: {
+        title: 'Ayah',
+        writer: 'Andrea Hirata',
+        description:
+          'Novel karya Andrea Hirata tentang Sabari, seorang ayah sederhana berhati tulus asal Belitong yang mencintai Marlena dan membesarkan Zorro dengan penuh kesabaran, pengorbanan, dan kasih sayang tanpa syarat.',
+      },
+      ZmppZ0J3elpHR2IwTXYyMDQzVm5kZz09: {
+        title: 'Pada Senja yang Membawamu Pergi',
+        writer: 'Boy Candra',
+        description:
+          'Novel romansa kontemporer karya Boy Candra tentang perjalanan cinta, jarak, perpisahan, dan proses mengikhlaskan seseorang yang pernah menjadi bagian terpenting dalam hidup.',
+      },
+      UEplazFPTFlFZHZ3ZDdFRUkvUEFxQT09: {
+        title: 'Senja, Hujan & Cerita yang Telah Usai',
+        writer: 'Boy Candra',
+        description:
+          'Kumpulan prosa dan kisah reflektif karya Boy Candra mengenai kenangan cinta masa lalu, patah hati, serta keberanian untuk berdamai dengan masa lalu dan melangkah maju.',
+      },
+      VnZKTFNESlBRamZlaDZFZVpQRGlBZz09: {
+        title: 'Bulan Terbelah di Langit Amerika',
+        writer: 'Hanum Salsabiela Rais & Rangga Almahendra',
+        description:
+          'Novel inspiratif sekuel 99 Cahaya di Langit Eropa yang mengikuti perjalanan Hanum dan Rangga di Amerika Serikat dalam menelusuri kisah kemanusiaan, toleransi, dan dialog lintas iman pascatragedi 11 September.',
+      },
+      R1B5MkJNd0VObUJrc3N1d0JNT1Iydz09: {
+        title: 'Hijrah Itu Cinta: Pantaskah Seorang Pendosa Mendapatkan Jodoh Terbaik?',
+        writer: 'Abay Adhitya',
+        description:
+          'Novel religi-romansa karya Abay Adhitya tentang perjalanan hijrah, pertobatan, ketulusan persahabatan, dan ikhtiar memperbaiki diri demi meraih pasangan hidup yang diridhai.',
+      },
+      TWNqemwxOU41dmFhK01NTHJIcGdvZz09: {
+        title: 'Syahadat Cinta',
+        writer: 'Taufiqurrahman al-Azizy',
+        description:
+          'Novel religi karya Taufiqurrahman al-Azizy yang mengisahkan perjalanan spiritual Iqbal, seorang pemuda yang menuntut ilmu di pesantren hingga menemukan kedalaman iman, cinta, dan pengabdian.',
+      },
+      cmJQbWpDb2lKaVFSRlNNcW04SndiUT09: {
+        title: 'Tenggelamnya Kapal Van der Wijck',
+        writer: 'Buya Hamka',
+        description:
+          'Mahakarya sastra klasik Indonesia karya Buya Hamka tentang kisah cinta tragis Zainuddin dan Hayati yang terhalang perbedaan adat serta strata sosial Minangkabau, berujung pada tragedi kapal Van der Wijck.',
+      },
+      cXBITnIrdjB0TGd2cGFYVXhIeEVNZz09: {
+        title: 'Matahari',
+        writer: 'Tere Liye',
+        description:
+          'Buku ketiga serial fantasi petualangan Bumi karya Tere Liye yang menceritakan ekspedisi Raib, Seli, dan Ali menjelajahi dunia paralel Klan Matahari demi mencegah ancaman besar terhadap keseimbangan dunia.',
+      },
+      MzZ5bkZMR3ZLZTFDUmNuNm01eEswUT09: {
+        title: 'Yang Fana Adalah Waktu',
+        writer: 'Sapardi Djoko Damono',
+        description:
+          'Bagian penutup trilogi Hujan Bulan Juni karya Sapardi Djoko Damono yang melanjutkan kisah puitis Sarwono dan Pingkan dalam menghadapi perpisahan, kerinduan, dan makna keabadian cinta di tengah kefanaan waktu.',
+      },
+      QzJoUHhsaDN1U2ZSdVM5K2s1Nkt4UT09: {
+        title: 'Dunia Sophie: Sebuah Novel Filsafat',
+        writer: 'Jostein Gaarder',
+        description:
+          'Novel filsafat populer karya Jostein Gaarder yang mengisahkan Sophie Amundsen mempelajari sejarah pemikiran filsafat Barat dari Yunani Kuno hingga abad ke-20 melalui surat-surat misterius dari filsuf Alberto Knox.',
+      },
+      U01MWlF3bC8vKzF6ejFzMHhIMFlIdz09: {
+        title: 'Dalam Mihrab Cinta',
+        writer: 'Habiburrahman El Shirazy',
+        description:
+          'Novel pembangun jiwa karya Habiburrahman El Shirazy tentang Syamsul Hadi, santri yang difitnah dan terusir dari pesantren, lalu bangkit dari keterpurukan menjadi dai teladan dan menemukan cinta sejatinya.',
+      },
+      dzVOQ1pOaCtIRUN4RGxtSWJTQWlHZz09: {
+        title: 'Laskar Pelangi',
+        writer: 'Andrea Hirata',
+        description:
+          'Novel fenomenal karya Andrea Hirata yang mengisahkan perjuangan sepuluh anak sederhana di SD Muhammadiyah Gantong, Belitong, bersama Ibu Muslimah dan Pak Harfan dalam mengejar pendidikan dan cita-cita di tengah keterbatasan.',
+      },
+      U28rMkpBd2pvVENVemhsV2NIU0xYQT09: {
+        title: 'Bengkel Cinta: Tanya Jawab Remaja Tentang Cinta, Jodoh dan Seks',
+        writer: 'Abu Al-Ghifari',
+        description:
+          'Buku edukasi remaja bernuansa Islami karya Abu Al-Ghifari yang membahas pertanyaan seputar pergaulan, cinta, persiapan jodoh, dan kesehatan reproduksi secara santun dan bertanggung jawab.',
+      },
+      S1UzQXk5WWVkMlRraHpZMVY3a1dmdz09: {
+        title: 'Di Atas Sajadah Cinta',
+        writer: 'Habiburrahman El Shirazy',
+        description:
+          'Kumpulan kisah teladan Islami karya Habiburrahman El Shirazy yang diangkat dari khazanah sejarah dan sastra Islam klasik tentang keteguhan iman, kesetiaan, pengorbanan, dan kebijaksanaan hidup.',
+      },
+      eGNFQVdSamVVSUtuSldUeVVXSmlVZz09: {
+        title: 'Bumi Cinta',
+        writer: 'Habiburrahman El Shirazy',
+        description:
+          'Novel karya Habiburrahman El Shirazy yang mengisahkan Muhammad Ayyas, santri peneliti asal Indonesia di Moskow, Rusia, dalam menjaga prinsip iman dan akhlak di tengah tantangan budaya modern.',
+      },
+      Mm9vUzY4clZTdy9qRzZ3dGl5eHFrdz09: {
+        title: 'Negeri 5 Menara',
+        writer: 'Ahmad Fuadi',
+        description:
+          'Novel inspiratif karya Ahmad Fuadi tentang Alif Fikri dan lima sahabatnya di Pondok Madani yang memegang teguh semboyan "Man Jadda Wajada" untuk meraih mimpi hingga ke berbagai penjuru dunia.',
+      },
+      dTBabXIva2RhZDRwTUNyeFBqUnlKZz09: {
+        title: 'Sengsara Membawa Nikmat',
+        writer: 'Tulis Sutan Sati',
+        description:
+          'Novel klasik Balai Pustaka karya Tulis Sutan Sati yang mengisahkan ketabahan Midun menghadapi fitnah dan kezaliman Kacak di Minangkabau hingga kesabarannya berbuah kehormatan dan kebahagiaan.',
+      },
+      bWZCbmNzZXJQNmZKc0FaM3JGSktTQT09: {
+        writer: 'Sukirman Nurdjan, Firman & Mirnawati',
+      },
+      S0toOXRnSFJqWDIrVU4vZ085TUczdz09: {
+        writer: 'Sukirman Nurdjan, Firman & Mirnawati',
+      },
+      WENyNkRpRWJrMzVOMlVVa2ZjbnNrdz09: {
+        description:
+          'Buku ajar Bahasa Indonesia Akademik untuk perguruan tinggi yang membahas kaidah ejaan, kalimat efektif, penulisan paragraf, serta penyusunan karya tulis ilmiah secara sistematis.',
+      },
+      UmQxM3l1dTkyTWJpellIU0o0V0hHQT09: {
+        title: 'French Basic Course: Units 1–12 (Revised)',
+        writer: 'Monique Cossard & Robert Salazar',
+        description:
+          'Buku kursus dasar Bahasa Prancis (Unit 1–12 Edisi Revisi) yang mencakup percakapan sehari-hari, tata bahasa dasar, kosakata, serta latihan pengucapan untuk pembelajar pemula.',
+      },
+      TGJObzBVZVZxekNOQUxOdWxsRlM3dz09: {
+        title: 'Cara Termudah Membuat Kalimat Percakapan Bahasa Inggris (English Conversation)',
+        writer: 'Thursana Hakim',
+      },
+      OGlDNnZmN3F1dmJKMXZCenlQM09Ydz09: {
+        description:
+          'Buku ajar Pendidikan Kewarganegaraan yang membahas filsafat Pancasila, identitas nasional, politik dan strategi nasional, demokrasi Indonesia, hak asasi manusia, serta ketahanan nasional.',
+      },
+      Q05OdjNxRlkrVFNiWWg1ZHRaS0FKdz09: {
+        title: 'Abu Bakar As-Siddiq: Sebuah Biografi dan Studi Analisis Tentang Permulaan Sejarah Islam Sepeninggalan Nabi',
+        writer: 'Muhammad Husain Haekal',
+        description:
+          'Biografi sejarah karya Muhammad Husain Haekal yang mengulas kehidupan Khalifah Abu Bakar Ash-Shiddiq sejak masa Nabi Muhammad SAW, proses pengangkatannya sebagai khalifah pertama, hingga kepemimpinannya menjaga keutuhan umat Islam.',
+      },
+      Zk5DRkRDdTgraytOWDNYWWNKUTFRdz09: {
+        title: 'Rahasia Magnet Rezeki: Menarik Rezeki Dahsyat dengan Cara Allah SWT',
+        writer: 'Nasrullah',
+        description:
+          'Buku pengembangan diri Islami karya Nasrullah yang memaparkan prinsip disiplin berpikir positif, husnuzan, syukur, dan ketakwaan sebagai ikhtiar spiritual menjemput keberkahan rezeki.',
+      },
+      b2ZTeXhlWFBOYzVGaVFidkdsbUVMUT09: {
+        title: 'Tanda-Tanda Kiamat: Pemberitahuan Kejadian-Kejadian Futuristik Sebagaimana Diberitakan Nabi Muhammad SAW',
+        writer: 'Harun Yahya',
+        description:
+          'Buku kajian keislaman karya Harun Yahya yang membahas tanda-tanda hari akhir berdasarkan ayat Al-Qur’an dan hadis Nabi Muhammad SAW.',
+      },
+      d0h4MzcwbUp6V25rSlZ3NC9zWXgzQT09: {
+        title: 'Siapakah Amil Zakat?',
+        writer: 'Hanif Luthfi',
+        description:
+          'Buku fikih zakat ringkas karya Ustaz Hanif Luthfi yang menjelaskan pengertian, syarat, tugas, hak, dan kedudukan amil zakat menurut pandangan ulama mazhab.',
+      },
+      dTVhLytoVFQ4ZlR6L0FSYlVIREJ4dz09: {
+        title: 'Ensiklopedi Aliran & Madzhab di Dunia Islam',
+        writer: 'Masturi Irham, Muhammad Abidun Zahdi & Khalifurrahman Fath',
+      },
+      TWl4cmFwd1ZwRmhkc3R0ZWZrL2FhZz09: {
+        title: 'Dua Jenis Orang Kristen di Dalam Gereja',
+      },
+      b05HcUp1SEdyaWZENU9vcTV3cVF4QT09: {
+        title: 'Quo Vadis, Bro?: Ke Mana Tujuanmu, Kawan?',
+      },
+      T3hLcTBFdjUyYk9LRmNWRENNNy9Zdz09: {
+        description:
+          'Modul studi teologi Kristen dari The Theology Program yang membahas doktrin soteriologi (keselamatan), anugerah, pembenaran, dan pengudusan secara terstruktur.',
+      },
+      YTJkWGtjWnpoby94K3VQNlNZNVZGZz09: {
+        description:
+          'Modul studi teologi Kristen dari The Theology Program yang menguraikan sejarah, dasar biblis, dan pemahaman doktrin Trinitas secara sistematis.',
+      },
+      ekV5U3lpbW8rVVM3QTdkSUZDaUJTUT09: {
+        title: 'Intrusion Detection Systems with Snort: Advanced IDS Techniques Using Snort, Apache, MySQL, PHP, and ACID',
+        writer: 'Rafeeq Ur Rehman',
+        description:
+          'Panduan teknis keamanan jaringan karya Rafeeq Ur Rehman tentang perancangan, instalasi, konfigurasi, dan pemantauan sistem deteksi intrusi (IDS) menggunakan Snort, Apache, MySQL, PHP, dan ACID.',
+      },
+      djJqa3crU0xvSEZpd2RteWl4QmVOQT09: {
+        title: 'Intrusion Detection Systems with Snort: Advanced IDS Techniques Using Snort, Apache, MySQL, PHP, and ACID',
+        writer: 'Rafeeq Ur Rehman',
+        description:
+          'Panduan teknis keamanan jaringan karya Rafeeq Ur Rehman tentang perancangan, instalasi, konfigurasi, dan pemantauan sistem deteksi intrusi (IDS) menggunakan Snort, Apache, MySQL, PHP, dan ACID.',
+      },
+      dDRTVVQxVklMSm5JUk02bzJ2WVNEQT09: {
+        title: 'Kewirausahaan: Bertindak Kreatif dan Inovatif',
+      },
+      aXNKenU2U2ZnWThnd3UvTXlleWI2Zz09: {
+        description:
+          'Buku referensi dasar psikologi karya Prof. Dr. Bimo Walgito yang menjelaskan pengertian, kedudukan, dan metode penelitian psikologi, interaksi manusia dengan lingkungan, persepsi, belajar, emosi, serta motivasi.',
+      },
+      aklXNHptU0RQUzdJZ094Sm5NK2RRUT09: {
+        title: 'Psikologi Olahraga: Teori dan Aplikasi',
+      },
+      cXBPN01XdjF1UnpxcjF5Nzd6TnR4QT09: {
+        writer: 'Intaglia Harsanti, Anugriaty Indah & Widiastuti',
+        description:
+          'Buku ajar Psikologi Umum I yang mengulas sejarah perkembangan psikologi, landasan filosofis, pendekatan ilmiah perilaku manusia, sensasi dan persepsi, serta proses kognitif dasar.',
+      },
+      cTVULzlPeVNjd1lIbldsN3V6SWJ5Zz09: {
+        writer: 'Sritrusta Sukaridhoto',
+      },
+    };
+
     for (const r of responses) {
       if (r.status !== 'fulfilled' || !r.value.html) continue;
       const { cp, html, pageUrl } = r.value;
@@ -5526,22 +5768,28 @@ async function fetchUiMedanBooks(): Promise<SibiBookItem[]> {
           pan.match(/<a[^>]+accordion-toggle[^>]*>[\s\S]*?<strong>([\s\S]*?)<\/strong>/i)?.[1] ||
           pan.match(/<strong>([\s\S]*?)<\/strong>/i)?.[1] ||
           '';
-        const title = decodeHtmlEntitiesServer(titleRaw.replace(/<[^>]+>/g, '').trim());
+        let title = decodeHtmlEntitiesServer(titleRaw.replace(/<[^>]+>/g, '').trim())
+          .replace(/\s+/g, ' ')
+          .replace(/\s+\.$/, '')
+          .trim();
         if (!title) continue;
 
         const authorRaw =
           pan.match(/Penulis\s*:\s*<a[^>]*>([\s\S]*?)<\/a>/i)?.[1] || 'Penulis E-Book';
-        const writer = decodeHtmlEntitiesServer(authorRaw.replace(/<[^>]+>/g, '').trim());
+        let writer = decodeHtmlEntitiesServer(authorRaw.replace(/<[^>]+>/g, '').trim())
+          .replace(/\s+/g, ' ')
+          .replace(/\.+$/, '')
+          .trim();
 
         const bidangRaw =
           pan.match(/Bidang Ilmu\s*:\s*<a[^>]*>([\s\S]*?)<\/a>/i)?.[1] || cp.defaultSubj;
-        const subject = decodeHtmlEntitiesServer(bidangRaw.replace(/<[^>]+>/g, '').trim());
+        let subject = decodeHtmlEntitiesServer(bidangRaw.replace(/<[^>]+>/g, '').trim()).replace(/\s+/g, ' ');
 
         const abstrakRaw =
           pan.match(/<h4>\s*Abstrak\s*:\s*<\/h4>\s*<p>([\s\S]*?)<\/p>/i)?.[1] || '';
-        const description =
-          decodeHtmlEntitiesServer(abstrakRaw.replace(/<[^>]+>/g, '').trim()) ||
-          `Koleksi E-Book ${subject} dari E-Library Universitas Imelda Medan. Karya: ${writer}.`;
+        const cleanAbstrak = decodeHtmlEntitiesServer(abstrakRaw.replace(/<[^>]+>/g, '').trim())
+          .replace(/\s+/g, ' ')
+          .trim();
 
         const bacaUrl =
           pan.match(/href="(https?:\/\/ebook\.uimedan\.ac\.id\/home\/baca\/[^"]+)"/i)?.[1] || '';
@@ -5550,6 +5798,24 @@ async function fetchUiMedanBooks(): Promise<SibiBookItem[]> {
         const token = bacaUrl.split('/').pop() || `${books.length + 1}`;
         if (seenTokens.has(token)) continue;
         seenTokens.add(token);
+
+        const fix = UIMEDAN_CORRECTIONS[token];
+        if (fix?.title) title = fix.title;
+        if (fix?.writer) writer = fix.writer;
+        if (fix?.subject) subject = fix.subject;
+
+        const isPoorAbstrak =
+          !cleanAbstrak ||
+          cleanAbstrak.length < 30 ||
+          cleanAbstrak.toLowerCase() === title.toLowerCase() ||
+          /^this book is about/i.test(cleanAbstrak) ||
+          /^novel (ini )?(yang )?(diirilis|dirilis|di rilis|merupakan novel)/i.test(cleanAbstrak);
+
+        const description =
+          fix?.description ||
+          (!isPoorAbstrak
+            ? cleanAbstrak
+            : `Buku digital bidang ${subject} berjudul "${title}" karya ${writer} dari koleksi E-Library Universitas Imelda Medan. Dapat dibaca langsung sebagai referensi pembelajaran dan literasi.`);
 
         const knownDriveId = knownUiMedanDriveIds[token];
         const cacheKey = `${title.toLowerCase()}|${writer.toLowerCase()}|`;
@@ -5674,11 +5940,17 @@ async function fetchDbukuIsparmoBooks(): Promise<SibiBookItem[]> {
           .replace(/_/g, ' ')
           .trim() || (level ? `Buku ${level}` : 'Buku Sekolah');
 
+      const rawDesc = stripComplexFormattingServer(String(raw.description || '')).replace(/\s+/g, ' ').trim();
       const desc =
-        stripComplexFormattingServer(String(raw.description || '')) ||
-        `Koleksi Buku Sekolah PDF dari D-Buku Isparmo (dbuku.isparmo.com) — ${
-          isK13 ? 'Kurikulum 2013' : 'Kurikulum Merdeka'
-        }${level ? ` • Jenjang ${level}` : ''}${cls ? ` • Kelas ${cls}` : ''}.`;
+        rawDesc && rawDesc.length >= 25 && rawDesc !== '-'
+          ? rawDesc
+          : `${
+              bookType === 'buku_guru' ? 'Buku Panduan Guru' : 'Buku Teks Siswa'
+            } resmi ${isK13 ? 'Kurikulum 2013' : 'Kurikulum Merdeka'} mata pelajaran ${subject}${
+              level ? ` jenjang ${level}` : ''
+            }${cls ? ` Kelas ${cls}` : ''} terbitan ${String(
+              raw.publisher || 'Pusat Perbukuan Kemendikdasmen'
+            ).trim()} (${/^\d{4}$/.test(publishedYear) ? publishedYear : '2024'}).`;
 
       books.push({
         id,
@@ -5743,6 +6015,61 @@ async function fetchSejarahDriveBooks(): Promise<SibiBookItem[]> {
         /<div class="flip-entry" id="entry-([^"]+)"[\s\S]*?<a href="([^"]+)"[\s\S]*?<div class="flip-entry-title">([^<]+)<\/div>/g
       )
     );
+    const SEJARAH_BARU_META: Record<
+      string,
+      { title: string; writer: string; image: string; description: string }
+    > = {
+      '1WngfpKRbj6IjfrKuUSxF59pn5KGwOuAd': {
+        title:
+          'Sejarah Indonesia: Dinamika Kebangsaan dalam Arus Global, Jilid I — Akar Peradaban Nusantara',
+        writer:
+          'Dr. Lutfi Yondri, M.Hum.; Dr. M. Irfan Mahmud, S.S., M.Si.; Dr. Mahirta, M.A.; Prof. Dr. R. Cecep Eka Permana, M.Si.; Prof. Dr. Akin Duli, M.A.; dkk.',
+        image:
+          'https://pustakabudaya.id/storage/covers/5AUeqBfbtdc30xmuCUXF3UJoEviEthJsphRQp3VD.jpg',
+        description:
+          'Jilid I (1.252 halaman) mengulas lingkungan hayati Nusantara, migrasi dan adaptasi manusia purba hingga modern, evolusi sistem sosial dan kepercayaan, teknologi awal bercocok tanam dan peleburan logam, lukisan cadas purba di Sulawesi, jejak navigasi maritim leluhur Nusantara, temuan arkeologi dari Homo erectus hingga Homo floresiensis, serta tradisi permukiman pesisir sebagai simpul peradaban awal.',
+      },
+      '1K1jqwlxFaIF51qM8ho4clicDF22-QswL': {
+        title:
+          'Sejarah Indonesia: Dinamika Kebangsaan dalam Arus Global, Jilid II — Nusantara dalam Jaringan Global: Perjumpaan Budaya dengan India, Tiongkok dan Persia',
+        writer:
+          'Dr. Wanny Rahardjo Wahyudi, M.Hum.; Dr. Andriyati Rahayu, M.Hum.; Dr. Ninny Susanti Tejowasono, M.Hum.; Dr. So Tju Shinta Lee, S.Psi., M.Hum.; dkk.',
+        image:
+          'https://pustakabudaya.id/storage/covers/TO6yKV77pYGfkS6j3vTsE9TAg0epYWNwBK0BvoIQ.jpg',
+        description:
+          'Jilid II (1.260 halaman) membahas warisan peradaban Nusantara melalui perjumpaan budaya dengan tiga kekuatan peradaban besar dunia—India, Tiongkok, dan Persia—yang membentuk jaringan budaya, kerajaan, dan perdagangan maritim lintas kawasan. Jilid ini menegaskan Nusantara sebagai ruang sejarah yang aktif membentuk peradaban plural dan terbuka.',
+      },
+      '1OOnIH9g2pely5UsWpwlkRGTiIBp_po9R': {
+        title:
+          'Sejarah Indonesia: Dinamika Kebangsaan dalam Arus Global, Jilid III — Nusantara dalam Jaringan Global: Timur Tengah',
+        writer:
+          'Prof. Dr. Phil. Ichwan Azhari, M.S.; Dra. Libra Hari Inagurasi, M.Hum.; Prof. Dr. Jajat Burhanuddin, M.A.; Prof. Dr. Oman Fathurrahman, M.Hum.; dkk.',
+        image:
+          'https://pustakabudaya.id/storage/covers/qIVvOyN6liEx6SCMvC0v4Uf9RSVwjvaCS4T3w1wf.jpg',
+        description:
+          'Jilid III (902 halaman) menyoroti keterhubungan Nusantara dengan dunia Islam melalui jalur perdagangan maritim Lautan Hindia sejak abad ke-7 Masehi. Mengulas pembentukan komunitas Muslim, lahirnya kesultanan-kesultanan, serta akulturasi budaya dan hukum berbasis Islam dengan tradisi lokal yang memperkuat identitas maritim dan multikultural Nusantara.',
+      },
+      '1GQbkg7rKNDw4INGO_LDOR_v0gmwiaizP': {
+        title:
+          'Sejarah Indonesia: Dinamika Kebangsaan dalam Arus Global, Jilid IV — Interaksi Awal dengan Barat: Kompetisi dan Aliansi',
+        writer:
+          'Prof. Dr. Oman Fathurrahman, M.Hum.; Prof. Dr. Jajat Burhanuddin, M.A.; Prof. Dr. Susanto Zuhdi, M.Hum.; Dr. Bondan Kanumoyoso, M.Hum.; dkk.',
+        image:
+          'https://pustakabudaya.id/storage/covers/Jv6EVFwG8fErrv9SlIdgejq7eVHfHVX4mSONnfuZ.jpg',
+        description:
+          'Jilid IV (908 halaman) menarasikan awal interaksi Nusantara dengan bangsa Eropa (Portugis, Spanyol, Belanda/VOC) dalam jaringan perdagangan global. Menguraikan diplomasi, kompetisi, aliansi, dan perlawanan kerajaan lokal seperti Aceh, Gowa, Mataram, Ternate, dan Tidore hingga akhir abad ke-18 beserta pertukaran budaya dan diaspora maritim.',
+      },
+      '1uPM-83vYVud2KDrNACqlXCRJhuqx65qz': {
+        title:
+          'Sejarah Indonesia: Dinamika Kebangsaan dalam Arus Global, Jilid V — Masyarakat Indonesia dan Terbentuknya Negara Kolonial 1800–1900',
+        writer:
+          'Prof. Dr. Drs. Bambang Subiyakto, M.Hum.; Prof. Dr. Agus Suwignyo, M.A.; Prof. Dr. Sarkawi B. Husain, M.Hum.; Prof. Dr. Singgih Tri Sulistiyono, M.Hum.; dkk.',
+        image:
+          'https://pustakabudaya.id/storage/covers/kG0SvXv48JI1GYsnY90xxO0nhMAGrs0qIJZLJoGF.jpg',
+        description:
+          'Jilid V (882 halaman) menggambarkan pembentukan negara kolonial di Nusantara pascaruntuhnya VOC pada abad ke-19 (1800–1900), penataan administrasi, hukum, sistem tanam paksa, infrastruktur jalan dan kereta api, perlawanan rakyat dan kerajaan lokal, serta dinamika keagamaan dan kebangkitan tradisi intelektual yang menjadi cikal bakal kesadaran nasional.',
+      },
+    };
     const books: SibiBookItem[] = [];
     for (const m of entries) {
       const fileId = (m[1] || '').trim();
@@ -5754,21 +6081,24 @@ async function fetchSejarahDriveBooks(): Promise<SibiBookItem[]> {
           .trim()
       );
       if (!fileId || !rawTitle) continue;
+      const curated = SEJARAH_BARU_META[fileId];
       books.push({
         id: `SEJARAH-BARU-${fileId}`,
-        title: rawTitle,
+        title: curated?.title || rawTitle,
         slug: `sejarah-baru-${fileId}`,
-        image: `https://drive.google.com/thumbnail?id=${fileId}&sz=w600`,
+        image: curated?.image || `https://drive.google.com/thumbnail?id=${fileId}&sz=w600`,
         attachment: `https://drive.google.com/file/d/${fileId}/preview`,
-        description: `Koleksi Buku Sejarah Indonesia dari folder Google Drive BUKU SEJARAH BARU (${folderUrl}).`,
+        description:
+          curated?.description ||
+          `Buku referensi seri Sejarah Indonesia: Dinamika Kebangsaan dalam Arus Global terbitan Kementerian Kebudayaan RI (${folderUrl}).`,
         published_year: '2025',
         class: 'Umum',
         level: 'SMA / Referensi Sejarah',
-        writer: 'Tim Penulis Sejarah Indonesia (Pustaka Budaya)',
+        writer: curated?.writer || 'Tim Penulis Sejarah Indonesia (Pustaka Budaya)',
         reviewer: '',
         ilustrator: '',
         editor: '',
-        publisher: 'Kementerian Kebudayaan RI — Pustaka Budaya',
+        publisher: 'Kementerian Kebudayaan RI — Direktorat Sejarah dan Permuseuman (Pustaka Budaya)',
         subject: 'Sejarah Indonesia',
         isbn: '-',
         curriculum: 'Referensi Sejarah',
@@ -5857,29 +6187,74 @@ async function fetchAllSibiBooks(): Promise<SibiBookItem[]> {
         const key = `${raw.id || ''}-${raw.title}`;
         if (seenMap.has(key)) continue;
 
+        const cleanTitle = stripComplexFormattingServer(String(raw.title || ''))
+          .replace(/\s+/g, ' ')
+          .replace(/\s+\.$/, '')
+          .trim();
+        const cleanWriter = stripComplexFormattingServer(String(raw.writer || 'Tim Penulis Pusat Perbukuan'))
+          .replace(/\s+/g, ' ')
+          .trim();
+        const cleanPublisher = String(raw.publisher || 'Pusat Perbukuan Kemendikdasmen').trim();
+        const cleanSubject = String(raw.subject || 'Umum')
+          .replace(/_/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const cleanLevel = String(raw.level || '').trim();
+        const cleanClass = String(raw.class || '').trim();
+        const cleanYear = String(raw.published_year || raw.edition || '2024').slice(0, 4);
+        const cleanCurriculum = String(
+          raw.curriculum || (defaultCat === 'buku_kurikulum_merdeka' ? 'Kurikulum Merdeka' : '2013')
+        ).trim();
+        const cleanBookType = String(raw.book_type || 'buku_siswa').trim();
+        const rawDesc = stripComplexFormattingServer(String(raw.description || ''))
+          .replace(/\s+/g, ' ')
+          .trim();
+        const bookRoleLabel =
+          cleanBookType.toLowerCase().includes('guru') || /panduan guru|buku guru/i.test(cleanTitle)
+            ? 'Buku Panduan Guru'
+            : defaultCat === 'buku_non_teks' || cleanBookType.toLowerCase().includes('nonteks')
+            ? 'Buku Bacaan Nonteks & Literasi'
+            : 'Buku Teks Siswa';
+        const curriculumLabel =
+          cleanCurriculum === '2013'
+            ? 'Kurikulum 2013'
+            : /merdeka|2021|2022|2023|2024|2025/i.test(cleanCurriculum)
+            ? 'Kurikulum Merdeka'
+            : cleanCurriculum;
+        const levelClassInfo = [
+          cleanLevel ? `jenjang ${cleanLevel}` : '',
+          cleanClass ? `Kelas ${cleanClass}` : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const synthesizedDesc =
+          rawDesc && rawDesc.length >= 25
+            ? rawDesc
+            : `${bookRoleLabel} resmi terbitan ${cleanPublisher} (${cleanYear}) untuk mata pelajaran ${cleanSubject}${
+                levelClassInfo ? ` pada ${levelClassInfo}` : ''
+              } (${curriculumLabel}). Disusun oleh ${cleanWriter} sebagai sumber belajar standar Sistem Informasi Perbukuan Indonesia (SIBI).`;
+
         seenMap.set(key, {
           id: String(raw.id || key),
-          title: stripComplexFormattingServer(String(raw.title || '')),
+          title: cleanTitle,
           slug,
           image,
           attachment,
-          description: stripComplexFormattingServer(String(raw.description || '')),
-          published_year: String(raw.published_year || raw.edition || '2024').slice(0, 4),
-          class: String(raw.class || '').trim(),
-          level: String(raw.level || '').trim(),
-          writer: stripComplexFormattingServer(String(raw.writer || 'Tim Penulis Pusat Perbukuan')),
+          description: synthesizedDesc,
+          published_year: cleanYear,
+          class: cleanClass,
+          level: cleanLevel,
+          writer: cleanWriter,
           reviewer: stripComplexFormattingServer(String(raw.reviewer || '')),
           ilustrator: stripComplexFormattingServer(String(raw.ilustrator || '')),
           editor: stripComplexFormattingServer(String(raw.editor || '')),
-          publisher: String(raw.publisher || 'Pusat Perbukuan Kemendikdasmen').trim(),
-          subject: String(raw.subject || 'Umum')
-            .replace(/_/g, ' ')
-            .trim(),
+          publisher: cleanPublisher,
+          subject: cleanSubject,
           isbn: String(raw.isbn || '-').trim(),
-          curriculum: String(raw.curriculum || (defaultCat === 'buku_kurikulum_merdeka' ? 'Kurikulum Merdeka' : '2013')).trim(),
+          curriculum: cleanCurriculum,
           type: String(raw.type || 'pdf').trim(),
           category: String(raw.category || defaultCat).trim(),
-          book_type: String(raw.book_type || 'buku_siswa').trim(),
+          book_type: cleanBookType,
           sibiUrl: slug
             ? `https://buku.kemendikdasmen.go.id/katalog/${slug}`
             : 'https://buku.kemendikdasmen.go.id/katalog',
@@ -6815,6 +7190,17 @@ app.get('/api/ruang-baca/preset-sources', (req, res) => {
         defaultPublisher: 'Pusat Perbukuan Kemendikdasmen',
         type: 'json_api',
         icon: 'Layers',
+      },
+      {
+        id: 'PRESET-SEJARAH-DRIVE',
+        name: 'Google Drive: BUKU SEJARAH BARU (Dinamika Kebangsaan Jilid I–V)',
+        description: 'Folder Google Drive resmi seri Sejarah Indonesia: Dinamika Kebangsaan dalam Arus Global (Kementerian Kebudayaan RI — Pustaka Budaya)',
+        url: 'https://drive.google.com/drive/folders/1LZAdJpgXAIP6-sLbI9Le_7cuXWEawnyW?usp=drive_link',
+        category: 'Sejarah Indonesia — Dinamika Kebangsaan (Jilid I–V)',
+        defaultClass: 'Umum',
+        defaultPublisher: 'Kementerian Kebudayaan RI — Direktorat Sejarah dan Permuseuman (Pustaka Budaya)',
+        type: 'gdrive_folder',
+        icon: 'Landmark',
       },
       {
         id: 'PRESET-GDRIVE-TEMPLATE',
@@ -9161,8 +9547,97 @@ async function startServer() {
   );
 
   if (!isDev && hasDist) {
-    app.use(express.static(distPath, { maxAge: '1d' }));
+    // Cached gzip middleware for text/JS/CSS/SVG production assets (cuts transfer ~70-75%)
+    const staticGzipCache = new Map<string, { buf: Buffer; mime: string; mtimeMs: number }>();
+    const GZIP_MIME_BY_EXT: Record<string, string> = {
+      '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.svg': 'image/svg+xml; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.webmanifest': 'application/manifest+json; charset=utf-8',
+      '.html': 'text/html; charset=utf-8',
+    };
+
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
+      const acceptEncoding = String(req.headers['accept-encoding'] || '');
+      if (!acceptEncoding.includes('gzip')) return next();
+
+      const relPath = req.path === '/' ? 'index.html' : req.path.replace(/^\/+/, '');
+      const ext = path.extname(relPath).toLowerCase();
+      const mime = GZIP_MIME_BY_EXT[ext];
+      if (!mime) return next();
+
+      const resolved = path.resolve(distPath, relPath);
+      if (!resolved.startsWith(distPath + path.sep) && resolved !== path.join(distPath, 'index.html')) {
+        return next();
+      }
+      if (!fs.existsSync(resolved)) return next();
+
+      try {
+        const stat = fs.statSync(resolved);
+        if (!stat.isFile() || stat.size < 1024 || stat.size > 15 * 1024 * 1024) return next();
+
+        const isHashedAsset = relPath.startsWith('assets/') && /-[a-zA-Z0-9_-]{6,}\.[a-z]+$/.test(relPath);
+        const isNoCacheEntry =
+          relPath === 'index.html' ||
+          relPath === 'sw.js' ||
+          relPath === 'registerSW.js' ||
+          relPath.endsWith('.webmanifest');
+
+        let cached = staticGzipCache.get(resolved);
+        if (!cached || cached.mtimeMs !== stat.mtimeMs) {
+          const raw = fs.readFileSync(resolved);
+          cached = {
+            buf: zlib.gzipSync(raw, { level: 6 }),
+            mime,
+            mtimeMs: stat.mtimeMs,
+          };
+          if (staticGzipCache.size > 120) {
+            const oldestKey = staticGzipCache.keys().next().value;
+            if (oldestKey) staticGzipCache.delete(oldestKey);
+          }
+          staticGzipCache.set(resolved, cached);
+        }
+
+        res.setHeader('Content-Type', cached.mime);
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader(
+          'Cache-Control',
+          isNoCacheEntry
+            ? 'no-cache, must-revalidate'
+            : isHashedAsset
+            ? 'public, max-age=31536000, immutable'
+            : 'public, max-age=86400'
+        );
+        return res.status(200).send(cached.buf);
+      } catch {
+        return next();
+      }
+    });
+
+    // Immutable 1-year browser caching for hashed build assets (images, fonts, chunks)
+    app.use(
+      '/assets',
+      express.static(path.join(distPath, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distPath, {
+        maxAge: '1d',
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js') || filePath.endsWith('registerSW.js')) {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
@@ -9272,14 +9747,31 @@ self.addEventListener('activate', (event) => {
     console.log(`  ➜  Local:   http://localhost:${PORT}/`);
     console.log(`  ➜  Network: http://0.0.0.0:${PORT}/`);
     console.log(`[SIPERPUS SMASA FULL-STACK] Server running at http://localhost:${PORT}\n`);
-    // Sinkronisasi berkala ringan berbasis REST metadata (tanpa gRPC Listen stream di Node.js)
-    setTimeout(() => {
-      syncDatabaseFromFirestoreToServer(false).catch(() => {});
-    }, 1500);
-    if (firestoreServerSyncTimer) clearInterval(firestoreServerSyncTimer);
-    firestoreServerSyncTimer = setInterval(() => {
-      syncDatabaseFromFirestoreToServer(false).catch(() => {});
-    }, 15 * 60 * 1000);
+    // Pre-warm database JSON & gzip buffer asynchronously right after port bind so the very first visitor gets <5ms RAM delivery
+    setImmediate(() => {
+      try {
+        const warmed = readDatabase();
+        if (warmed && cachedDbResponseJson === null) {
+          cachedDbResponseJson = JSON.stringify({
+            success: true,
+            data: warmed,
+            connectedClients: sseClients.size,
+            timestamp: new Date().toISOString(),
+          });
+          cachedDbResponseGzip = zlib.gzipSync(Buffer.from(cachedDbResponseJson, 'utf-8'), { level: 5 });
+        }
+      } catch {}
+    });
+    // Hanya tarik dari Firestore saat boot jika database lokal belum tersedia (hindari polling berkala yang menghabiskan kuota baca harian Firestore)
+    if (firestoreServerSyncTimer) {
+      clearInterval(firestoreServerSyncTimer);
+      firestoreServerSyncTimer = null;
+    }
+    if (!fs.existsSync(DB_FILE)) {
+      setTimeout(() => {
+        syncDatabaseFromFirestoreToServer(false).catch(() => {});
+      }, 1500);
+    }
   });
 
   server.on('error', (err: any) => {

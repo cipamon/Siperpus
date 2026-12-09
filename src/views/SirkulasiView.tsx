@@ -28,6 +28,7 @@ import {
   ShieldCheck,
   Edit3,
   MessageCircle,
+  Camera,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { Anggota, Buku, Denda, Eksemplar, KondisiBuku, Peminjaman, PeminjamanItem, Pengembalian, ReservasiBuku, StatusReservasiBuku } from '../types';
@@ -38,10 +39,14 @@ import {
   downloadLoanReceiptPng,
   downloadReturnReceiptPng,
   downloadFineReceiptPng,
+  printLoanReceiptIdentical,
+  printReturnReceiptIdentical,
+  printFineReceiptIdentical,
 } from '../utils/printAndDownload';
 import { voiceNotifier } from '../utils/voiceNotifier';
 import { MemberPhoto } from '../components/MemberPhoto';
-import { HorizontalSubmenuBar } from '../components/HorizontalSubmenuBar';
+import { CameraBarcodeScannerModal } from '../components/CameraBarcodeScannerModal';
+import { OverdueWhatsAppCenter } from '../components/OverdueWhatsAppCenter';
 
 interface SirkulasiViewProps {
   dbState: DatabaseState;
@@ -52,9 +57,24 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
   const reservasiBuku: ReservasiBuku[] = dbState.reservasiBuku || [];
   const isAdminOrPetugas = currentUser?.role === 'ADMIN' || currentUser?.role === 'PETUGAS';
 
-  const [activeTab, setActiveTab] = useState<'pinjam' | 'kembali' | 'perpanjang' | 'denda' | 'reservasi' | 'kelola_koreksi'>('pinjam');
+  const [activeTab, setActiveTab] = useState<'pinjam' | 'kembali' | 'perpanjang' | 'denda' | 'reservasi' | 'pengingat_wa' | 'kelola_koreksi'>('pinjam');
+  const [cameraScanTarget, setCameraScanTarget] = useState<null | 'member' | 'book_loan' | 'book_return'>(null);
   const [reservasiSearch, setReservasiSearch] = useState('');
   const [reservasiStatusFilter, setReservasiStatusFilter] = useState<'ALL' | StatusReservasiBuku>('ALL');
+
+  const overdueBorrowerCount = useMemo(() => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const ids = new Set<string>();
+    peminjaman.forEach((p) => {
+      const hasOverdue = (p.items || []).some(
+        (it) =>
+          (it.status === 'DIPINJAM' || it.status === 'TERLAMBAT') &&
+          (it.tanggalJatuhTempo || p.tanggalJatuhTempo) < todayStr
+      );
+      if (hasOverdue) ids.add(p.anggotaId || p.nomorAnggota || p.namaAnggota);
+    });
+    return ids.size;
+  }, [peminjaman]);
 
   const buildWhatsAppUrl = (phone: string | undefined, message: string): string => {
     const raw = (phone || '').replace(/[^0-9]/g, '');
@@ -858,7 +878,12 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
               </button>
             )}
             <button
-              onClick={() => executeReliablePrint('printable-area', 'Bukti Transaksi Sirkulasi SMASA')}
+              onClick={() => {
+                if (printedLoan) printLoanReceiptIdentical(printedLoan, settings);
+                else if (printedReturn) printReturnReceiptIdentical(printedReturn, settings);
+                else if (printedFine) printFineReceiptIdentical(printedFine, settings);
+                else executeReliablePrint('printable-area', 'Bukti Transaksi Sirkulasi SMASA');
+              }}
               className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[11px] font-bold flex items-center gap-1 shadow-xs cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -875,104 +900,215 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
         </div>
       )}
 
-      {/* Tabs Switcher (Horizontal Single-Row) */}
-      <div className="bg-white p-2 rounded-2xl border border-slate-200/90 shadow-2xs">
-        <HorizontalSubmenuBar ariaLabel="Submenu Sirkulasi">
-          <button
-            type="button"
-            onClick={() => setActiveTab('pinjam')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'pinjam'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <BookDown className="w-4 h-4 shrink-0" />
-            <span>1. Peminjaman Buku</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('kembali')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'kembali'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <BookUp className="w-4 h-4 shrink-0" />
-            <span>2. Pengembalian Buku</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('perpanjang')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'perpanjang'
-                ? 'bg-indigo-600 text-white shadow-xs'
-                : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <RotateCw className="w-4 h-4 shrink-0" />
-            <span>3. Perpanjangan Pinjaman ({activeLoansList.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('denda')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'denda'
-                ? 'bg-amber-600 text-white shadow-xs'
-                : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <Coins className="w-4 h-4 shrink-0" />
-            <span>4. Denda &amp; Pembayaran ({denda.filter((d) => d.status !== 'LUNAS').length})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('reservasi')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'reservasi'
-                ? 'bg-violet-600 text-white shadow-xs'
-                : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <CalendarClock className="w-4 h-4 shrink-0" />
-            <span>
-              5. Pemesanan / Reservasi OPAC (
-              {
-                reservasiBuku.filter(
-                  (r) => r.status === 'MENUNGGU_ANTREAN' || r.status === 'SIAP_DIAMBIL'
-                ).length
-              }
-              )
+      {/* Layout Utama Sirkulasi: Submenu Vertikal di Kiri + Konten di Kanan */}
+      <div className="flex flex-col lg:flex-row items-start gap-4 print:block">
+        <aside
+          aria-label="Submenu Sirkulasi"
+          className="w-full lg:w-64 xl:w-72 shrink-0 bg-white rounded-2xl border border-slate-200 p-2.5 lg:p-3 lg:sticky lg:top-4 no-print"
+        >
+          <div className="hidden lg:flex px-2 pb-2 mb-2 border-b border-slate-100 items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Menu Sirkulasi
             </span>
-          </button>
+            <span className="text-[11px] font-mono tabular-nums text-slate-400">
+              {isAdminOrPetugas ? '7 Menu' : '6 Menu'}
+            </span>
+          </div>
 
-          {isAdminOrPetugas && (
+          <nav className="flex flex-nowrap lg:flex-col overflow-x-auto no-scrollbar touch-scroll-x gap-1.5 lg:gap-1 pb-0.5 lg:pb-0">
             <button
               type="button"
-              onClick={() => setActiveTab('kelola_koreksi')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'kelola_koreksi'
-                  ? 'bg-rose-600 text-white shadow-xs'
-                  : 'bg-rose-50/70 text-rose-800 hover:bg-rose-100 border border-rose-200'
+              onClick={() => setActiveTab('pinjam')}
+              aria-current={activeTab === 'pinjam' ? 'page' : undefined}
+              className={`shrink-0 lg:w-full min-h-[42px] flex items-center gap-2 lg:gap-2.5 px-3 py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
+                activeTab === 'pinjam'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 bg-slate-50/70 lg:bg-transparent border border-slate-200/70 lg:border-transparent'
               }`}
             >
-              <CalendarClock className="w-4 h-4 shrink-0" />
-              <span>6. Pembatalan &amp; Edit Perpanjangan</span>
               <span
-                className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider ${
-                  activeTab === 'kelola_koreksi'
-                    ? 'bg-white/20 text-white'
-                    : 'bg-rose-200/80 text-rose-900'
+                className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
+                  activeTab === 'pinjam' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
                 }`}
               >
-                Admin/Petugas
+                <BookDown className="w-3.5 h-3.5" />
+              </span>
+              <span className="lg:flex-1 min-w-0 truncate">1. Peminjaman</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('kembali')}
+              aria-current={activeTab === 'kembali' ? 'page' : undefined}
+              className={`shrink-0 lg:w-full min-h-[42px] flex items-center gap-2 lg:gap-2.5 px-3 py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
+                activeTab === 'kembali'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 bg-slate-50/70 lg:bg-transparent border border-slate-200/70 lg:border-transparent'
+              }`}
+            >
+              <span
+                className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
+                  activeTab === 'kembali' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                }`}
+              >
+                <BookUp className="w-3.5 h-3.5" />
+              </span>
+              <span className="lg:flex-1 min-w-0 truncate">2. Pengembalian</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('perpanjang')}
+              aria-current={activeTab === 'perpanjang' ? 'page' : undefined}
+              className={`shrink-0 lg:w-full min-h-[42px] flex items-center gap-2 lg:gap-2.5 px-3 py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
+                activeTab === 'perpanjang'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 bg-slate-50/70 lg:bg-transparent border border-slate-200/70 lg:border-transparent'
+              }`}
+            >
+              <span
+                className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
+                  activeTab === 'perpanjang' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                }`}
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+              </span>
+              <span className="lg:flex-1 min-w-0 truncate">3. Perpanjangan</span>
+              <span
+                className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                  activeTab === 'perpanjang' ? 'text-white/90' : 'text-slate-400'
+                }`}
+              >
+                {activeLoansList.length}
               </span>
             </button>
-          )}
-        </HorizontalSubmenuBar>
-      </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('denda')}
+              aria-current={activeTab === 'denda' ? 'page' : undefined}
+              className={`shrink-0 lg:w-full min-h-[42px] flex items-center gap-2 lg:gap-2.5 px-3 py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
+                activeTab === 'denda'
+                  ? 'bg-amber-600 text-white'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 bg-slate-50/70 lg:bg-transparent border border-slate-200/70 lg:border-transparent'
+              }`}
+            >
+              <span
+                className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
+                  activeTab === 'denda' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                }`}
+              >
+                <Coins className="w-3.5 h-3.5" />
+              </span>
+              <span className="lg:flex-1 min-w-0 truncate">4. Denda</span>
+              <span
+                className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                  activeTab === 'denda' ? 'text-white/90' : 'text-slate-400'
+                }`}
+              >
+                {denda.filter((d) => d.status !== 'LUNAS').length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('reservasi')}
+              aria-current={activeTab === 'reservasi' ? 'page' : undefined}
+              className={`shrink-0 lg:w-full min-h-[42px] flex items-center gap-2 lg:gap-2.5 px-3 py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
+                activeTab === 'reservasi'
+                  ? 'bg-violet-600 text-white'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 bg-slate-50/70 lg:bg-transparent border border-slate-200/70 lg:border-transparent'
+              }`}
+            >
+              <span
+                className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
+                  activeTab === 'reservasi' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                }`}
+              >
+                <CalendarClock className="w-3.5 h-3.5" />
+              </span>
+              <span className="lg:flex-1 min-w-0 truncate">5. Reservasi</span>
+              <span
+                className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                  activeTab === 'reservasi' ? 'text-white/90' : 'text-slate-400'
+                }`}
+              >
+                {
+                  reservasiBuku.filter(
+                    (r) => r.status === 'MENUNGGU_ANTREAN' || r.status === 'SIAP_DIAMBIL'
+                  ).length
+                }
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('pengingat_wa')}
+              aria-current={activeTab === 'pengingat_wa' ? 'page' : undefined}
+              className={`shrink-0 lg:w-full min-h-[42px] flex items-center gap-2 lg:gap-2.5 px-3 py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
+                activeTab === 'pengingat_wa'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-slate-700 hover:bg-emerald-50 hover:text-emerald-900 bg-emerald-50/40 lg:bg-transparent border border-emerald-200/70 lg:border-transparent'
+              }`}
+            >
+              <span
+                className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
+                  activeTab === 'pengingat_wa' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-700'
+                }`}
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+              </span>
+              <span className="lg:flex-1 min-w-0 truncate">6. Pengingat WA</span>
+              <span
+                className={`text-[11px] font-mono tabular-nums shrink-0 px-1.5 py-0.5 rounded-full ${
+                  activeTab === 'pengingat_wa'
+                    ? 'bg-white/20 text-white'
+                    : overdueBorrowerCount > 0
+                    ? 'bg-rose-100 text-rose-700 font-bold'
+                    : 'text-slate-400'
+                }`}
+              >
+                {overdueBorrowerCount}
+              </span>
+            </button>
+
+            {isAdminOrPetugas && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('kelola_koreksi')}
+                aria-current={activeTab === 'kelola_koreksi' ? 'page' : undefined}
+                className={`shrink-0 lg:w-full min-h-[42px] flex items-center lg:items-start gap-2 lg:gap-2.5 px-3 py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
+                  activeTab === 'kelola_koreksi'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-rose-50/70 text-rose-800 hover:bg-rose-100 border border-rose-200/80'
+                }`}
+              >
+                <span
+                  className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 lg:mt-0.5 ${
+                    activeTab === 'kelola_koreksi'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-rose-100 text-rose-700'
+                  }`}
+                >
+                  <CalendarClock className="w-3.5 h-3.5" />
+                </span>
+                <span className="lg:flex-1 min-w-0 leading-snug">
+                  <span className="block">7. Batal &amp; Edit Tempo</span>
+                  <span
+                    className={`hidden lg:block text-[10px] font-medium mt-0.5 ${
+                      activeTab === 'kelola_koreksi' ? 'text-rose-100' : 'text-rose-600'
+                    }`}
+                  >
+                    Admin / Petugas
+                  </span>
+                </span>
+              </button>
+            )}
+          </nav>
+        </aside>
+
+        {/* Konten Tab Sirkulasi */}
+        <div className="flex-1 min-w-0 w-full space-y-5">
 
       {/* ------------------------------------------------------------- */}
       {/* TAB 1: PEMINJAMAN                                             */}
@@ -1020,6 +1156,16 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
                     </button>
                   )}
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => setCameraScanTarget('member')}
+                  className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 shadow-xs cursor-pointer"
+                  title="Scan QR/Barcode Kartu Anggota via Kamera"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Scan KTA</span>
+                </button>
 
                 <select
                   value={memberClassFilter}
@@ -1192,6 +1338,15 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
                     </button>
                   )}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setCameraScanTarget('book_loan')}
+                  className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-xs flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  title="Scan Barcode Buku via Kamera HP/Laptop"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Kamera</span>
+                </button>
                 <button
                   type="submit"
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow-xs flex items-center gap-1.5 shrink-0"
@@ -1584,28 +1739,39 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
                   <label className="block font-semibold text-slate-700 mb-1">
                     Scan Barcode atau Cari Buku / Peminjam yang Mengembalikan *
                   </label>
-                  <div className="relative">
-                    <BarcodeIcon className="w-4 h-4 text-emerald-600 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      required
-                      value={returnBarcode}
-                      onChange={(e) => handleLookupReturnBarcode(e.target.value)}
-                      placeholder="Scan barcode (EXP-...) atau ketik Nama Peminjam / Judul Buku..."
-                      className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-300 rounded-lg text-sm font-mono font-bold text-slate-900 focus:bg-white focus:outline-emerald-500"
-                    />
-                    {returnBarcode && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReturnBarcode('');
-                          setActiveLoanInfo(null);
-                        }}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    )}
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <BarcodeIcon className="w-4 h-4 text-emerald-600 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        required
+                        value={returnBarcode}
+                        onChange={(e) => handleLookupReturnBarcode(e.target.value)}
+                        placeholder="Scan barcode (EXP-...) atau ketik Nama Peminjam / Judul Buku..."
+                        className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-300 rounded-lg text-sm font-mono font-bold text-slate-900 focus:bg-white focus:outline-emerald-500"
+                      />
+                      {returnBarcode && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReturnBarcode('');
+                            setActiveLoanInfo(null);
+                          }}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCameraScanTarget('book_return')}
+                      className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 shrink-0 shadow-xs cursor-pointer"
+                      title="Scan Barcode Buku Kembali via Kamera"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>Scan Kamera</span>
+                    </button>
                   </div>
                 </div>
 
@@ -2871,6 +3037,18 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
         </div>
       )}
 
+      {/* TAB 6: PENGINGAT WHATSAPP TERLAMBAT */}
+      {activeTab === 'pengingat_wa' && (
+        <OverdueWhatsAppCenter
+          peminjaman={peminjaman}
+          anggota={anggota}
+          denda={denda}
+          settings={settings}
+        />
+      )}
+        </div>
+      </div>
+
       {/* MODAL: PEMBATALAN PINJAMAN (KHUSUS ADMIN & PETUGAS) */}
       {cancelModalLoan && isAdminOrPetugas && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 no-print">
@@ -3267,7 +3445,12 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
                   <span>Unduh Bukti (PNG)</span>
                 </button>
                 <button
-                  onClick={() => executeReliablePrint('printable-area', 'Bukti Transaksi Sirkulasi SMASA')}
+                  onClick={() => {
+                    if (printedLoan) printLoanReceiptIdentical(printedLoan, settings);
+                    else if (printedReturn) printReturnReceiptIdentical(printedReturn, settings);
+                    else if (printedFine) printFineReceiptIdentical(printedFine, settings);
+                    else executeReliablePrint('printable-area', 'Bukti Transaksi Sirkulasi SMASA');
+                  }}
                   className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold shadow-xs flex items-center gap-1.5 cursor-pointer"
                 >
                   <Printer className="w-4 h-4" />
@@ -3278,6 +3461,46 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
           </div>
         </div>
       )}
+
+      {/* CAMERA BARCODE & QR SCANNER MODAL */}
+      <CameraBarcodeScannerModal
+        isOpen={cameraScanTarget !== null}
+        onClose={() => setCameraScanTarget(null)}
+        onScanSuccess={(decodedCode) => {
+          const clean = decodedCode.trim();
+          if (cameraScanTarget === 'member') {
+            handleLookupMember(clean);
+          } else if (cameraScanTarget === 'book_loan') {
+            const matchedEx = eksemplar.find(
+              (item) =>
+                item.barcode.toLowerCase() === clean.toLowerCase() ||
+                item.nomorInduk.toLowerCase() === clean.toLowerCase() ||
+                item.id.toLowerCase() === clean.toLowerCase()
+            );
+            if (matchedEx) {
+              addExemplarToCartDirect(matchedEx);
+            } else {
+              setBarcodeInput(clean);
+              setErrorMsg(`Barcode "${clean}" tidak ditemukan di daftar eksemplar.`);
+            }
+          } else if (cameraScanTarget === 'book_return') {
+            handleLookupReturnBarcode(clean);
+          }
+        }}
+        title={
+          cameraScanTarget === 'member'
+            ? 'Scan Kamera — Kartu Anggota (KTA)'
+            : cameraScanTarget === 'book_return'
+            ? 'Scan Kamera — Pengembalian Buku'
+            : 'Scan Kamera — Barcode Buku Pinjaman'
+        }
+        subtitle={
+          cameraScanTarget === 'member'
+            ? 'Arahkan kamera ke QR Code atau Barcode Kartu Anggota'
+            : 'Arahkan kamera ke label Barcode Eksemplar Buku (EXP-...)'
+        }
+        continuous={cameraScanTarget === 'book_loan'}
+      />
 
       {/* INVISIBLE PRINT CONTAINER FOR PRINTING ON PRINTER */}
       <div id="printable-area" className="print-only">

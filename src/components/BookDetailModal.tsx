@@ -396,20 +396,20 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto no-print">
-      <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-4xl overflow-hidden flex flex-col max-h-[92vh] animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-xs p-0 sm:p-4 overflow-y-auto no-print">
+      <div className="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 w-full max-w-4xl overflow-hidden flex flex-col max-h-[92dvh] pb-safe animate-in fade-in zoom-in-95 duration-150">
         {/* Header Modal */}
-        <div className="px-6 py-4 bg-gradient-to-r from-blue-900 to-indigo-950 text-white flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-white/10 rounded-xl text-amber-300">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-gradient-to-r from-blue-900 to-indigo-950 text-white flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="p-2 bg-white/10 rounded-xl text-amber-300 shrink-0">
               <BookOpen className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-blue-500/30 text-blue-200 border border-blue-400/30">
                   {liveBook.id}
                 </span>
-                <span className="text-[11px] text-blue-200">Katalog Bibliografi Perpustakaan SMASA</span>
+                <span className="text-[11px] text-blue-200 hidden sm:inline">Katalog Bibliografi Perpustakaan SMASA</span>
                 {isInfoLocked && (
                   <span
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/25 text-emerald-200 border border-emerald-400/40 text-[10px] font-bold"
@@ -424,20 +424,22 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                   </span>
                 )}
               </div>
-              <h3 className="font-extrabold text-base leading-snug line-clamp-1">{liveBook.judul}</h3>
+              <h3 className="font-extrabold text-sm sm:text-base leading-snug line-clamp-1">{liveBook.judul}</h3>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 text-white/70 hover:text-white rounded-xl hover:bg-white/10 transition-colors cursor-pointer"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center text-white/80 hover:text-white rounded-xl hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+            aria-label="Tutup detail buku"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Content Body */}
-        <div className="p-6 overflow-y-auto flex-1 text-xs space-y-6">
+        <div className="p-4 sm:p-6 overflow-y-auto flex-1 text-xs space-y-5 sm:space-y-6">
           {saveSuccessMsg && (
             <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">

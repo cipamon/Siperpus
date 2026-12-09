@@ -33,6 +33,7 @@ import {
   RefreshCw,
   RotateCcw,
   Globe,
+  Camera,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { JenisAnggota, Kunjungan, Settings } from '../types';
@@ -40,6 +41,7 @@ import { exportToExcel, exportToCSV, parseUploadedFile } from '../utils/exportIm
 import { ImportKunjunganModal } from '../components/ImportKunjunganModal';
 import { BukuTamuKiosk } from '../components/BukuTamuKiosk';
 import { BukuTamuModeConfigCard } from '../components/BukuTamuModeConfigCard';
+import { CameraBarcodeScannerModal } from '../components/CameraBarcodeScannerModal';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { KopSurat } from '../components/KopSurat';
 import {
@@ -128,6 +130,7 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
   const [guestType, setGuestType] = useState<JenisAnggota>('Siswa');
   const [guestPurpose, setGuestPurpose] = useState('Membaca buku dan mengerjakan tugas');
   const [guestKelas, setGuestKelas] = useState('');
+  const [isCameraScanOpen, setIsCameraScanOpen] = useState(false);
 
   // Embedded guestbook visits integration
   const embedded = useEmbeddedGuestVisits(settings, anggota);
@@ -813,25 +816,36 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
                   <label className="block text-xs font-bold text-slate-700">
                     Scan Barcode / Nomor Anggota / NIS
                   </label>
-                  <div className="relative">
-                    <BarcodeIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={scanOrIdInput}
-                      onChange={(e) => setScanOrIdInput(e.target.value)}
-                      placeholder="Contoh: AGT-000001 atau NIS..."
-                      autoFocus
-                      className="w-full pl-9 pr-8 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-blue-500 focus:bg-white shadow-2xs"
-                    />
-                    {scanOrIdInput && (
-                      <button
-                        type="button"
-                        onClick={() => setScanOrIdInput('')}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    )}
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative flex-1">
+                      <BarcodeIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={scanOrIdInput}
+                        onChange={(e) => setScanOrIdInput(e.target.value)}
+                        placeholder="Contoh: AGT-000001 atau NIS..."
+                        autoFocus
+                        className="w-full pl-9 pr-8 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-blue-500 focus:bg-white shadow-2xs"
+                      />
+                      {scanOrIdInput && (
+                        <button
+                          type="button"
+                          onClick={() => setScanOrIdInput('')}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsCameraScanOpen(true)}
+                      className="px-3 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 shrink-0 shadow-xs cursor-pointer"
+                      title="Scan QR / Barcode Kartu Anggota via Kamera"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span className="hidden sm:inline">Kamera</span>
+                    </button>
                   </div>
                   {matchedMember ? (
                     <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs flex items-center gap-2 text-emerald-900 animate-in fade-in duration-150">
@@ -2127,6 +2141,34 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
           />
         </div>
       </div>
+
+      <CameraBarcodeScannerModal
+        isOpen={isCameraScanOpen}
+        onClose={() => setIsCameraScanOpen(false)}
+        onScanSuccess={(rawCode) => {
+          const clean = rawCode.startsWith('SMASA-KTA|')
+            ? rawCode.split('|')[1] || rawCode
+            : rawCode.trim();
+          setScanOrIdInput(clean);
+          const found = anggota.find(
+            (a) =>
+              a.nomorAnggota.toLowerCase() === clean.toLowerCase() ||
+              (a.nisNip && a.nisNip.toLowerCase() === clean.toLowerCase()) ||
+              (a.nisn && a.nisn.toLowerCase() === clean.toLowerCase())
+          );
+          if (found) {
+            const recorded = db.recordVisit(found.nama, found.jenisAnggota, guestPurpose, found.nomorAnggota);
+            setSuccessMsg(`Selamat datang di Perpustakaan SMASA, ${recorded.nama}! Presensi tercatat otomatis via kamera.`);
+            try {
+              voiceNotifier.welcomeVisitor(recorded.nama, dbState.settings?.namaSekolah || 'SMA Negeri 1 Kudus');
+            } catch {}
+            setScanOrIdInput('');
+            setTimeout(() => setSuccessMsg(''), 5000);
+          }
+        }}
+        title="Scan Kamera Presensi Kunjungan"
+        subtitle="Arahkan kamera ke QR Code atau Barcode Kartu Anggota (KTA)"
+      />
     </div>
   );
 };

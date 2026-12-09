@@ -96,7 +96,7 @@ export const BukuTerbaruShelf: React.FC<BukuTerbaruShelfProps> = ({
           author,
           category: cat,
           coverUrl: b.coverUrl || '',
-          year: b.tahunTerbit || 'Terbaru',
+          year: String(b.tahunTerbit || 'Terbaru'),
           tag: 'BUKU FISIK',
           raw: b,
           hasRealCover: hasCover,

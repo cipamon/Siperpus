@@ -43,6 +43,7 @@ import { ImportAnggotaModal } from '../components/ImportAnggotaModal';
 import { BulkPhotoByNameModal } from '../components/BulkPhotoByNameModal';
 import { BulkUpdateBiodataAnggotaModal } from '../components/BulkUpdateBiodataAnggotaModal';
 import { TemplatePreviewModal } from '../components/TemplatePreviewModal';
+import { MassPromotionModal } from '../components/MassPromotionModal';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { Camera, Sparkles, Eye } from 'lucide-react';
 import { MemberPhoto } from '../components/MemberPhoto';
@@ -598,15 +599,9 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
     setTimeout(() => setSuccessMessage(''), 4000);
   };
 
-  const handleConfirmPromoteAcademicYear = () => {
-    const res = db.promoteAcademicYear({ blockWithActiveLoans: true });
-    setIsPromoteModalOpen(false);
-    setSuccessMessage(
-      `Kenaikan Kelas & Kelulusan Massal Berhasil! (${res.promotedXtoXI} Siswa X→XI, ${res.promotedXItoXII} Siswa XI→XII, ${res.graduatedXII} Siswa XII→Alumni${
-        res.heldBackLoans > 0 ? `, ${res.heldBackLoans} siswa XII ditahan karena masih meminjam buku` : ''
-      }).`
-    );
-    setTimeout(() => setSuccessMessage(''), 7000);
+  const handleMassPromotionSuccess = (summaryMessage: string) => {
+    setSuccessMessage(summaryMessage);
+    setTimeout(() => setSuccessMessage(''), 8000);
   };
 
   // Export handlers
@@ -2664,36 +2659,17 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
         }
       />
 
-      {/* CONFIRM ACADEMIC YEAR PROMOTION MODAL */}
-      <ConfirmModal
-        isOpen={isPromoteModalOpen}
-        title="Promosi Kenaikan Kelas & Kelulusan Massal"
-        isDanger={false}
-        confirmText="Proses Kenaikan Kelas Sekarang"
-        onClose={() => setIsPromoteModalOpen(false)}
-        onConfirm={handleConfirmPromoteAcademicYear}
-        message={
-          <div className="space-y-2.5 text-left bg-slate-50 p-3.5 rounded-xl border border-slate-200 text-xs">
-            <p className="text-slate-700 font-semibold">
-              Fitur ini digunakan setiap pergantian Tahun Ajaran baru untuk memperbarui kelas seluruh siswa secara otomatis:
-            </p>
-            <ul className="list-disc pl-4 space-y-1 text-slate-600">
-              <li>
-                Siswa <strong>Kelas X</strong> akan dinaikkan ke <strong>Kelas XI</strong> (masa berlaku KTA disesuaikan).
-              </li>
-              <li>
-                Siswa <strong>Kelas XI</strong> akan dinaikkan ke <strong>Kelas XII</strong>.
-              </li>
-              <li>
-                Siswa <strong>Kelas XII</strong> yang bebas pinjaman akan diubah menjadi <strong>ALUMNI (NONAKTIF)</strong>.
-              </li>
-            </ul>
-            <div className="text-amber-800 bg-amber-50 p-2 rounded-lg text-[11px] border border-amber-200">
-              🔒 <strong>Proteksi Sirkulasi:</strong> Siswa Kelas XII yang masih memiliki tanggungan pinjaman buku aktif akan ditahan otomatis hingga buku dikembalikan.
-            </div>
-          </div>
-        }
-      />
+      {/* INTERACTIVE ACADEMIC YEAR PROMOTION & GRADUATION MODAL */}
+      {isPromoteModalOpen && (
+        <MassPromotionModal
+          isOpen={isPromoteModalOpen}
+          onClose={() => setIsPromoteModalOpen(false)}
+          anggota={anggota}
+          peminjaman={peminjaman}
+          denda={denda}
+          onSuccess={handleMassPromotionSuccess}
+        />
+      )}
 
       {/* BULK UPDATE BIODATA MODAL (Alamat, NISN, Tempat Lahir, Tgl Lahir, HP, Email) */}
       {isBulkBiodataModalOpen && (

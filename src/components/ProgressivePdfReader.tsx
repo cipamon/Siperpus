@@ -94,6 +94,7 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
   const pdfDocRef = useRef<any>(null);
   const fileSizeBytesRef = useRef<number>(0);
   const pageCacheRef = useRef<Map<string, CachedRenderedPage>>(new Map());
+  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const onAutoFallbackRef = useRef(onAutoFallback);
   onAutoFallbackRef.current = onAutoFallback;
 
@@ -674,15 +675,15 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
   return (
     <div className={`w-full h-full flex flex-col select-none overflow-hidden transition-colors duration-200 ${themeStyles.shell}`}>
       {/* Slim, Calm Reading Control Bar */}
-      <div className={`border-b px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 transition-colors duration-200 ${themeStyles.toolbar}`}>
+      <div className={`border-b px-2.5 sm:px-5 py-1.5 sm:py-2 flex items-center justify-between gap-2 text-xs shrink-0 overflow-x-auto no-scrollbar transition-colors duration-200 ${themeStyles.toolbar}`}>
         {/* Left: Page Navigation + Quiet Unboxed File Metadata */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <div className="flex items-center gap-1">
             <button
               type="button"
               disabled={isLoadingDoc || currentPage <= 1}
               onClick={() => goToPage(currentPage - 1)}
-              className={`h-8 w-8 rounded-lg flex items-center justify-center disabled:opacity-35 cursor-pointer transition-colors ${themeStyles.btn}`}
+              className={`hidden sm:flex h-8 w-8 rounded-lg items-center justify-center disabled:opacity-35 cursor-pointer transition-colors ${themeStyles.btn}`}
               title="Halaman Sebelumnya (←)"
               aria-label="Halaman Sebelumnya"
             >
@@ -695,7 +696,7 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
                 const parsed = parseInt(pageInput, 10);
                 if (!isNaN(parsed)) goToPage(parsed);
               }}
-              className="flex items-center gap-1.5 font-semibold px-1"
+              className="flex items-center gap-1 font-semibold px-0.5 sm:px-1"
             >
               <input
                 type="text"
@@ -707,10 +708,10 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
                   if (!isNaN(parsed)) goToPage(parsed);
                   else setPageInput(String(currentPage));
                 }}
-                className={`w-12 h-8 text-center rounded-lg border text-xs font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${themeStyles.input}`}
+                className={`w-11 sm:w-12 h-8 text-center rounded-lg border text-xs font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${themeStyles.input}`}
                 aria-label="Nomor halaman"
               />
-              <span className={`tabular-nums text-xs ${themeStyles.muted}`}>
+              <span className={`tabular-nums text-[11px] sm:text-xs whitespace-nowrap ${themeStyles.muted}`}>
                 / {numPages > 0 ? numPages : '—'}
               </span>
             </form>
@@ -719,7 +720,7 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
               type="button"
               disabled={isLoadingDoc || currentPage >= numPages}
               onClick={() => goToPage(currentPage + 1)}
-              className={`h-8 w-8 rounded-lg flex items-center justify-center disabled:opacity-35 cursor-pointer transition-colors ${themeStyles.btn}`}
+              className={`hidden sm:flex h-8 w-8 rounded-lg items-center justify-center disabled:opacity-35 cursor-pointer transition-colors ${themeStyles.btn}`}
               title="Halaman Berikutnya (→)"
               aria-label="Halaman Berikutnya"
             >
@@ -736,7 +737,7 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
         </div>
 
         {/* Right: Zoom, Fit Mode, Rotate & Eye-Care Surface Theme */}
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {/* Zoom & Fit Controls */}
           <div className="flex items-center gap-1">
             <button
@@ -850,7 +851,27 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
       <div className={`flex-1 relative overflow-hidden ${themeStyles.stage}`}>
         <div
           ref={viewportContainerRef}
-          className="w-full h-full overflow-auto px-3 sm:px-8 py-4 sm:py-6 flex flex-col items-center"
+          onTouchStart={(e) => {
+            if (e.touches.length !== 1) return;
+            touchStartRef.current = {
+              x: e.touches[0].clientX,
+              y: e.touches[0].clientY,
+              time: Date.now(),
+            };
+          }}
+          onTouchEnd={(e) => {
+            const start = touchStartRef.current;
+            touchStartRef.current = null;
+            if (!start || e.changedTouches.length !== 1 || fitMode === 'custom') return;
+            const dx = e.changedTouches[0].clientX - start.x;
+            const dy = e.changedTouches[0].clientY - start.y;
+            const dt = Date.now() - start.time;
+            if (dt < 450 && Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+              if (dx < 0 && currentPage < numPages) goToPage(currentPage + 1);
+              else if (dx > 0 && currentPage > 1) goToPage(currentPage - 1);
+            }
+          }}
+          className="w-full h-full overflow-auto px-2 sm:px-8 py-3 sm:py-6 flex flex-col items-center"
         >
           {isLoadingDoc ? (
             <div className="my-auto flex flex-col items-center justify-center text-center max-w-sm space-y-4 py-12 px-4">
@@ -921,12 +942,12 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
 
       {/* Mobile Comfortable Bottom Page Bar */}
       {!isLoadingDoc && numPages > 1 && (
-        <div className={`sm:hidden border-t px-4 py-2 flex items-center justify-between gap-3 shrink-0 ${themeStyles.toolbar}`}>
+        <div className={`sm:hidden border-t px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] flex items-center justify-between gap-2 shrink-0 ${themeStyles.toolbar}`}>
           <button
             type="button"
             disabled={currentPage <= 1}
             onClick={() => goToPage(currentPage - 1)}
-            className={`h-10 px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-35 cursor-pointer ${themeStyles.btn}`}
+            className={`min-h-[44px] px-4 rounded-xl text-xs font-bold inline-flex items-center gap-1 disabled:opacity-35 active:scale-95 transition-transform cursor-pointer ${themeStyles.btn}`}
           >
             <ChevronLeft className="w-4 h-4" />
             <span>Sebelumnya</span>
@@ -938,7 +959,7 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
             type="button"
             disabled={currentPage >= numPages}
             onClick={() => goToPage(currentPage + 1)}
-            className={`h-10 px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-35 cursor-pointer ${themeStyles.btn}`}
+            className={`min-h-[44px] px-4 rounded-xl text-xs font-bold inline-flex items-center gap-1 disabled:opacity-35 active:scale-95 transition-transform cursor-pointer ${themeStyles.btn}`}
           >
             <span>Berikutnya</span>
             <ChevronRight className="w-4 h-4" />

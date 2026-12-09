@@ -23,9 +23,11 @@ import {
   Globe,
   RefreshCw,
   Loader2,
+  Trophy,
+  Check,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
-import { PejabatPenandatangan } from '../types';
+import { Anggota, PejabatPenandatangan } from '../types';
 import { exportToExcel, exportToCSV } from '../utils/exportImport';
 import { exportReportToPDF } from '../utils/pdfExport';
 import { executeReliablePrint } from '../utils/printAndDownload';
@@ -61,7 +63,56 @@ type ReportType =
   | 'kondisi_buku'
   | 'teraktif'
   | 'buku_terfavorit'
-  | 'rekap_eksekutif';
+  | 'rekap_eksekutif'
+  | 'pemustaka_teraktif_kategori';
+
+type PemustakaKategoriLabel = 'Siswa' | 'Guru' | 'Tenaga Kependidikan' | 'Umum';
+type ActiveReaderRankBy = 'gabungan' | 'peminjaman' | 'kunjungan';
+
+const PEMUSTAKA_CATEGORIES: PemustakaKategoriLabel[] = [
+  'Siswa',
+  'Guru',
+  'Tenaga Kependidikan',
+  'Umum',
+];
+
+function normalizePemustakaCategory(rawCategory?: string, kelasUnit?: string): PemustakaKategoriLabel {
+  const cat = (rawCategory || '').trim().toLowerCase();
+  const unit = (kelasUnit || '').trim().toLowerCase();
+
+  if (
+    cat.includes('tenaga kependidikan') ||
+    cat.includes('tendik') ||
+    cat.includes('staf') ||
+    cat.includes('staff') ||
+    cat.includes('tata usaha') ||
+    cat.includes('karyawan') ||
+    cat.includes('pegawai') ||
+    cat.includes('pustakawan')
+  ) {
+    return 'Tenaga Kependidikan';
+  }
+  if (cat.includes('guru') || cat.includes('pendidik') || cat.includes('kepala sekolah')) {
+    return 'Guru';
+  }
+  if (cat.includes('umum') || cat.includes('tamu') || cat.includes('masyarakat') || cat.includes('alumni')) {
+    return 'Umum';
+  }
+  if (cat === 'siswa' || cat.includes('pelajar') || cat.includes('murid')) {
+    return 'Siswa';
+  }
+
+  if (/\b(tendik|tenaga kependidikan|tata usaha|staff|staf|karyawan|pegawai|pustakawan)\b/i.test(unit)) {
+    return 'Tenaga Kependidikan';
+  }
+  if (/\b(guru|kepala sekolah|pendidik)\b/i.test(unit)) {
+    return 'Guru';
+  }
+  if (/^(x|xi|xii)\b/i.test(unit)) {
+    return 'Siswa';
+  }
+  return 'Umum';
+}
 
 export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
   const { buku, eksemplar, anggota, peminjaman, pengembalian, denda, kunjungan, settings, kategori, pengarang, penerbit, rak } = dbState;
@@ -80,7 +131,42 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
   const [selectedSemester, setSelectedSemester] = useState<'ganjil' | 'genap'>('ganjil');
   const [selectedYear, setSelectedYear] = useState(today.getFullYear());
   const [subFilter, setSubFilter] = useState('ALL');
+  const [selectedReaderCategories, setSelectedReaderCategories] = useState<PemustakaKategoriLabel[]>([]);
+  const [activeReaderRankBy, setActiveReaderRankBy] = useState<ActiveReaderRankBy>('gabungan');
+  const [activeReaderKelas, setActiveReaderKelas] = useState('ALL');
+  const [activeReaderLimit, setActiveReaderLimit] = useState<'ALL' | '3' | '5' | '10' | '20' | '50' | 'CUSTOM'>('ALL');
+  const [customReaderTopN, setCustomReaderTopN] = useState<number>(15);
   const [showSizePositionPanel, setShowSizePositionPanel] = useState(false);
+
+  const isAllReaderCategories =
+    selectedReaderCategories.length === 0 ||
+    selectedReaderCategories.length === PEMUSTAKA_CATEGORIES.length;
+
+  const orderedSelectedCategories = PEMUSTAKA_CATEGORIES.filter((kat) =>
+    selectedReaderCategories.includes(kat)
+  );
+
+  const selectedReaderCategoryDisplay = isAllReaderCategories
+    ? 'Semua Kategori'
+    : orderedSelectedCategories.join(' + ');
+
+  const isMixedReaderCategories =
+    !isAllReaderCategories && orderedSelectedCategories.length > 1;
+
+  const toggleReaderCategory = (kat: PemustakaKategoriLabel) => {
+    setSelectedReaderCategories((prev) => {
+      const currentlyAll = prev.length === 0 || prev.length === PEMUSTAKA_CATEGORIES.length;
+      if (currentlyAll) {
+        return [kat];
+      }
+      if (prev.includes(kat)) {
+        const next = prev.filter((item) => item !== kat);
+        return next.length === 0 ? [] : next;
+      }
+      const next = [...prev, kat];
+      return next.length === PEMUSTAKA_CATEGORIES.length ? [] : next;
+    });
+  };
 
   // Embedded guestbook visits integration
   const embedded = useEmbeddedGuestVisits(settings, anggota);
@@ -377,6 +463,231 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
     }
   };
 
+  // Memoized aggregation for Pemustaka Teraktif per Kategori (Siswa, Guru, Tenaga Kependidikan, Umum)
+  const pemustakaTeraktifData = React.useMemo(() => {
+    interface AggregatedReader {
+      key: string;
+      nomorAnggota: string;
+      nisNip: string;
+      nama: string;
+      kategori: PemustakaKategoriLabel;
+      kelasUnit: string;
+      loanBooks: number;
+      loanTransactions: number;
+      visits: number;
+      score: number;
+    }
+
+    if (reportType !== 'pemustaka_teraktif_kategori') {
+      return {
+        allRanked: [] as AggregatedReader[],
+        filteredRows: [] as AggregatedReader[],
+        totalMatchedBeforeLimit: 0,
+        availableKelas: [] as string[],
+        effectiveKelas: 'ALL',
+        categoryCards: PEMUSTAKA_CATEGORIES.map((kat) => ({
+          kategori: kat,
+          totalPemustaka: 0,
+          totalPinjam: 0,
+          totalKunjungan: 0,
+          topReader: null as AggregatedReader | null,
+        })),
+      };
+    }
+
+    const memberById = new Map<string, Anggota>();
+    const memberByCode = new Map<string, Anggota>();
+    const memberByName = new Map<string, Anggota>();
+
+    for (const a of anggota) {
+      memberById.set(a.id, a);
+      if (a.nomorAnggota) memberByCode.set(a.nomorAnggota.trim().toLowerCase(), a);
+      if (a.nisNip) memberByCode.set(a.nisNip.trim().toLowerCase(), a);
+      if (a.nisn) memberByCode.set(a.nisn.trim().toLowerCase(), a);
+      if (a.nama) memberByName.set(a.nama.trim().toLowerCase(), a);
+    }
+
+    const map = new Map<string, AggregatedReader>();
+
+    const upsertReader = (
+      key: string,
+      nama: string,
+      member?: Anggota,
+      fallbackJenis?: string,
+      fallbackKelas?: string,
+      fallbackCode?: string
+    ): AggregatedReader => {
+      const existing = map.get(key);
+      if (existing) {
+        if (existing.kelasUnit === '-' && fallbackKelas && fallbackKelas.trim()) {
+          existing.kelasUnit = fallbackKelas.trim();
+        }
+        return existing;
+      }
+
+      const resolvedKelas = (member?.kelas || member?.rombel || fallbackKelas || '').trim() || '-';
+      const resolvedCategory = normalizePemustakaCategory(
+        member?.jenisAnggota || fallbackJenis,
+        resolvedKelas
+      );
+
+      const created: AggregatedReader = {
+        key,
+        nomorAnggota: member?.nomorAnggota || fallbackCode || '-',
+        nisNip: member?.nisNip || member?.nisn || '-',
+        nama: member?.nama || nama,
+        kategori: resolvedCategory,
+        kelasUnit: resolvedKelas,
+        loanBooks: 0,
+        loanTransactions: 0,
+        visits: 0,
+        score: 0,
+      };
+      map.set(key, created);
+      return created;
+    };
+
+    // 1. Akumulasi peminjaman buku dalam rentang tanggal
+    for (const pj of peminjaman) {
+      if (startDate && pj.tanggalPinjam < startDate) continue;
+      if (endDate && pj.tanggalPinjam > endDate) continue;
+
+      const cleanName = (pj.namaAnggota || '').trim();
+      const codeKey = (pj.nomorAnggota || '').trim().toLowerCase();
+      const member =
+        (pj.anggotaId ? memberById.get(pj.anggotaId) : undefined) ||
+        (codeKey ? memberByCode.get(codeKey) : undefined) ||
+        (cleanName ? memberByName.get(cleanName.toLowerCase()) : undefined);
+
+      const key = member ? `m:${member.id}` : `n:${(cleanName || pj.anggotaId || 'anggota').toLowerCase()}`;
+      const entry = upsertReader(
+        key,
+        cleanName || 'Anggota',
+        member,
+        undefined,
+        pj.kelas,
+        pj.nomorAnggota
+      );
+      const booksCount = Array.isArray(pj.items) && pj.items.length > 0 ? pj.items.length : (pj.jumlahBuku || 1);
+      entry.loanBooks += booksCount;
+      entry.loanTransactions += 1;
+      entry.score += booksCount * 2;
+    }
+
+    // 2. Akumulasi presensi kunjungan (Web Aplikasi + Buku Tamu Sematan sesuai sumber terpilih)
+    for (const k of activeKunjungan) {
+      if (startDate && (!k.tanggal || k.tanggal < startDate)) continue;
+      if (endDate && (!k.tanggal || k.tanggal > endDate)) continue;
+
+      const cleanName = (k.nama || '').trim();
+      if (!cleanName && !k.anggotaId) continue;
+
+      const codeKey = (k.nomorAnggota || '').trim().toLowerCase();
+      const member =
+        (k.anggotaId ? memberById.get(k.anggotaId) : undefined) ||
+        (codeKey ? memberByCode.get(codeKey) : undefined) ||
+        (cleanName ? memberByName.get(cleanName.toLowerCase()) : undefined);
+
+      const key = member ? `m:${member.id}` : `n:${cleanName.toLowerCase()}`;
+      const entry = upsertReader(
+        key,
+        cleanName || 'Pengunjung',
+        member,
+        k.jenisPengunjung,
+        k.kelas,
+        k.nomorAnggota
+      );
+      entry.visits += 1;
+      entry.score += 1;
+    }
+
+    const comparator = (a: AggregatedReader, b: AggregatedReader) => {
+      if (activeReaderRankBy === 'peminjaman') {
+        if (b.loanBooks !== a.loanBooks) return b.loanBooks - a.loanBooks;
+        if (b.visits !== a.visits) return b.visits - a.visits;
+        return a.nama.localeCompare(b.nama, 'id');
+      }
+      if (activeReaderRankBy === 'kunjungan') {
+        if (b.visits !== a.visits) return b.visits - a.visits;
+        if (b.loanBooks !== a.loanBooks) return b.loanBooks - a.loanBooks;
+        return a.nama.localeCompare(b.nama, 'id');
+      }
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.loanBooks !== a.loanBooks) return b.loanBooks - a.loanBooks;
+      if (b.visits !== a.visits) return b.visits - a.visits;
+      return a.nama.localeCompare(b.nama, 'id');
+    };
+
+    const allRanked = Array.from(map.values())
+      .filter((item) => {
+        if (activeReaderRankBy === 'peminjaman') return item.loanBooks > 0;
+        if (activeReaderRankBy === 'kunjungan') return item.visits > 0;
+        return item.score > 0;
+      })
+      .sort(comparator);
+
+    const categoryCards = PEMUSTAKA_CATEGORIES.map((kat) => {
+      const items = allRanked.filter((r) => r.kategori === kat);
+      return {
+        kategori: kat,
+        totalPemustaka: items.length,
+        totalPinjam: items.reduce((sum, r) => sum + r.loanBooks, 0),
+        totalKunjungan: items.reduce((sum, r) => sum + r.visits, 0),
+        topReader: items[0] || null,
+      };
+    });
+
+    const categoryFiltered = isAllReaderCategories
+      ? allRanked
+      : allRanked.filter((r) => selectedReaderCategories.includes(r.kategori));
+
+    const kelasSet = new Set<string>();
+    categoryFiltered.forEach((r) => {
+      if (r.kelasUnit && r.kelasUnit !== '-') kelasSet.add(r.kelasUnit);
+    });
+    const availableKelas = Array.from(kelasSet).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+
+    const effectiveKelas =
+      activeReaderKelas !== 'ALL' && availableKelas.includes(activeReaderKelas)
+        ? activeReaderKelas
+        : 'ALL';
+
+    const kelasFiltered =
+      effectiveKelas === 'ALL'
+        ? categoryFiltered
+        : categoryFiltered.filter((r) => r.kelasUnit === effectiveKelas);
+
+    const limitNum =
+      activeReaderLimit === 'ALL'
+        ? kelasFiltered.length
+        : activeReaderLimit === 'CUSTOM'
+        ? Math.max(1, Math.floor(Number(customReaderTopN) || 1))
+        : Number(activeReaderLimit);
+    const filteredRows = kelasFiltered.slice(0, limitNum);
+
+    return {
+      allRanked,
+      filteredRows,
+      totalMatchedBeforeLimit: kelasFiltered.length,
+      availableKelas,
+      effectiveKelas,
+      categoryCards,
+    };
+  }, [
+    reportType,
+    anggota,
+    peminjaman,
+    activeKunjungan,
+    startDate,
+    endDate,
+    isAllReaderCategories,
+    selectedReaderCategories,
+    activeReaderKelas,
+    activeReaderRankBy,
+    activeReaderLimit,
+    customReaderTopN,
+  ]);
+
   // Build Report Data
   let reportTitle = '';
   let reportColumns: string[] = [];
@@ -483,7 +794,6 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
       'Kategori',
       'Kelas / Rombel',
       'Keperluan',
-      'Sumber',
     ];
 
     const filtered = activeKunjungan.filter((k) => {
@@ -515,7 +825,6 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
       k.jenisPengunjung,
       k.kelas || '-',
       k.keperluan,
-      k.sumberData === 'embed' ? 'Sematan' : 'Web',
     ]);
   } else if (reportType === 'koleksi') {
     reportTitle = 'Laporan Inventaris Koleksi & Bibliografi Perpustakaan';
@@ -733,6 +1042,70 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
       ['Kondisi Fisik Koleksi Buku', `${eksemplar.filter((e) => e.kondisi === 'BAIK').length} Baik dari ${totalEksemplar}`, 'Minimal 90% Baik', 'TERAWAT'],
       ['Otomasi Perpustakaan (SIPERPUS Web)', 'Full Digital, Barcode Scan, Multi-Role & Cloud Sync', 'Terakreditasi A', 'UNGGUL BERPRESTASI'],
     ];
+  } else if (reportType === 'pemustaka_teraktif_kategori') {
+    const rankSuffix =
+      activeReaderRankBy === 'peminjaman'
+        ? 'Berdasarkan Peminjaman Buku'
+        : activeReaderRankBy === 'kunjungan'
+        ? 'Berdasarkan Frekuensi Kunjungan'
+        : 'Gabungan Peminjaman & Kunjungan';
+    reportTitle = isAllReaderCategories
+      ? `Laporan Pemustaka Teraktif Semua Kategori (${rankSuffix})`
+      : isMixedReaderCategories
+      ? `Laporan Pemustaka Teraktif Campuran: ${selectedReaderCategoryDisplay} (${rankSuffix})`
+      : `Laporan Pemustaka Teraktif Kategori ${selectedReaderCategoryDisplay} (${rankSuffix})`;
+
+    reportColumns = [
+      'Peringkat',
+      'No. KTA / ID',
+      'NIS / NIP',
+      'Nama Pemustaka',
+      'Kategori',
+      'Kelas / Unit',
+      'Buku Dipinjam',
+      'Frekuensi Kunjungan',
+      'Skor Aktivitas',
+    ];
+
+    const totalPinjamFiltered = pemustakaTeraktifData.filteredRows.reduce((s, r) => s + r.loanBooks, 0);
+    const totalVisitFiltered = pemustakaTeraktifData.filteredRows.reduce((s, r) => s + r.visits, 0);
+    const topChampion = pemustakaTeraktifData.filteredRows[0];
+
+    summaryBadges = [
+      {
+        label: isAllReaderCategories
+          ? 'Total Pemustaka Aktif'
+          : `Pemustaka Aktif (${selectedReaderCategoryDisplay})`,
+        value: `${pemustakaTeraktifData.filteredRows.length} Orang`,
+      },
+      {
+        label: 'Peringkat #1 Teraktif',
+        value: topChampion ? topChampion.nama : '-',
+        color: 'text-amber-600',
+      },
+      {
+        label: 'Total Buku Dipinjam',
+        value: `${totalPinjamFiltered} Buku`,
+        color: 'text-blue-700',
+      },
+      {
+        label: 'Total Kunjungan Tercatat',
+        value: `${totalVisitFiltered} Kali`,
+        color: 'text-emerald-700',
+      },
+    ];
+
+    reportData = pemustakaTeraktifData.filteredRows.map((item, idx) => [
+      `#${idx + 1}`,
+      item.nomorAnggota,
+      item.nisNip,
+      item.nama,
+      item.kategori,
+      item.kelasUnit,
+      `${item.loanBooks} buku`,
+      `${item.visits} kali`,
+      `${item.score} poin`,
+    ]);
   }
 
   const dateRangeDisplay =
@@ -741,7 +1114,10 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
       : `${startDate || 'Awal'} s.d ${endDate || 'Sekarang'}`;
 
   const isVisitRelatedReport =
-    reportType === 'kunjungan' || reportType === 'teraktif' || reportType === 'rekap_eksekutif';
+    reportType === 'kunjungan' ||
+    reportType === 'teraktif' ||
+    reportType === 'rekap_eksekutif' ||
+    reportType === 'pemustaka_teraktif_kategori';
 
   // --- Export Excel (.xlsx) ---
   const handleExportExcel = () => {
@@ -800,7 +1176,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
             Jenis Laporan
           </span>
           <span className="text-[11px] font-mono tabular-nums text-slate-400">
-            9 Laporan
+            10 Laporan
           </span>
         </div>
 
@@ -815,6 +1191,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
             { key: 'teraktif', label: '7. Anggota Teraktif', icon: <Award className="w-3.5 h-3.5" /> },
             { key: 'buku_terfavorit', label: '8. Buku Terfavorit', icon: <Flame className="w-3.5 h-3.5" /> },
             { key: 'rekap_eksekutif', label: '9. Kinerja Eksekutif', icon: <Sparkles className="w-3.5 h-3.5" /> },
+            { key: 'pemustaka_teraktif_kategori', label: '10. Pemustaka Teraktif', icon: <Trophy className="w-3.5 h-3.5" /> },
           ].map((item) => {
             const isActive = reportType === item.key;
             return (
@@ -822,8 +1199,10 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                 key={item.key}
                 type="button"
                 onClick={() => {
-                  setReportType(item.key as any);
+                  setReportType(item.key as ReportType);
                   setSubFilter('ALL');
+                  setSelectedReaderCategories([]);
+                  setActiveReaderKelas('ALL');
                 }}
                 aria-current={isActive ? 'page' : undefined}
                 className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
@@ -1030,6 +1409,114 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                 <option value="RUSAK BERAT">RUSAK BERAT</option>
                 <option value="HILANG">HILANG</option>
               </select>
+            </div>
+          )}
+
+          {reportType === 'pemustaka_teraktif_kategori' && (
+            <div className="w-full pt-2 border-t border-slate-100 flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-slate-600 font-medium">Kategori (bisa campur):</span>
+                <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedReaderCategories([]);
+                      setActiveReaderKelas('ALL');
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                      isAllReaderCategories
+                        ? 'bg-blue-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                    }`}
+                  >
+                    {isAllReaderCategories && <Check className="w-3 h-3" />}
+                    <span>Semua Kategori</span>
+                  </button>
+                  {PEMUSTAKA_CATEGORIES.map((kat) => {
+                    const active = !isAllReaderCategories && selectedReaderCategories.includes(kat);
+                    return (
+                      <button
+                        key={kat}
+                        type="button"
+                        onClick={() => toggleReaderCategory(kat)}
+                        aria-pressed={active}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                        }`}
+                      >
+                        {active && <Check className="w-3 h-3" />}
+                        <span>{kat}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {isMixedReaderCategories && (
+                  <span className="text-[11px] font-medium text-blue-700">
+                    Campuran: {selectedReaderCategoryDisplay}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-slate-600 font-medium">Kelas / Unit:</span>
+                <select
+                  value={pemustakaTeraktifData.effectiveKelas}
+                  onChange={(e) => setActiveReaderKelas(e.target.value)}
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                >
+                  <option value="ALL">Semua Kelas / Unit</option>
+                  {pemustakaTeraktifData.availableKelas.map((kls) => (
+                    <option key={kls} value={kls}>
+                      {kls}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-slate-600 font-medium">Urutan Peringkat:</span>
+                <select
+                  value={activeReaderRankBy}
+                  onChange={(e) => setActiveReaderRankBy(e.target.value as ActiveReaderRankBy)}
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                >
+                  <option value="gabungan">Gabungan (Pinjam &amp; Kunjungan)</option>
+                  <option value="peminjaman">Peminjam Buku Terbanyak</option>
+                  <option value="kunjungan">Pengunjung Teraktif</option>
+                </select>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-slate-600 font-medium">Batas Top:</span>
+                <select
+                  value={activeReaderLimit}
+                  onChange={(e) =>
+                    setActiveReaderLimit(e.target.value as 'ALL' | '3' | '5' | '10' | '20' | '50' | 'CUSTOM')
+                  }
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                >
+                  <option value="ALL">Semua ({pemustakaTeraktifData.totalMatchedBeforeLimit})</option>
+                  <option value="3">Top 3</option>
+                  <option value="5">Top 5</option>
+                  <option value="10">Top 10</option>
+                  <option value="20">Top 20</option>
+                  <option value="50">Top 50</option>
+                  <option value="CUSTOM">Kustom...</option>
+                </select>
+                {activeReaderLimit === 'CUSTOM' && (
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={customReaderTopN}
+                    onChange={(e) => setCustomReaderTopN(Math.max(1, Number(e.target.value) || 1))}
+                    aria-label="Jumlah Top kustom"
+                    className="w-16 px-2 py-1.5 border border-slate-300 rounded-lg text-xs font-mono tabular-nums bg-white"
+                  />
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -1377,15 +1864,58 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
         </div>
       </div>
 
-      {/* Summary Stat Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 no-print">
-        {summaryBadges.map((badge, idx) => (
-          <div key={idx} className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
-            <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">{badge.label}</div>
-            <div className={`text-lg font-black mt-1 ${badge.color || 'text-slate-900'}`}>{badge.value}</div>
-          </div>
-        ))}
-      </div>
+      {/* Ringkasan Pemustaka Teraktif per Kategori (Klik kartu untuk memilih 1 atau campur beberapa kategori) */}
+      {reportType === 'pemustaka_teraktif_kategori' ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 no-print">
+          {pemustakaTeraktifData.categoryCards.map((card) => {
+            const isSelected = !isAllReaderCategories && selectedReaderCategories.includes(card.kategori);
+            return (
+              <button
+                key={card.kategori}
+                type="button"
+                onClick={() => toggleReaderCategory(card.kategori)}
+                aria-pressed={isSelected}
+                className={`text-left p-4 rounded-xl border transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'bg-blue-50/60 border-blue-600'
+                    : 'bg-white border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-900 inline-flex items-center gap-1.5">
+                    {isSelected && <Check className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
+                    <span>{card.kategori}</span>
+                  </span>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                    {card.totalPemustaka} aktif
+                  </span>
+                </div>
+                <div className="mt-2 pt-2 border-t border-slate-100">
+                  <div className="text-[11px] text-slate-500">Peringkat #1</div>
+                  <div className="text-sm font-bold text-slate-900 truncate mt-0.5">
+                    {card.topReader ? card.topReader.nama : 'Belum ada data'}
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-mono tabular-nums mt-1">
+                    {card.topReader
+                      ? `${card.topReader.kelasUnit} · ${card.topReader.loanBooks} buku · ${card.topReader.visits} kunjungan`
+                      : '0 buku · 0 kunjungan'}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        /* Summary Stat Cards */
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 no-print">
+          {summaryBadges.map((badge, idx) => (
+            <div key={idx} className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
+              <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">{badge.label}</div>
+              <div className={`text-lg font-black mt-1 ${badge.color || 'text-slate-900'}`}>{badge.value}</div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Printable Report Document (A4 Styled Document Layout) */}
       <div id="printable-area" className="bg-white p-6 sm:p-8 rounded-xl border border-slate-200 shadow-sm print:border-none print:p-0">
@@ -1409,6 +1939,27 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                 <>
                   {' '}
                   • Kategori: <span className="font-semibold">{subFilter}</span>
+                </>
+              )}
+              {reportType === 'pemustaka_teraktif_kategori' && (
+                <>
+                  {' '}
+                  • Kategori: <span className="font-semibold">{selectedReaderCategoryDisplay}</span>
+                </>
+              )}
+              {reportType === 'pemustaka_teraktif_kategori' && pemustakaTeraktifData.effectiveKelas !== 'ALL' && (
+                <>
+                  {' '}
+                  • Kelas / Unit: <span className="font-semibold">{pemustakaTeraktifData.effectiveKelas}</span>
+                </>
+              )}
+              {reportType === 'pemustaka_teraktif_kategori' && activeReaderLimit !== 'ALL' && (
+                <>
+                  {' '}
+                  • Batas:{' '}
+                  <span className="font-semibold">
+                    Top {activeReaderLimit === 'CUSTOM' ? customReaderTopN : activeReaderLimit}
+                  </span>
                 </>
               )}{' '}
               • Total {reportData.length} baris data
@@ -1453,15 +2004,17 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                     <div>
                       Tidak ada data untuk periode yang dipilih ({dateRangeDisplay}).
                     </div>
-                    {reportType === 'kunjungan' && activeKunjungan.length > 0 && periodPreset !== 'semua' && (
-                      <button
-                        type="button"
-                        onClick={() => applyPreset('semua')}
-                        className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
-                      >
-                        Tampilkan Semua Waktu ({activeKunjungan.length} data tersedia)
-                      </button>
-                    )}
+                    {(reportType === 'kunjungan' || reportType === 'pemustaka_teraktif_kategori') &&
+                      (activeKunjungan.length > 0 || peminjaman.length > 0) &&
+                      periodPreset !== 'semua' && (
+                        <button
+                          type="button"
+                          onClick={() => applyPreset('semua')}
+                          className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Tampilkan Semua Waktu
+                        </button>
+                      )}
                   </td>
                 </tr>
               )}

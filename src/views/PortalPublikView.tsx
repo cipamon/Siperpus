@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef, useEffect, Suspense } from 'react';
 import {
   Search,
   BookOpen,
@@ -45,30 +45,24 @@ import {
   Pause,
   Megaphone,
   Edit3,
+  Home,
+  Menu,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { Buku, JenisAnggota } from '../types';
-import { SyncKatalogModal } from '../components/SyncKatalogModal';
 import { BookCover, hasRealBookCover, hasDisplayableBookCover } from '../components/BookCover';
-import { BookDetailModal } from '../components/BookDetailModal';
 import { LogoJawaTengah, LogoSmasaKudus, LogoKabupatenKudus, LogoPerpustakaanSmasa } from '../components/KopSurat';
-import { BukuTamuKiosk } from '../components/BukuTamuKiosk';
-import { BukuTamuEmbedPanel } from '../components/BukuTamuEmbedPanel';
 import {
   ExternalGuestVisit,
   extractAndValidateEmbedUrl,
   validateExternalDataFeedUrl,
 } from '../utils/embedUrlHelper';
-import { DaftarMandiriModal } from '../components/DaftarMandiriModal';
 import { PWAInstallButton, KioskFullscreenButton } from '../components/PWAInstallButton';
-import { RuangBacaVirtualSibi } from '../components/RuangBacaVirtualSibi';
 import { OpacHeroBanner } from '../components/OpacHeroBanner';
 import { PortalBerandaExtras } from '../components/PortalBerandaExtras';
-import { JejaringPerpustakaanView } from '../components/JejaringPerpustakaanView';
 import { FasilitasLayananSection } from '../components/FasilitasLayananSection';
 import {
   KontakMedsosDisplay,
-  InformasiKontakEditorModal,
   resolveTataTertibItems,
 } from '../components/KontakMedsosLinks';
 import {
@@ -79,8 +73,25 @@ import {
 } from '../data/externalLibraries';
 import { VirtualEbookItem } from '../components/BukuTerbaruShelf';
 import { PRESET_SEJARAH_INDONESIA } from '../data/sejarahIndonesiaPresets';
-import { FloatingChatButton } from '../components/FloatingChatButton';
 import { voiceNotifier } from '../utils/voiceNotifier';
+import { lazyNamed } from '../utils/lazyWithRetry';
+
+const SyncKatalogModal = lazyNamed(() => import('../components/SyncKatalogModal'), 'SyncKatalogModal');
+const BookDetailModal = lazyNamed(() => import('../components/BookDetailModal'), 'BookDetailModal');
+const BukuTamuKiosk = lazyNamed(() => import('../components/BukuTamuKiosk'), 'BukuTamuKiosk');
+const BukuTamuEmbedPanel = lazyNamed(() => import('../components/BukuTamuEmbedPanel'), 'BukuTamuEmbedPanel');
+const DaftarMandiriModal = lazyNamed(() => import('../components/DaftarMandiriModal'), 'DaftarMandiriModal');
+const RuangBacaVirtualSibi = lazyNamed(() => import('../components/RuangBacaVirtualSibi'), 'RuangBacaVirtualSibi');
+const JejaringPerpustakaanView = lazyNamed(() => import('../components/JejaringPerpustakaanView'), 'JejaringPerpustakaanView');
+const InformasiKontakEditorModal = lazyNamed(() => import('../components/KontakMedsosLinks'), 'InformasiKontakEditorModal');
+const FloatingChatButton = lazyNamed(() => import('../components/FloatingChatButton'), 'FloatingChatButton');
+
+const SectionLoadingFallback: React.FC = () => (
+  <div className="w-full py-16 flex flex-col items-center justify-center gap-3">
+    <div className="w-9 h-9 rounded-full border-[3px] border-blue-200 border-t-blue-600 animate-spin" />
+    <p className="text-xs font-semibold text-slate-500">Memuat layanan...</p>
+  </div>
+);
 import heroPerpusSmasaImg from '../assets/images/hero_perpus_smasa_1795142537982.jpg';
 import heroStudentsSmasaImg from '../assets/images/hero_students_smasa_1796262562417.jpg';
 import pixarOpacIcon from '../assets/images/pixar_opac_books_1796269593902.jpg';
@@ -129,6 +140,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
 
   // Active section in public portal
   const [activeSection, setActiveSection] = useState<'beranda' | 'opac' | 'ruangbaca' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'jejaring' | 'info'>('beranda');
+  const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
   const prevSectionRef = useRef<'beranda' | 'opac' | 'ruangbaca' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'jejaring' | 'info'>('beranda');
   const [jejaringInitialMode, setJejaringInitialMode] = useState<ExternalPortalMode>('nasional');
   const [publicBukuTamuTab, setPublicBukuTamuTab] = useState<'bawaan' | 'embed'>('bawaan');
@@ -1196,8 +1208,8 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   return (
     <div className="min-h-[100dvh] w-full overflow-x-clip bg-[#F5F9FF] text-slate-900 flex flex-col font-sans">
       {/* 1. ROYAL-BLUE FROSTED FLOATING TOP NAVIGATION BAR */}
-      <header className="sticky top-0 z-40 w-full bg-[#09327D]/92 backdrop-blur-xl text-white border-b border-white/15 shadow-[0_6px_24px_-10px_rgba(7,35,95,0.45)]">
-        <div className="w-full max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2.5 sm:gap-5">
+      <header className="sticky top-0 z-40 w-full bg-[#09327D]/92 backdrop-blur-xl text-white border-b border-white/15 shadow-[0_6px_24px_-10px_rgba(7,35,95,0.45)] pt-safe">
+        <div className="w-full max-w-[1600px] mx-auto px-3 sm:px-6 lg:px-8 h-[54px] sm:h-16 flex items-center justify-between gap-2 sm:gap-5">
           {/* Zone 1: Circular School Crest + Brand Title */}
           <button
             type="button"
@@ -1800,8 +1812,8 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
         </section>
       )}
 
-      {/* 3. MOBILE SECTION TABS (Only visible on < lg) */}
-      <div className="lg:hidden mt-3.5 px-3.5 sm:px-6">
+      {/* 3. TABLET SECTION TABS (Phones use thumb-zone bottom bar + sheet for cleaner screen) */}
+      <div className="hidden sm:block lg:hidden mt-3.5 px-3.5 sm:px-6">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 snap-x overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden text-xs font-semibold text-slate-600">
           {[
             { id: 'beranda' as const, label: 'Beranda' },
@@ -1830,7 +1842,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       </div>
 
       {/* 4. MAIN CONTENT AREA */}
-      <main id="main-portal-content" className="w-full max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-5 sm:pt-7 pb-10 sm:pb-12 flex-1 min-w-0 overflow-x-clip">
+      <main id="main-portal-content" className="w-full max-w-[1600px] mx-auto px-3 sm:px-6 lg:px-8 pt-4 sm:pt-7 pb-24 lg:pb-12 flex-1 min-w-0 overflow-x-clip">
         <div key={activeSection} className={sectionTransitionClass}>
         {/* ============================================================ */}
         {/* SECTION: BERANDA (HALAMAN UTAMA)                             */}
@@ -2500,14 +2512,14 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 )}
               </div>
 
-              {/* Category Filter Buttons */}
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-bold text-slate-500 uppercase text-[10px] tracking-wider mr-1">
+              {/* Category Filter Buttons (Single-row horizontal swipe on phones, wrapped on sm+) */}
+              <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar touch-scroll-x pb-1 sm:pb-0 text-xs">
+                <span className="font-bold text-slate-500 uppercase text-[10px] tracking-wider mr-1 shrink-0">
                   Kategori:
                 </span>
                 <button
                   onClick={() => handleCategoryChange('ALL')}
-                  className={`px-3.5 py-1.5 rounded-xl font-bold transition-all cursor-pointer ${
+                  className={`min-h-[36px] px-3.5 py-1.5 rounded-xl font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                     selectedKategori === 'ALL'
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -2522,7 +2534,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     <button
                       key={`${k.id}-${idx}`}
                       onClick={() => handleCategoryChange(k.id)}
-                      className={`px-3.5 py-1.5 rounded-xl font-bold transition-all cursor-pointer ${
+                      className={`min-h-[36px] px-3.5 py-1.5 rounded-xl font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                         selectedKategori === k.id
                           ? 'bg-blue-600 text-white shadow-xs'
                           : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -2534,41 +2546,38 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 })}
               </div>
 
-              {/* Secondary Filter Row: DDC, Available Only, Sorting, and View Toggle */}
-              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="flex flex-wrap items-center gap-3">
-                  {/* DDC Classification Dropdown */}
-                  <div className="flex items-center gap-2">
-                    <span className="text-slate-500 font-medium">Klasifikasi DDC:</span>
-                    <select
-                      value={selectedDdc}
-                      onChange={(e) => handleDdcChange(e.target.value)}
-                      className="px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800"
-                    >
-                      <option value="ALL">Semua Kelas DDC</option>
-                      <option value="0">000 - Karya Umum / Komputer</option>
-                      <option value="1">100 - Filsafat & Psikologi</option>
-                      <option value="2">200 - Agama</option>
-                      <option value="3">300 - Ilmu Sosial</option>
-                      <option value="4">400 - Bahasa</option>
-                      <option value="5">500 - Sains Murni / IPA</option>
-                      <option value="6">600 - Teknologi / Terapan</option>
-                      <option value="7">700 - Kesenian & Olahraga</option>
-                      <option value="8">800 - Kesusastraan / Novel</option>
-                      <option value="9">900 - Sejarah & Geografi</option>
-                    </select>
-                  </div>
+              {/* Secondary Filter Row: DDC, Sorting, and View Toggle */}
+              <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-3 text-xs">
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <span className="text-slate-500 font-medium shrink-0">DDC:</span>
+                  <select
+                    value={selectedDdc}
+                    onChange={(e) => handleDdcChange(e.target.value)}
+                    className="flex-1 sm:flex-initial min-h-[40px] px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800"
+                  >
+                    <option value="ALL">Semua Kelas DDC</option>
+                    <option value="0">000 - Karya Umum / Komputer</option>
+                    <option value="1">100 - Filsafat & Psikologi</option>
+                    <option value="2">200 - Agama</option>
+                    <option value="3">300 - Ilmu Sosial</option>
+                    <option value="4">400 - Bahasa</option>
+                    <option value="5">500 - Sains Murni / IPA</option>
+                    <option value="6">600 - Teknologi / Terapan</option>
+                    <option value="7">700 - Kesenian & Olahraga</option>
+                    <option value="8">800 - Kesusastraan / Novel</option>
+                    <option value="9">900 - Sejarah & Geografi</option>
+                  </select>
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex items-center justify-between sm:justify-end gap-2.5 w-full sm:w-auto">
                   {/* Sorting dropdown */}
-                  <div className="flex items-center gap-1.5">
-                    <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
-                    <span className="text-slate-500 font-medium">Urutkan:</span>
+                  <div className="flex items-center gap-1.5 flex-1 sm:flex-initial">
+                    <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span className="text-slate-500 font-medium hidden sm:inline">Urutkan:</span>
                     <select
                       value={sortBy}
                       onChange={(e) => setSortBy(e.target.value as any)}
-                      className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800"
+                      className="flex-1 sm:flex-initial min-h-[40px] px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800"
                     >
                       <option value="populer">Foto Asli &amp; Populer</option>
                       <option value="terbaru">Terbaru Ditambahkan</option>
@@ -2578,26 +2587,28 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   </div>
 
                   {/* View Mode Toggle: Grid vs List */}
-                  <div className="flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200">
+                  <div className="flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200 shrink-0">
                     <button
                       onClick={() => setViewMode('grid')}
-                      className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                      className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
                         viewMode === 'grid'
                           ? 'bg-white text-blue-700 shadow-2xs'
                           : 'text-slate-500 hover:text-slate-900'
                       }`}
                       title="Tampilan Grid Kartu"
+                      aria-label="Tampilan Grid Kartu"
                     >
                       <LayoutGrid className="w-4 h-4" />
                     </button>
                     <button
                       onClick={() => setViewMode('list')}
-                      className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                      className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
                         viewMode === 'list'
                           ? 'bg-white text-blue-700 shadow-2xs'
                           : 'text-slate-500 hover:text-slate-900'
                       }`}
                       title="Tampilan List Baris"
+                      aria-label="Tampilan List Baris"
                     >
                       <List className="w-4 h-4" />
                     </button>
@@ -2904,15 +2915,17 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
         {activeSection === 'ruangbaca' &&
           (dbState.currentUser || settings.ruangBacaWajibLogin !== true ? (
             <div id="ruangbaca-section">
-              <RuangBacaVirtualSibi
-                externalSearchQuery={searchQuery}
-                initialSourceFilter={ruangBacaInitialSource}
-                settings={settings}
-                currentUser={dbState.currentUser || undefined}
-                userRole={dbState.currentUser?.role}
-                isStudent={dbState.currentUser?.role === 'SISWA'}
-                hideSourceFilter
-              />
+              <Suspense fallback={<SectionLoadingFallback />}>
+                <RuangBacaVirtualSibi
+                  externalSearchQuery={searchQuery}
+                  initialSourceFilter={ruangBacaInitialSource}
+                  settings={settings}
+                  currentUser={dbState.currentUser || undefined}
+                  userRole={dbState.currentUser?.role}
+                  isStudent={dbState.currentUser?.role === 'SISWA'}
+                  hideSourceFilter
+                />
+              </Suspense>
             </div>
           ) : (
             <div className="max-w-2xl mx-auto py-8">
@@ -3007,25 +3020,27 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   : 'hidden'
               }
             >
-              <BukuTamuEmbedPanel
-                embedUrl={settings.bukuTamuEmbedUrl}
-                title={settings.bukuTamuEmbedJudul}
-                description={settings.bukuTamuEmbedDeskripsi}
-                heightPx={settings.bukuTamuEmbedTinggi}
-                onFallbackToBuiltIn={
-                  settings.bukuTamuMode === 'keduanya'
-                    ? () => setPublicBukuTamuTab('bawaan')
-                    : undefined
-                }
-                onExternalVisitRecorded={(visit) =>
-                  setLivePostMessageVisits((prev) => [...prev, visit])
-                }
-                onEmbedActivity={() => {
-                  if (parsedBukuTamuDataFeed.valid) {
-                    setExternalFeedRefreshNonce((n) => n + 1);
+              <Suspense fallback={<SectionLoadingFallback />}>
+                <BukuTamuEmbedPanel
+                  embedUrl={settings.bukuTamuEmbedUrl}
+                  title={settings.bukuTamuEmbedJudul}
+                  description={settings.bukuTamuEmbedDeskripsi}
+                  heightPx={settings.bukuTamuEmbedTinggi}
+                  onFallbackToBuiltIn={
+                    settings.bukuTamuMode === 'keduanya'
+                      ? () => setPublicBukuTamuTab('bawaan')
+                      : undefined
                   }
-                }}
-              />
+                  onExternalVisitRecorded={(visit) =>
+                    setLivePostMessageVisits((prev) => [...prev, visit])
+                  }
+                  onEmbedActivity={() => {
+                    if (parsedBukuTamuDataFeed.valid) {
+                      setExternalFeedRefreshNonce((n) => n + 1);
+                    }
+                  }}
+                />
+              </Suspense>
             </div>
           )}
 
@@ -3034,7 +3049,9 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             !settings.bukuTamuMode ||
             (settings.bukuTamuMode === 'keduanya' && publicBukuTamuTab === 'bawaan')) && (
             <div className="w-full">
-              <BukuTamuKiosk dbState={dbState} isAdmin={false} isAdminOrPetugas={false} />
+              <Suspense fallback={<SectionLoadingFallback />}>
+                <BukuTamuKiosk dbState={dbState} isAdmin={false} isAdminOrPetugas={false} />
+              </Suspense>
             </div>
           )}
 
@@ -3678,98 +3695,114 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
         {/* SECTION: HALAMAN JEJARING PERPUSTAKAAN & REPOSITORI DUNIA    */}
         {/* ============================================================ */}
         {activeSection === 'jejaring' && (
-          <JejaringPerpustakaanView
-            initialMode={jejaringInitialMode}
-            onBackToBeranda={() => {
-              setActiveSection('beranda');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-          />
+          <Suspense fallback={<SectionLoadingFallback />}>
+            <JejaringPerpustakaanView
+              initialMode={jejaringInitialMode}
+              onBackToBeranda={() => {
+                setActiveSection('beranda');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+          </Suspense>
         )}
         </div>
       </main>
 
       {/* 5. BOOK DETAIL MODAL (TAMPILAN LENGKAP KATALOG PUBLIK) */}
-      <BookDetailModal
-        book={detailBuku}
-        isOpen={Boolean(detailBuku)}
-        onClose={() => setDetailBuku(null)}
-        dbState={dbState}
-        isPublicDisplay={true}
-        onBorrowBook={() => {
-          setDetailBuku(null);
-          onGoToLogin();
-        }}
-      />
+      {detailBuku && (
+        <Suspense fallback={null}>
+          <BookDetailModal
+            book={detailBuku}
+            isOpen={Boolean(detailBuku)}
+            onClose={() => setDetailBuku(null)}
+            dbState={dbState}
+            isPublicDisplay={true}
+            onBorrowBook={() => {
+              setDetailBuku(null);
+              onGoToLogin();
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* MODAL KELOLA INFORMASI, TELEPON & MEDIA SOSIAL (ADMIN/PETUGAS) */}
-      <InformasiKontakEditorModal
-        isOpen={isInfoEditorOpen}
-        onClose={() => setIsInfoEditorOpen(false)}
-        settings={settings}
-      />
+      {isInfoEditorOpen && (
+        <Suspense fallback={null}>
+          <InformasiKontakEditorModal
+            isOpen={isInfoEditorOpen}
+            onClose={() => setIsInfoEditorOpen(false)}
+            settings={settings}
+          />
+        </Suspense>
+      )}
 
       {/* 6. VIRTUAL E-BOOK DETAIL MODAL (IDENTIK DENGAN KATALOG RUANG BACA VIRTUAL) */}
       {selectedVirtualEbook && (
-        <RuangBacaVirtualSibi
-          settings={settings}
-          currentUser={dbState.currentUser || undefined}
-          userRole={dbState.currentUser?.role}
-          isStudent={dbState.currentUser?.role === 'SISWA'}
-          modalOnly
-          initialSelectedBook={{
-            id: selectedVirtualEbook.id,
-            title: selectedVirtualEbook.title,
-            writer: selectedVirtualEbook.writer || '-',
-            publisher: selectedVirtualEbook.publisher || '-',
-            published_year: selectedVirtualEbook.published_year || '2025',
-            category: selectedVirtualEbook.category || 'Umum',
-            subject: selectedVirtualEbook.subject || selectedVirtualEbook.category || 'Umum',
-            level: selectedVirtualEbook.level || 'SMA / Umum',
-            class: selectedVirtualEbook.class || '',
-            isbn: selectedVirtualEbook.isbn || '-',
-            curriculum: selectedVirtualEbook.curriculum || 'Kurikulum Merdeka',
-            book_type: selectedVirtualEbook.book_type || 'umum',
-            source: selectedVirtualEbook.source,
-            ddc: selectedVirtualEbook.ddc,
-            isCustom: selectedVirtualEbook.isCustom,
-            image: selectedVirtualEbook.image || '',
-            attachment: selectedVirtualEbook.attachment || selectedVirtualEbook.sourceUrl || '',
-            sibiUrl: selectedVirtualEbook.sibiUrl || selectedVirtualEbook.sourceUrl || selectedVirtualEbook.attachment || '',
-            description: selectedVirtualEbook.description || '',
-          }}
-          onCloseModalOnly={() => setSelectedVirtualEbook(null)}
-        />
+        <Suspense fallback={null}>
+          <RuangBacaVirtualSibi
+            settings={settings}
+            currentUser={dbState.currentUser || undefined}
+            userRole={dbState.currentUser?.role}
+            isStudent={dbState.currentUser?.role === 'SISWA'}
+            modalOnly
+            initialSelectedBook={{
+              id: selectedVirtualEbook.id,
+              title: selectedVirtualEbook.title,
+              writer: selectedVirtualEbook.writer || '-',
+              publisher: selectedVirtualEbook.publisher || '-',
+              published_year: selectedVirtualEbook.published_year || '2025',
+              category: selectedVirtualEbook.category || 'Umum',
+              subject: selectedVirtualEbook.subject || selectedVirtualEbook.category || 'Umum',
+              level: selectedVirtualEbook.level || 'SMA / Umum',
+              class: selectedVirtualEbook.class || '',
+              isbn: selectedVirtualEbook.isbn || '-',
+              curriculum: selectedVirtualEbook.curriculum || 'Kurikulum Merdeka',
+              book_type: selectedVirtualEbook.book_type || 'umum',
+              source: selectedVirtualEbook.source,
+              ddc: selectedVirtualEbook.ddc,
+              isCustom: selectedVirtualEbook.isCustom,
+              image: selectedVirtualEbook.image || '',
+              attachment: selectedVirtualEbook.attachment || selectedVirtualEbook.sourceUrl || '',
+              sibiUrl: selectedVirtualEbook.sibiUrl || selectedVirtualEbook.sourceUrl || selectedVirtualEbook.attachment || '',
+              description: selectedVirtualEbook.description || '',
+            }}
+            onCloseModalOnly={() => setSelectedVirtualEbook(null)}
+          />
+        </Suspense>
       )}
 
       {/* Sync Katalog Modal */}
       {isSyncModalOpen && (
-        <SyncKatalogModal
-          isOpen={isSyncModalOpen}
-          onClose={() => setIsSyncModalOpen(false)}
-          onSuccess={(msg) => {
-            setSyncSuccessMsg(msg);
-            setTimeout(() => setSyncSuccessMsg(''), 6000);
-          }}
-        />
+        <Suspense fallback={null}>
+          <SyncKatalogModal
+            isOpen={isSyncModalOpen}
+            onClose={() => setIsSyncModalOpen(false)}
+            onSuccess={(msg) => {
+              setSyncSuccessMsg(msg);
+              setTimeout(() => setSyncSuccessMsg(''), 6000);
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Modal Pendaftaran Akun Mandiri Pemustaka */}
       {isDaftarModalOpen && (
-        <DaftarMandiriModal
-          isOpen={isDaftarModalOpen}
-          onClose={() => setIsDaftarModalOpen(false)}
-          dbState={dbState}
-          onRegisteredSuccess={(newUser) => {
-            setIsDaftarModalOpen(false);
-            db.setCurrentUser(newUser);
-            if (['SISWA', 'GURU', 'TENDIK', 'TAMU'].includes(newUser.role)) {
-              // Automatically handled
-            } else if (onGoToAdmin) {
-              onGoToAdmin();
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <DaftarMandiriModal
+            isOpen={isDaftarModalOpen}
+            onClose={() => setIsDaftarModalOpen(false)}
+            dbState={dbState}
+            onRegisteredSuccess={(newUser) => {
+              setIsDaftarModalOpen(false);
+              db.setCurrentUser(newUser);
+              if (['SISWA', 'GURU', 'TENDIK', 'TAMU'].includes(newUser.role)) {
+                // Automatically handled
+              } else if (onGoToAdmin) {
+                onGoToAdmin();
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       {/* 6. STRUCTURED 3-COLUMN INSTITUTIONAL PUBLIC FOOTER */}
@@ -3876,7 +3909,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             </div>
           </div>
 
-          <div className="mt-7 pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-400">
+          <div className="mt-7 pt-4 pb-16 lg:pb-0 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-400">
             <span>
               © {new Date().getFullYear()}{' '}
               {settings.namaPerpustakaan || settings.namaSekolah || 'Perpustakaan SMA Negeri 1 Kudus'}
@@ -3886,7 +3919,250 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
         </div>
       </footer>
 
-      <FloatingChatButton currentUser={dbState.currentUser} isPublic={true} />
+      {/* Mobile Bottom Sheet Menu ("Lainnya") for Secondary Portal Services */}
+      {isMobileMoreOpen && (
+        <div className="lg:hidden fixed inset-0 z-50 flex items-end justify-center no-print">
+          <div
+            className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
+            onClick={() => setIsMobileMoreOpen(false)}
+          />
+          <div className="relative z-10 w-full bg-white rounded-t-3xl shadow-2xl border-t border-slate-200 px-4 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] space-y-3 animate-in fade-in duration-150">
+            <div className="w-10 h-1.5 rounded-full bg-slate-300 mx-auto" />
+            <div className="flex items-center justify-between px-1">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">Menu Layanan Portal</h3>
+                <p className="text-[11px] text-slate-500">Pilih layanan perpustakaan lainnya</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsMobileMoreOpen(false)}
+                className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer"
+                aria-label="Tutup menu"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              {[
+                {
+                  label: 'Cek Pinjaman',
+                  desc: 'Status pinjam & jatuh tempo',
+                  icon: BookCheck,
+                  tone: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                  onClick: () => {
+                    setSearchScope('cekpinjam');
+                    setActiveSection('cekpinjam');
+                  },
+                },
+                {
+                  label: 'Request Buku',
+                  desc: 'Usulkan pengadaan buku',
+                  icon: MessageSquarePlus,
+                  tone: 'bg-rose-50 text-rose-700 border-rose-200',
+                  onClick: () => setActiveSection('requestbuku'),
+                },
+                {
+                  label: 'Jejaring Perpus',
+                  desc: 'Perpusnas & jurnal dunia',
+                  icon: Library,
+                  tone: 'bg-sky-50 text-sky-700 border-sky-200',
+                  onClick: () => {
+                    setJejaringInitialMode('nasional');
+                    setActiveSection('jejaring');
+                  },
+                },
+                {
+                  label: 'Informasi & Kontak',
+                  desc: 'Jam buka & tata tertib',
+                  icon: Info,
+                  tone: 'bg-amber-50 text-amber-800 border-amber-200',
+                  onClick: () => setActiveSection('info'),
+                },
+              ].map((entry) => {
+                const EntryIcon = entry.icon;
+                return (
+                  <button
+                    key={entry.label}
+                    type="button"
+                    onClick={() => {
+                      entry.onClick();
+                      setIsMobileMoreOpen(false);
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="min-h-[68px] p-3 rounded-2xl bg-slate-50 hover:bg-blue-50/70 border border-slate-200/80 text-left flex items-start gap-2.5 active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <span className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${entry.tone}`}>
+                      <EntryIcon className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-slate-900 leading-snug">{entry.label}</div>
+                      <div className="text-[10px] text-slate-500 leading-snug mt-0.5">{entry.desc}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              {!dbState.currentUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMoreOpen(false);
+                    setIsDaftarModalOpen(true);
+                  }}
+                  className="min-h-[44px] px-3 py-2.5 rounded-xl bg-blue-50 text-blue-800 border border-blue-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>Daftar Mandiri</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMobileMoreOpen(false);
+                  if (dbState.currentUser && onGoToAdmin) {
+                    onGoToAdmin();
+                  } else {
+                    onGoToLogin();
+                  }
+                }}
+                className={`${!dbState.currentUser ? '' : 'col-span-2'} min-h-[44px] px-3 py-2.5 rounded-xl bg-[#2563EB] text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer`}
+              >
+                {dbState.currentUser ? (
+                  <>
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>Buka Dashboard Saya</span>
+                  </>
+                ) : (
+                  <>
+                    <LogIn className="w-4 h-4" />
+                    <span>Masuk Akun</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile & Tablet Thumb-Zone Bottom Navigation Bar (< lg) */}
+      <nav
+        aria-label="Navigasi Cepat Portal Publik"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-xl border-t border-slate-200/90 shadow-[0_-8px_24px_-12px_rgba(15,23,42,0.16)] pb-safe no-print"
+      >
+        <div className="grid grid-cols-5 items-center h-[58px] px-1">
+          {[
+            {
+              id: 'beranda' as const,
+              label: 'Beranda',
+              icon: Home,
+              onClick: () => {
+                setActiveSection('beranda');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              },
+            },
+            {
+              id: 'opac' as const,
+              label: 'OPAC',
+              icon: Search,
+              onClick: () => {
+                setSearchScope('buku');
+                setActiveSection('opac');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              },
+            },
+            ...(settings.ruangBacaAktif !== false
+              ? [
+                  {
+                    id: 'ruangbaca' as const,
+                    label: 'E-Book',
+                    icon: BookOpen,
+                    onClick: () => {
+                      setSearchScope('ebook');
+                      setRuangBacaInitialSource('ALL');
+                      setActiveSection('ruangbaca');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    },
+                  },
+                ]
+              : [
+                  {
+                    id: 'cekpinjam' as const,
+                    label: 'Pinjam',
+                    icon: BookCheck,
+                    onClick: () => {
+                      setSearchScope('cekpinjam');
+                      setActiveSection('cekpinjam');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    },
+                  },
+                ]),
+            {
+              id: 'bukutamu' as const,
+              label: 'Tamu',
+              icon: UserCheck,
+              onClick: () => {
+                setActiveSection('bukutamu');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              },
+            },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setIsMobileMoreOpen(false);
+                  item.onClick();
+                }}
+                className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl active:scale-95 transition-transform cursor-pointer ${
+                  active ? 'text-[#2563EB]' : 'text-slate-500'
+                }`}
+              >
+                <span
+                  className={`w-9 h-7 rounded-lg flex items-center justify-center transition-colors ${
+                    active ? 'bg-blue-50 text-[#2563EB]' : ''
+                  }`}
+                >
+                  <Icon className="w-[19px] h-[19px]" />
+                </span>
+                <span className={`text-[10px] leading-none tracking-tight ${active ? 'font-extrabold' : 'font-semibold'}`}>
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => setIsMobileMoreOpen((prev) => !prev)}
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl active:scale-95 transition-transform cursor-pointer ${
+              isMobileMoreOpen || ['cekpinjam', 'requestbuku', 'jejaring', 'info'].includes(activeSection)
+                ? 'text-[#2563EB]'
+                : 'text-slate-500'
+            }`}
+          >
+            <span
+              className={`w-9 h-7 rounded-lg flex items-center justify-center transition-colors ${
+                isMobileMoreOpen || ['cekpinjam', 'requestbuku', 'jejaring', 'info'].includes(activeSection)
+                  ? 'bg-blue-50 text-[#2563EB]'
+                  : ''
+              }`}
+            >
+              <Menu className="w-[19px] h-[19px]" />
+            </span>
+            <span className="text-[10px] leading-none tracking-tight font-semibold">Lainnya</span>
+          </button>
+        </div>
+      </nav>
+
+      <Suspense fallback={null}>
+        <FloatingChatButton currentUser={dbState.currentUser} isPublic={true} />
+      </Suspense>
     </div>
   );
 };

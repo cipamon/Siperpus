@@ -13,12 +13,14 @@ import {
   X,
   Check,
   ShieldCheck,
+  Camera,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { Eksemplar, KondisiBuku } from '../types';
 import { exportToExcel, exportToCSV } from '../utils/exportImport';
 import { voiceNotifier } from '../utils/voiceNotifier';
 import { HorizontalSubmenuBar } from '../components/HorizontalSubmenuBar';
+import { CameraBarcodeScannerModal } from '../components/CameraBarcodeScannerModal';
 
 interface StockOpnameRecord {
   barcode: string;
@@ -52,6 +54,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({ dbState }) => 
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(
     null
   );
+  const [isCameraOpen, setIsCameraOpen] = useState(false);
 
   const scanInputRef = useRef<HTMLInputElement>(null);
 
@@ -67,9 +70,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({ dbState }) => 
     return s;
   }, [scannedList]);
 
-  const handleScanSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const raw = scanInput.trim().toUpperCase();
+  const processBarcodeScan = (rawCode: string) => {
+    const raw = rawCode.trim().toUpperCase();
     if (!raw) return;
 
     const matchedEx = eksemplar.find(
@@ -77,7 +79,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({ dbState }) => 
     );
 
     if (!matchedEx) {
-      const msg = `Kode Barcode "${raw}" tidak terdaftar dalam database eksemplar (EXP-000001 s.d. EXP-002015).`;
+      const msg = `Kode Barcode "${raw}" tidak terdaftar dalam database eksemplar.`;
       setFeedbackMsg({ type: 'error', text: msg });
       voiceNotifier.notify({
         type: 'warning',
@@ -103,7 +105,6 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({ dbState }) => 
       ...prev.filter((r) => r.barcode.toUpperCase() !== matchedEx.barcode.toUpperCase()),
     ]);
 
-    // Update physical condition in DB if changed
     if (matchedEx.kondisi !== scanKondisi) {
       db.updateExemplar(matchedEx.id, { kondisi: scanKondisi });
     }
@@ -114,6 +115,11 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({ dbState }) => 
     setFeedbackMsg({ type: 'success', text: msg });
     setScanInput('');
     scanInputRef.current?.focus();
+  };
+
+  const handleScanSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    processBarcodeScan(scanInput);
   };
 
   const handleResetSession = () => {
@@ -257,6 +263,15 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({ dbState }) => 
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsCameraOpen(true)}
+              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+              title="Pindai barcode buku langsung menggunakan kamera HP atau Laptop"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span>Scan Kamera</span>
+            </button>
             <button
               type="button"
               onClick={handleMarkAllTersediaAsVerified}
@@ -538,6 +553,15 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({ dbState }) => 
           </table>
         </div>
       </div>
+
+      <CameraBarcodeScannerModal
+        isOpen={isCameraOpen}
+        onClose={() => setIsCameraOpen(false)}
+        onScanSuccess={(code) => processBarcodeScan(code)}
+        title="Scan Barcode Stock Opname"
+        subtitle="Mode pindai berkelanjutan — arahkan ke barcode buku di rak satu per satu"
+        continuous={true}
+      />
     </div>
   );
 };

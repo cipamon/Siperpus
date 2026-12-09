@@ -58,10 +58,38 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
-          globPatterns: ['**/*.{js,css,html,ico,svg,woff,woff2}'],
+          globPatterns: ['**/*.{html,ico,svg,woff,woff2}', 'assets/index-*.{js,css}', 'assets/vendor-react-*.js'],
           globIgnores: ['assets/aistudio/**', '**/*.map'],
-          maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: /\/assets\/.*\.(?:js|css)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'app-chunks-cache',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/assets\/.*\.(?:png|jpg|jpeg|webp|svg)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'app-images-cache',
+                expiration: {
+                  maxEntries: 120,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -112,12 +140,15 @@ export default defineConfig(() => {
         'react/jsx-runtime',
         'react/jsx-dev-runtime',
         'lucide-react',
+        'motion',
+        'motion/react',
         'recharts',
         'xlsx',
         'jspdf',
         'jspdf-autotable',
         'jsbarcode',
         'qrcode',
+        'html5-qrcode',
         'firebase/app',
         'firebase/auth',
         'firebase/firestore',
@@ -125,6 +156,39 @@ export default defineConfig(() => {
     },
     build: {
       target: ['es2020', 'chrome87', 'edge88', 'firefox78', 'safari14'],
+      chunkSizeWarningLimit: 1200,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules')) {
+              if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+                return 'vendor-react';
+              }
+              if (id.includes('/firebase/') || id.includes('/@firebase/')) {
+                return 'vendor-firebase';
+              }
+              if (id.includes('/recharts/') || id.includes('/d3-') || id.includes('/victory-vendor/')) {
+                return 'vendor-charts';
+              }
+              if (id.includes('/xlsx/')) {
+                return 'vendor-excel';
+              }
+              if (id.includes('/jspdf') || id.includes('/html2canvas/') || id.includes('/canvg/') || id.includes('/fflate/')) {
+                return 'vendor-pdf';
+              }
+              if (id.includes('/html5-qrcode/') || id.includes('/jsbarcode/') || id.includes('/qrcode/')) {
+                return 'vendor-codes';
+              }
+              if (id.includes('/motion/') || id.includes('/framer-motion/')) {
+                return 'vendor-motion';
+              }
+              if (id.includes('/lucide-react/')) {
+                return 'vendor-icons';
+              }
+            }
+          },
+        },
+      },
     },
     server: {
       // HMR & standalone WS are disabled in AI Studio to prevent port 24678 conflicts and WebSocket errors.

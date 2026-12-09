@@ -8,6 +8,8 @@ import {
   BookOpen,
   FileText,
   X,
+  Download,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { DatabaseState } from '../services/db';
 import {
@@ -15,7 +17,12 @@ import {
   BookLabel,
   KartuInventarisBuku,
 } from '../components/BarcodeRenderer';
-import { executeReliablePrint } from '../utils/printAndDownload';
+import {
+  downloadBarcodeLabelSheetPng,
+  downloadBarcodeLabelSheetPdf,
+  printBarcodeLabelSheetIdentical,
+  BarcodeLabelSheetItem,
+} from '../utils/documentParityPrint';
 import { Buku, Pengarang, Rak } from '../types';
 
 interface BarcodeLabelViewProps {
@@ -114,14 +121,42 @@ export const BarcodeLabelView: React.FC<BarcodeLabelViewProps> = ({ dbState }) =
   const isBlankKartuMode = mode === 'kartu_inventaris' && kartuFillMode === 'blangko';
   const totalPrintCount = isBlankKartuMode ? kartuBlankCount : selectedItems.length;
 
+  const buildSheetParams = () => {
+    const sheetItems: BarcodeLabelSheetItem[] = selectedItems.map((ex) => {
+      const book = bukuMap.get(ex.bukuId);
+      const author = (book?.pengarangId && pengarangMap.get(book.pengarangId)?.nama) || 'Anonim';
+      const rakItem = ex.rakId ? rakMap.get(ex.rakId) : undefined;
+      return {
+        id: ex.id,
+        barcode: ex.barcode,
+        nomorInduk: ex.nomorInduk || ex.barcode,
+        bukuJudul: book?.judul || 'Judul Buku',
+        pengarangNama: author,
+        ddc: book?.klasifikasiDdc || '000',
+        lokasiRak: rakItem?.namaRak || 'Rak Perpustakaan',
+      };
+    });
+    return {
+      mode,
+      items: sheetItems,
+      namaSekolah: settings.namaSekolah || 'SMA NEGERI 1 KUDUS',
+      kartuFillMode,
+      kartuPaperColor,
+      kartuCardSize,
+      kartuBlankCount,
+    };
+  };
+
   const handlePrint = () => {
-    const docTitle =
-      mode === 'kartu_inventaris'
-        ? 'Cetak_Kartu_Inventaris_Buku_SMASA'
-        : mode === 'barcode'
-        ? 'Cetak_Barcode_Eksemplar_SMASA'
-        : 'Cetak_Label_Punggung_Buku_SMASA';
-    executeReliablePrint('printable-area', docTitle);
+    printBarcodeLabelSheetIdentical(buildSheetParams());
+  };
+
+  const handleDownloadPdf = () => {
+    downloadBarcodeLabelSheetPdf(buildSheetParams());
+  };
+
+  const handleDownloadPng = () => {
+    downloadBarcodeLabelSheetPng(buildSheetParams());
   };
 
   return (
@@ -177,22 +212,44 @@ export const BarcodeLabelView: React.FC<BarcodeLabelViewProps> = ({ dbState }) =
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={handlePrint}
-            disabled={totalPrintCount === 0}
-            className="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Printer className="w-4 h-4 shrink-0" />
-            <span>
-              Cetak {totalPrintCount}{' '}
-              {mode === 'kartu_inventaris'
-                ? 'Kartu Inventaris'
-                : mode === 'barcode'
-                ? 'Barcode'
-                : 'Label'}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadPng}
+              disabled={totalPrintCount === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-cyan-600 hover:bg-cyan-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+              title="Unduh lembar persis sama dengan hasil cetak (PNG)"
+            >
+              <ImageIcon className="w-4 h-4 shrink-0" />
+              <span>Unduh PNG</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={totalPrintCount === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+              title="Unduh lembar persis sama dengan hasil cetak (PDF A4)"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span>Unduh PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={handlePrint}
+              disabled={totalPrintCount === 0}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Printer className="w-4 h-4 shrink-0" />
+              <span>
+                Cetak {totalPrintCount}{' '}
+                {mode === 'kartu_inventaris'
+                  ? 'Kartu'
+                  : mode === 'barcode'
+                  ? 'Barcode'
+                  : 'Label'}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -461,7 +518,8 @@ export const BarcodeLabelView: React.FC<BarcodeLabelViewProps> = ({ dbState }) =
 
         <div
           id="printable-area"
-          className="bg-white p-6 rounded-xl border border-slate-300 min-h-[500px] flex flex-wrap gap-4 items-start justify-start print:border-none print:shadow-none print:p-0"
+          data-print-paper="true"
+          className="bg-white p-6 rounded-xl border border-slate-300 min-h-[500px] flex flex-wrap gap-4 items-start justify-start print:border-none print:shadow-none print:p-0 print-paper-preserve"
         >
           {isBlankKartuMode ? (
             Array.from({ length: kartuBlankCount }).map((_, idx) => (

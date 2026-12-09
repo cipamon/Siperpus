@@ -5,6 +5,7 @@
     scroll-behavior: smooth;
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
   }
   html, body, #root {
     width: 100%;
@@ -16,9 +17,42 @@
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overscroll-behavior-y: none;
+  }
+  button, a, [role="button"], input, select, textarea {
+    touch-action: manipulation;
   }
   code, kbd, samp, pre {
     font-family: 'JetBrains Mono', monospace;
+  }
+}
+
+/* Mobile & Tablet Ergonomics: safe-area insets, smooth touch scroll & iOS auto-zoom prevention */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.touch-scroll-x {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+.overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+}
+
+@media screen and (max-width: 639px) {
+  /* Prevent iOS Safari & mobile browsers from jarring auto-zoom when focusing text inputs */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([data-print-paper="true"] *),
+  select:not([data-print-paper="true"] *),
+  textarea:not([data-print-paper="true"] *) {
+    font-size: 16px !important;
+  }
+
+  /* Soften hover lift on touch devices while preserving tactile press feedback */
+  .surface-3d-interactive:hover {
+    transform: none;
   }
 }
 
@@ -184,5 +218,262 @@
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* Tactile 3D Dashboard Surface & Glossy Medallion Utilities */
+.surface-3d {
+  background: var(--t3d-card-bg, #ffffff);
+  border: 1px solid var(--t3d-card-border, #e4ecf8);
+  box-shadow: var(
+    --t3d-card-shadow,
+    0 10px 26px -10px rgba(37, 99, 235, 0.14),
+    0 3px 0 0 #dce6f7,
+    inset 0 1px 0 rgba(255, 255, 255, 0.95)
+  );
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.surface-3d-interactive:hover {
+  transform: translateY(-3px);
+  box-shadow: var(
+    --t3d-card-hover-shadow,
+    0 16px 32px -12px rgba(37, 99, 235, 0.22),
+    0 4px 0 0 #cad9f4,
+    inset 0 1px 0 rgba(255, 255, 255, 1)
+  );
+}
+
+.surface-3d-interactive:active {
+  transform: translateY(-1px);
+}
+
+.orb-3d {
+  position: relative;
+  overflow: hidden;
+  box-shadow: inset 0 2px 3px rgba(255, 255, 255, 0.55), inset 0 -3px 6px rgba(15, 23, 42, 0.24);
+}
+
+.orb-3d::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  right: 6px;
+  height: 44%;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.45) 0%, rgba(255, 255, 255, 0) 100%);
+  pointer-events: none;
+}
+
+.btn-3d {
+  box-shadow: 0 6px 14px -6px rgba(15, 23, 42, 0.25), 0 2px 0 0 rgba(15, 23, 42, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease;
+}
+
+.btn-3d:hover {
+  transform: translateY(-1px);
+}
+
+.btn-3d:active {
+  transform: translateY(1px);
+  box-shadow: 0 2px 6px -3px rgba(15, 23, 42, 0.22), inset 0 1px 2px rgba(15, 23, 42, 0.15);
+}
+
+.bar-3d-fill {
+  position: relative;
+  overflow: hidden;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.55), 0 2px 6px -2px rgba(15, 23, 42, 0.22);
+}
+
+.bar-3d-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 50% 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0));
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .surface-3d,
+  .surface-3d-interactive:hover,
+  .btn-3d,
+  .btn-3d:hover {
+    transform: none !important;
+    transition: none !important;
+  }
+}
+
+@media print {
+  .surface-3d,
+  .orb-3d,
+  .btn-3d {
+    box-shadow: none !important;
+    transform: none !important;
+  }
+}
+
+/* ============================================================================
+   UNIFIED 3D TACTILE THEME & MIDNIGHT GLASS DARK MODE FOR ALL ADMIN VIEWS
+   Strictly scoped to @media screen and excludes official print paper previews
+   ============================================================================ */
+@media screen {
+  /* Light & colored 3D themes: elevate standard white admin & member cards with subtle 3D depth */
+  [data-admin-theme][data-dark="false"] main .bg-white.rounded-3xl:not([data-print-paper="true"]):not(.print-paper-preserve):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="false"] main .bg-white.rounded-2xl:not([data-print-paper="true"]):not(.print-paper-preserve):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="false"] main .bg-white.rounded-xl.border:not([data-print-paper="true"]):not(.print-paper-preserve):not(#printable-area):not(#printable-area *) {
+    border-color: var(--t3d-card-border, #e2e8f0);
+    box-shadow: var(--t3d-card-shadow, 0 10px 26px -10px rgba(37, 99, 235, 0.14), 0 3px 0 0 #dce6f7, inset 0 1px 0 rgba(255, 255, 255, 0.95));
+  }
+
+  /* Midnight Glass 3D (Dark Mode): uniform high-contrast dark surfaces across all admin & member views */
+  [data-admin-theme][data-dark="true"] main {
+    color: #e2e8f0;
+  }
+
+  /* Primary white cards -> Midnight Glass 3D dark card */
+  [data-admin-theme][data-dark="true"] main .bg-white:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(.print-paper-preserve):not(.print-paper-preserve *):not(#printable-area):not(#printable-area *):not(.kop-surat):not(.kop-surat *),
+  [data-admin-theme][data-dark="true"] main .bg-white\/95:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .bg-white\/90:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .bg-white\/80:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    background-color: #131c31 !important;
+    border-color: #24324d !important;
+    color: #e2e8f0;
+  }
+
+  [data-admin-theme][data-dark="true"] main .bg-white.rounded-3xl:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .bg-white.rounded-2xl:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .bg-white.rounded-xl.border:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    box-shadow: var(--t3d-card-shadow, 0 14px 32px -10px rgba(2, 6, 23, 0.72), 0 3px 0 0 #091020, inset 0 1px 0 rgba(148, 163, 184, 0.14)) !important;
+  }
+
+  /* Soft slate/gray secondary surfaces -> deep slate */
+  [data-admin-theme][data-dark="true"] main .bg-slate-50:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .bg-slate-50\/80:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .bg-slate-50\/50:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .bg-gray-50:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    background-color: #19243c !important;
+    border-color: #263552 !important;
+  }
+
+  [data-admin-theme][data-dark="true"] main .bg-slate-100:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .bg-gray-100:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    background-color: #1f2d49 !important;
+    border-color: #2d3f63 !important;
+  }
+
+  /* Tinted pastel cards -> dark tinted glass equivalents */
+  [data-admin-theme][data-dark="true"] main .bg-blue-50:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .bg-indigo-50:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    background-color: rgba(37, 99, 235, 0.16) !important;
+    border-color: rgba(96, 165, 250, 0.28) !important;
+  }
+  [data-admin-theme][data-dark="true"] main .bg-emerald-50:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .bg-green-50:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    background-color: rgba(16, 185, 129, 0.14) !important;
+    border-color: rgba(52, 211, 153, 0.28) !important;
+  }
+  [data-admin-theme][data-dark="true"] main .bg-amber-50:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .bg-yellow-50:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    background-color: rgba(245, 158, 11, 0.14) !important;
+    border-color: rgba(251, 191, 36, 0.28) !important;
+  }
+  [data-admin-theme][data-dark="true"] main .bg-rose-50:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .bg-red-50:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    background-color: rgba(244, 63, 94, 0.14) !important;
+    border-color: rgba(251, 113, 133, 0.28) !important;
+  }
+  [data-admin-theme][data-dark="true"] main .bg-purple-50:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .bg-violet-50:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    background-color: rgba(139, 92, 246, 0.16) !important;
+    border-color: rgba(167, 139, 250, 0.28) !important;
+  }
+
+  /* Borders & dividers */
+  [data-admin-theme][data-dark="true"] main .border-slate-200:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .border-slate-100:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .border-slate-300:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .border-gray-200:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    border-color: #24324d !important;
+  }
+
+  [data-admin-theme][data-dark="true"] main .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+  [data-admin-theme][data-dark="true"] main .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+    border-color: #24324d !important;
+  }
+
+  /* Readable typography on dark surfaces */
+  [data-admin-theme][data-dark="true"] main .text-slate-900:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-gray-900:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    color: #f8fafc !important;
+  }
+  [data-admin-theme][data-dark="true"] main .text-slate-800:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-gray-800:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    color: #f1f5f9 !important;
+  }
+  [data-admin-theme][data-dark="true"] main .text-slate-700:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-gray-700:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    color: #cbd5e1 !important;
+  }
+  [data-admin-theme][data-dark="true"] main .text-slate-600:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-gray-600:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    color: #94a3b8 !important;
+  }
+  [data-admin-theme][data-dark="true"] main .text-slate-500:not([data-print-paper="true"]):not([data-print-paper="true"] *):not(#printable-area):not(#printable-area *) {
+    color: #94a3b8 !important;
+  }
+
+  /* Tinted text contrast boost in dark mode */
+  [data-admin-theme][data-dark="true"] main .text-blue-900:not([data-print-paper="true"] *):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-blue-800:not([data-print-paper="true"] *):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-blue-700:not([data-print-paper="true"] *):not(#printable-area *) {
+    color: #93c5fd !important;
+  }
+  [data-admin-theme][data-dark="true"] main .text-emerald-900:not([data-print-paper="true"] *):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-emerald-800:not([data-print-paper="true"] *):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-emerald-700:not([data-print-paper="true"] *):not(#printable-area *) {
+    color: #6ee7b7 !important;
+  }
+  [data-admin-theme][data-dark="true"] main .text-amber-900:not([data-print-paper="true"] *):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-amber-800:not([data-print-paper="true"] *):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-amber-700:not([data-print-paper="true"] *):not(#printable-area *) {
+    color: #fcd34d !important;
+  }
+  [data-admin-theme][data-dark="true"] main .text-rose-900:not([data-print-paper="true"] *):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-rose-800:not([data-print-paper="true"] *):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-rose-700:not([data-print-paper="true"] *):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-red-800:not([data-print-paper="true"] *):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-red-700:not([data-print-paper="true"] *):not(#printable-area *) {
+    color: #fda4af !important;
+  }
+  [data-admin-theme][data-dark="true"] main .text-indigo-900:not([data-print-paper="true"] *):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-indigo-800:not([data-print-paper="true"] *):not(#printable-area *),
+  [data-admin-theme][data-dark="true"] main .text-indigo-700:not([data-print-paper="true"] *):not(#printable-area *) {
+    color: #a5b4fc !important;
+  }
+
+  /* Form controls & tables in dark mode */
+  [data-admin-theme][data-dark="true"] main input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([data-print-paper="true"] *),
+  [data-admin-theme][data-dark="true"] main select:not([data-print-paper="true"] *),
+  [data-admin-theme][data-dark="true"] main textarea:not([data-print-paper="true"] *) {
+    background-color: #0d1527 !important;
+    border-color: #2b3d5e !important;
+    color: #f1f5f9 !important;
+  }
+  [data-admin-theme][data-dark="true"] main input::placeholder,
+  [data-admin-theme][data-dark="true"] main textarea::placeholder {
+    color: #64748b !important;
+  }
+  [data-admin-theme][data-dark="true"] main tbody tr:hover:not([data-print-paper="true"] *):not(#printable-area *) {
+    background-color: rgba(56, 189, 248, 0.08) !important;
+  }
+
+  /* Explicitly keep official paper preview surfaces crisp white with black ink even in dark mode */
+  [data-admin-theme][data-dark="true"] [data-print-paper="true"],
+  [data-admin-theme][data-dark="true"] .print-paper-preserve,
+  [data-admin-theme][data-dark="true"] #printable-area {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+  }
+}
+
 
 

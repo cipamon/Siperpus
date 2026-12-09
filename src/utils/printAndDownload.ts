@@ -206,293 +206,723 @@ export function executeReliablePrint(printableElementId: string = 'printable-are
 }
 
 /**
- * Render and download Bukti Peminjaman Slip as high-resolution PNG
+ * Word-wrap helper for Canvas text rendering
  */
-export async function downloadLoanReceiptPng(peminjaman: Peminjaman, settings: Settings) {
-  const width = 640;
-  const itemHeight = 52;
-  const height = 490 + peminjaman.items.length * itemHeight;
+function wrapCanvasTextLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string[] {
+  const clean = (text || '').trim();
+  if (!clean) return [];
+  const words = clean.split(/\s+/);
+  const lines: string[] = [];
+  let current = '';
 
+  for (const word of words) {
+    const test = current ? `${current} ${word}` : word;
+    if (ctx.measureText(test).width <= maxWidth || !current) {
+      current = test;
+    } else {
+      lines.push(current);
+      current = word;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
+/**
+ * Print a single rendered receipt Data URL via isolated hidden iframe at exact physical paper width,
+ * guaranteeing 100% pixel-identical output between "Unduh PNG" and "Cetak Struk".
+ */
+function printReceiptImageDataUrl(
+  dataUrl: string,
+  widthMm: number,
+  title: string
+) {
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentWindow?.document;
+  if (!doc) {
+    document.body.removeChild(iframe);
+    window.print();
+    return;
+  }
+
+  doc.open();
+  doc.write(`
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="utf-8" />
+        <title>${title}</title>
+        <style>
+          @page {
+            margin: 4mm;
+          }
+          * {
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+            box-sizing: border-box;
+          }
+          body {
+            background: #ffffff !important;
+            margin: 0 !important;
+            padding: 4mm 0 !important;
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+          }
+          .receipt-img {
+            width: ${widthMm}mm;
+            max-width: 100%;
+            height: auto;
+            display: block;
+          }
+        </style>
+      </head>
+      <body>
+        <img class="receipt-img" src="${dataUrl}" alt="${title}" />
+      </body>
+    </html>
+  `);
+  doc.close();
+
+  const triggerPrint = () => {
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    } catch {
+      window.print();
+    } finally {
+      setTimeout(() => {
+        if (document.body.contains(iframe)) {
+          document.body.removeChild(iframe);
+        }
+      }, 2500);
+    }
+  };
+
+  const img = doc.querySelector('img');
+  if (img && !img.complete) {
+    img.onload = () => setTimeout(triggerPrint, 120);
+    img.onerror = () => setTimeout(triggerPrint, 250);
+  } else {
+    setTimeout(triggerPrint, 200);
+  }
+}
+
+const RECEIPT_MONO_FONT =
+  'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
+const RECEIPT_SANS_FONT =
+  '"Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+
+/**
+ * Shared high-DPI renderer for Bukti Peminjaman Slip (80mm thermal style).
+ * Matches <BuktiPeminjamanSlip /> 100% so Preview, Unduh PNG, and Cetak Struk are identical.
+ */
+export function renderLoanReceiptDataUrl(
+  peminjaman: Peminjaman,
+  settings: Settings
+): string {
+  const scale = 3;
+  const logicalW = 302; // 80mm at 96dpi (~302px)
+  const padX = 16;
+  const padY = 16;
+  const innerW = logicalW - padX * 2;
+
+  // Measure dynamic height first using an offscreen context
+  const measureCanvas = document.createElement('canvas');
+  const mctx = measureCanvas.getContext('2d');
+  if (!mctx) return '';
+
+  mctx.font = `400 9px ${RECEIPT_MONO_FONT}`;
+  const alamatLines = wrapCanvasTextLines(
+    mctx,
+    settings.alamat || 'Jl. Pramuka No. 41 Kudus',
+    innerW - 8
+  );
+
+  mctx.font = `600 10px ${RECEIPT_MONO_FONT}`;
+  const itemWrapped = peminjaman.items.map((item, idx) => ({
+    item,
+    titleLines: wrapCanvasTextLines(mctx, `${idx + 1}. ${item.judul}`, innerW),
+  }));
+
+  mctx.font = `400 9px ${RECEIPT_MONO_FONT}`;
+  const footerNoteLines = wrapCanvasTextLines(
+    mctx,
+    'Harap kembalikan buku tepat waktu sebelum tanggal jatuh tempo.',
+    innerW - 8
+  );
+
+  // Compute exact vertical height
+  let calcH = padY;
+  // Header: school name + library name + alamat + telp + divider
+  calcH += 16 + 15 + alamatLines.length * 12 + 13 + 10;
+  // Metadata: 7 rows * 15px + vertical padding
+  calcH += 8 + 7 * 15.5 + 8;
+  // Book list title + items + divider
+  calcH += 10 + 16;
+  itemWrapped.forEach(({ titleLines }) => {
+    calcH += titleLines.length * 13 + 14 + 8;
+  });
+  calcH += 6;
+  // Barcode section
+  calcH += 8 + 46 + 10;
+  // Footer
+  calcH += 10 + footerNoteLines.length * 12 + 16 + 16 + padY;
+
+  const logicalH = Math.ceil(calcH);
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = logicalW * scale;
+  canvas.height = logicalH * scale;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  if (!ctx) return '';
 
-  // White receipt background
+  ctx.scale(scale, scale);
+
+  // White thermal slip background
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, width, height);
+  ctx.fillRect(0, 0, logicalW, logicalH);
 
-  // Outer border
+  // Subtle crisp outer border matching preview
   ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(12, 12, width - 24, height - 24);
+  ctx.lineWidth = 1;
+  ctx.strokeRect(0.5, 0.5, logicalW - 1, logicalH - 1);
 
-  // Top Header Band
-  ctx.fillStyle = '#1e3a8a';
-  ctx.fillRect(12, 12, width - 24, 92);
+  const drawDashedDivider = (yPos: number) => {
+    ctx.save();
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(padX, yPos);
+    ctx.lineTo(logicalW - padX, yPos);
+    ctx.stroke();
+    ctx.restore();
+  };
 
-  ctx.fillStyle = '#ffffff';
+  let y = padY;
+
+  // --- HEADER ---
   ctx.textAlign = 'center';
-  ctx.font = 'bold 20px sans-serif';
-  ctx.fillText((settings.namaSekolah || 'SMA NEGERI 1 KUDUS').toUpperCase(), width / 2, 46);
-  ctx.fillStyle = '#93c5fd';
-  ctx.font = 'bold 15px sans-serif';
-  ctx.fillText((settings.namaPerpustakaan || 'PERPUSTAKAAN SEKOLAH').toUpperCase(), width / 2, 70);
-  ctx.fillStyle = '#e2e8f0';
-  ctx.font = '11px sans-serif';
-  ctx.fillText(settings.alamat || 'Jl. Pramuka No. 41 Kudus', width / 2, 90);
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#0f172a';
+  ctx.font = `800 13px ${RECEIPT_MONO_FONT}`;
+  ctx.fillText((settings.namaSekolah || 'SMA NEGERI 1 KUDUS').toUpperCase(), logicalW / 2, y);
+  y += 17;
 
-  // Receipt Title Badge
-  ctx.fillStyle = '#eff6ff';
-  ctx.fillRect(32, 118, width - 64, 34);
-  ctx.fillStyle = '#1d4ed8';
-  ctx.font = 'bold 14px monospace';
-  ctx.fillText('STRUK BUKTI PEMINJAMAN BUKU', width / 2, 140);
+  ctx.fillStyle = '#1e3a8a';
+  ctx.font = `700 11px ${RECEIPT_MONO_FONT}`;
+  ctx.fillText(settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus', logicalW / 2, y);
+  y += 15;
 
-  // Metadata rows
-  ctx.textAlign = 'left';
-  const rows = [
-    ['No. Transaksi', peminjaman.nomorPeminjaman],
-    ['Tanggal Pinjam', peminjaman.tanggalPinjam],
-    ['Jatuh Tempo', peminjaman.tanggalJatuhTempo],
-    ['Nama Peminjam', peminjaman.namaAnggota],
-    ['No. Anggota / NIS-NIP', `${peminjaman.nomorAnggota} (${peminjaman.nisNip || '-'})`],
-    ['Kelas / Unit', peminjaman.kelas || '-'],
-    ['Petugas Sirkulasi', peminjaman.petugasNama || settings.pustakawan || 'Petugas'],
+  ctx.fillStyle = '#475569';
+  ctx.font = `400 9px ${RECEIPT_MONO_FONT}`;
+  alamatLines.forEach((line) => {
+    ctx.fillText(line, logicalW / 2, y);
+    y += 12;
+  });
+
+  if (settings.telepon) {
+    ctx.fillText(`Telp: ${settings.telepon}`, logicalW / 2, y);
+    y += 13;
+  } else {
+    y += 6;
+  }
+
+  y += 4;
+  drawDashedDivider(y);
+  y += 9;
+
+  // --- METADATA ROWS ---
+  const metaRows: Array<{ label: string; value: string; bold?: boolean; rose?: boolean }> = [
+    { label: 'No. Transaksi', value: peminjaman.nomorPeminjaman, bold: true },
+    { label: 'Tanggal Pinjam', value: peminjaman.tanggalPinjam },
+    { label: 'Jatuh Tempo', value: peminjaman.tanggalJatuhTempo, bold: true, rose: true },
+    { label: 'Peminjam', value: peminjaman.namaAnggota, bold: true },
+    {
+      label: 'No. Anggota / NIS',
+      value: `${peminjaman.nomorAnggota} (${peminjaman.nisNip || '-'})`,
+    },
+    { label: 'Kelas', value: peminjaman.kelas || '-' },
+    { label: 'Petugas', value: peminjaman.petugasNama || settings.pustakawan || 'Petugas' },
   ];
 
-  let y = 180;
-  rows.forEach(([label, val]) => {
-    ctx.fillStyle = '#64748b';
-    ctx.font = '13px monospace';
-    ctx.fillText(label, 38, y);
-
-    ctx.fillStyle = label === 'Jatuh Tempo' ? '#be123c' : '#0f172a';
-    ctx.font = 'bold 13px monospace';
-    ctx.textAlign = 'right';
-    ctx.fillText(String(val), width - 38, y);
+  metaRows.forEach((row) => {
     ctx.textAlign = 'left';
-    y += 24;
+    ctx.fillStyle = row.rose ? '#be123c' : '#475569';
+    ctx.font = `${row.rose ? '700' : '400'} 10px ${RECEIPT_MONO_FONT}`;
+    ctx.fillText(row.label, padX, y);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = row.rose ? '#be123c' : '#0f172a';
+    ctx.font = `${row.bold || row.rose ? '700' : '400'} 10px ${RECEIPT_MONO_FONT}`;
+    let valText = String(row.value || '-');
+    const maxValW = innerW * 0.62;
+    while (valText.length > 4 && ctx.measureText(valText).width > maxValW) {
+      valText = valText.slice(0, -2) + '…';
+    }
+    ctx.fillText(valText, logicalW - padX, y);
+    y += 15.5;
   });
 
-  // Divider
-  ctx.strokeStyle = '#94a3b8';
-  ctx.setLineDash([6, 4]);
-  ctx.beginPath();
-  ctx.moveTo(32, y);
-  ctx.lineTo(width - 32, y);
-  ctx.stroke();
-  ctx.setLineDash([]);
+  y += 5;
+  drawDashedDivider(y);
+  y += 10;
 
-  y += 26;
+  // --- BOOK LIST ---
+  ctx.textAlign = 'left';
   ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 13px sans-serif';
-  ctx.fillText(`DAFTAR BUKU DIPINJAM (${peminjaman.items.length} EKSEMPLAR):`, 38, y);
-  y += 18;
+  ctx.font = `700 10px ${RECEIPT_MONO_FONT}`;
+  ctx.fillText(`DAFTAR BUKU DIPINJAM (${peminjaman.items.length})`, padX, y);
+  y += 16;
 
-  peminjaman.items.forEach((item, idx) => {
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(36, y, width - 72, 42);
-    ctx.strokeStyle = '#e2e8f0';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(36, y, width - 72, 42);
-
+  itemWrapped.forEach(({ item, titleLines }) => {
+    ctx.textAlign = 'left';
     ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 13px sans-serif';
-    const cleanTitle = item.judul.length > 48 ? item.judul.slice(0, 48) + '...' : item.judul;
-    ctx.fillText(`${idx + 1}. ${cleanTitle}`, 46, y + 18);
+    ctx.font = `700 10px ${RECEIPT_MONO_FONT}`;
+    titleLines.forEach((line) => {
+      ctx.fillText(line, padX, y);
+      y += 13;
+    });
 
     ctx.fillStyle = '#475569';
-    ctx.font = '11px monospace';
-    ctx.fillText(`Barcode: ${item.barcode}`, 46, y + 35);
+    ctx.font = `400 9px ${RECEIPT_MONO_FONT}`;
+    ctx.fillText(`Barcode: ${item.barcode}`, padX, y + 1);
 
-    ctx.fillStyle = '#047857';
-    ctx.font = 'bold 11px monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(`[${item.status}]`, width - 46, y + 35);
+    ctx.fillStyle = '#047857';
+    ctx.font = `600 9px ${RECEIPT_MONO_FONT}`;
+    ctx.fillText(`[${item.status}]`, logicalW - padX, y + 1);
     ctx.textAlign = 'left';
-
-    y += itemHeight;
+    y += 20;
   });
 
-  // Barcode
-  const bcCanvas = generateBarcodeCanvas(peminjaman.nomorPeminjaman);
-  ctx.drawImage(bcCanvas, (width - bcCanvas.width) / 2, y + 6);
+  drawDashedDivider(y);
+  y += 8;
 
-  y += 88;
+  // --- BARCODE ---
+  const bcCanvas = document.createElement('canvas');
+  try {
+    JsBarcode(bcCanvas, peminjaman.nomorPeminjaman || '00000', {
+      format: 'CODE128',
+      width: 2.2,
+      height: 54,
+      fontSize: 18,
+      displayValue: true,
+      margin: 4,
+      background: '#ffffff',
+      lineColor: '#0f172a',
+    });
+  } catch {
+    // Fallback handled below
+  }
+  if (bcCanvas.width > 0 && bcCanvas.height > 0) {
+    const drawH = 44;
+    const drawW = Math.min(innerW - 8, (bcCanvas.width / bcCanvas.height) * drawH);
+    ctx.drawImage(bcCanvas, (logicalW - drawW) / 2, y, drawW, drawH);
+  }
+  y += 52;
+
+  drawDashedDivider(y);
+  y += 10;
+
+  // --- FOOTER ---
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#475569';
-  ctx.font = '11px sans-serif';
-  ctx.fillText('Harap kembalikan buku tepat waktu sebelum tanggal jatuh tempo.', width / 2, y);
-  ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 12px sans-serif';
-  ctx.fillText(
-    `Denda Keterlambatan: Rp${(settings.tarifDendaPerHari || 1000).toLocaleString('id-ID')} / hari / buku`,
-    width / 2,
-    y + 18
-  );
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '10px monospace';
-  ctx.fillText(`Dicetak: ${new Date().toLocaleString('id-ID')}`, width / 2, y + 36);
+  ctx.fillStyle = '#64748b';
+  ctx.font = `400 9px ${RECEIPT_MONO_FONT}`;
+  footerNoteLines.forEach((line) => {
+    ctx.fillText(line, logicalW / 2, y);
+    y += 12;
+  });
 
+  y += 4;
+  ctx.fillStyle = '#1e293b';
+  ctx.font = `700 9.5px ${RECEIPT_MONO_FONT}`;
+  ctx.fillText(
+    `Denda Rp${(settings.tarifDendaPerHari || 1000).toLocaleString('id-ID')} / hari / buku`,
+    logicalW / 2,
+    y
+  );
+  y += 16;
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = `400 8px ${RECEIPT_MONO_FONT}`;
+  ctx.fillText(`Dicetak: ${new Date().toLocaleString('id-ID')}`, logicalW / 2, y);
+
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Render and download Bukti Peminjaman Slip as high-resolution PNG (identical to Print & Preview)
+ */
+export async function downloadLoanReceiptPng(peminjaman: Peminjaman, settings: Settings) {
+  const dataUrl = renderLoanReceiptDataUrl(peminjaman, settings);
+  if (!dataUrl) return;
   triggerDataUrlDownload(
-    canvas.toDataURL('image/png'),
+    dataUrl,
     `Bukti_Peminjaman_${peminjaman.nomorPeminjaman}_${peminjaman.namaAnggota.replace(/\s+/g, '_')}.png`
   );
 }
 
 /**
- * Render and download Bukti Pengembalian Slip as high-resolution PNG
+ * Print Bukti Peminjaman Slip using the exact same high-DPI canvas image as downloadLoanReceiptPng
  */
-export async function downloadReturnReceiptPng(pengembalian: Pengembalian, settings: Settings) {
-  const width = 640;
-  const height = 560;
+export function printLoanReceiptIdentical(peminjaman: Peminjaman, settings: Settings) {
+  const dataUrl = renderLoanReceiptDataUrl(peminjaman, settings);
+  if (!dataUrl) return;
+  printReceiptImageDataUrl(dataUrl, 80, `Bukti_Peminjaman_${peminjaman.nomorPeminjaman}`);
+}
+
+/**
+ * Shared high-DPI renderer for Bukti Pengembalian Slip (80mm thermal style).
+ * Matches <BuktiPengembalianSlip /> 100% so Preview, Unduh PNG, and Cetak Struk are identical.
+ */
+export function renderReturnReceiptDataUrl(
+  pengembalian: Pengembalian,
+  settings: Settings
+): string {
+  const scale = 3;
+  const logicalW = 302;
+  const padX = 16;
+  const padY = 16;
+  const innerW = logicalW - padX * 2;
+
+  const hasDenda = pengembalian.totalDenda > 0;
+  const logicalH = hasDenda ? 364 : 338;
 
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = logicalW * scale;
+  canvas.height = logicalH * scale;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  if (!ctx) return '';
+
+  ctx.scale(scale, scale);
 
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, width, height);
+  ctx.fillRect(0, 0, logicalW, logicalH);
 
   ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(12, 12, width - 24, height - 24);
+  ctx.lineWidth = 1;
+  ctx.strokeRect(0.5, 0.5, logicalW - 1, logicalH - 1);
 
-  // Header
-  ctx.fillStyle = '#065f46';
-  ctx.fillRect(12, 12, width - 24, 90);
+  const drawDashedDivider = (yPos: number) => {
+    ctx.save();
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(padX, yPos);
+    ctx.lineTo(logicalW - padX, yPos);
+    ctx.stroke();
+    ctx.restore();
+  };
 
-  ctx.fillStyle = '#ffffff';
+  let y = padY;
   ctx.textAlign = 'center';
-  ctx.font = 'bold 20px sans-serif';
-  ctx.fillText((settings.namaSekolah || 'SMA NEGERI 1 KUDUS').toUpperCase(), width / 2, 46);
-  ctx.fillStyle = '#a7f3d0';
-  ctx.font = 'bold 15px sans-serif';
-  ctx.fillText('STRUK BUKTI PENGEMBALIAN BUKU', width / 2, 70);
-  ctx.fillStyle = '#ecfdf5';
-  ctx.font = '11px sans-serif';
-  ctx.fillText(settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus', width / 2, 90);
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#0f172a';
+  ctx.font = `800 13px ${RECEIPT_MONO_FONT}`;
+  ctx.fillText((settings.namaSekolah || 'SMA NEGERI 1 KUDUS').toUpperCase(), logicalW / 2, y);
+  y += 17;
 
-  const rows = [
-    ['No. Pengembalian', pengembalian.nomorPengembalian],
-    ['Tanggal Kembali', pengembalian.tanggalKembali],
-    ['Nama Peminjam', pengembalian.namaAnggota],
-    ['Judul Buku', pengembalian.judulBuku.slice(0, 38)],
-    ['Barcode Eksemplar', pengembalian.barcode],
-    ['Kondisi Buku', pengembalian.kondisiBuku],
-    ['Keterlambatan', `${pengembalian.keterlambatanHari} Hari`],
-    ['Total Denda', `Rp${pengembalian.totalDenda.toLocaleString('id-ID')}`],
-    ['Petugas Penerima', pengembalian.petugasNama || settings.pustakawan || 'Petugas'],
+  ctx.fillStyle = '#065f46';
+  ctx.font = `700 11px ${RECEIPT_MONO_FONT}`;
+  ctx.fillText('BUKTI PENGEMBALIAN BUKU', logicalW / 2, y);
+  y += 15;
+
+  ctx.fillStyle = '#475569';
+  ctx.font = `400 9px ${RECEIPT_MONO_FONT}`;
+  ctx.fillText(settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus', logicalW / 2, y);
+  y += 16;
+
+  drawDashedDivider(y);
+  y += 10;
+
+  const rows: Array<{ label: string; value: string; bold?: boolean; rose?: boolean }> = [
+    { label: 'No. Pengembalian', value: pengembalian.nomorPengembalian, bold: true },
+    { label: 'Tanggal Kembali', value: pengembalian.tanggalKembali },
+    { label: 'Peminjam', value: pengembalian.namaAnggota, bold: true },
+    { label: 'Buku', value: pengembalian.judulBuku, bold: true },
+    { label: 'Barcode', value: pengembalian.barcode },
+    { label: 'Kondisi Buku', value: pengembalian.kondisiBuku, bold: true },
+    {
+      label: 'Keterlambatan',
+      value: `${pengembalian.keterlambatanHari} hari`,
+      bold: pengembalian.keterlambatanHari > 0,
+      rose: pengembalian.keterlambatanHari > 0,
+    },
   ];
 
-  let y = 140;
-  ctx.textAlign = 'left';
-  rows.forEach(([label, val]) => {
-    ctx.fillStyle = '#64748b';
-    ctx.font = '13px monospace';
-    ctx.fillText(label, 38, y);
-
-    ctx.fillStyle =
-      label === 'Total Denda' && pengembalian.totalDenda > 0
-        ? '#be123c'
-        : label === 'Kondisi Buku'
-        ? '#047857'
-        : '#0f172a';
-    ctx.font = 'bold 13px monospace';
-    ctx.textAlign = 'right';
-    ctx.fillText(String(val), width - 38, y);
+  rows.forEach((row) => {
     ctx.textAlign = 'left';
-    y += 28;
+    ctx.fillStyle = '#475569';
+    ctx.font = `400 10px ${RECEIPT_MONO_FONT}`;
+    ctx.fillText(row.label, padX, y);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = row.rose ? '#e11d48' : '#0f172a';
+    ctx.font = `${row.bold ? '700' : '400'} 10px ${RECEIPT_MONO_FONT}`;
+    let valText = String(row.value || '-');
+    const maxValW = innerW * 0.58;
+    while (valText.length > 4 && ctx.measureText(valText).width > maxValW) {
+      valText = valText.slice(0, -2) + '…';
+    }
+    ctx.fillText(valText, logicalW - padX, y);
+    y += 17;
   });
 
-  // Barcode
-  const bcCanvas = generateBarcodeCanvas(pengembalian.nomorPengembalian);
-  ctx.drawImage(bcCanvas, (width - bcCanvas.width) / 2, y + 10);
+  if (hasDenda) {
+    ctx.fillStyle = '#fff1f2';
+    ctx.fillRect(padX, y, innerW, 20);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#be123c';
+    ctx.font = `700 10px ${RECEIPT_MONO_FONT}`;
+    ctx.fillText('Total Denda', padX + 5, y + 5);
+    ctx.textAlign = 'right';
+    ctx.fillText(`Rp${pengembalian.totalDenda.toLocaleString('id-ID')}`, logicalW - padX - 5, y + 5);
+    y += 26;
+  }
 
-  y += 95;
+  y += 4;
+  drawDashedDivider(y);
+  y += 8;
+
+  const bcCanvas = document.createElement('canvas');
+  try {
+    JsBarcode(bcCanvas, pengembalian.nomorPengembalian || '00000', {
+      format: 'CODE128',
+      width: 2.2,
+      height: 54,
+      fontSize: 18,
+      displayValue: true,
+      margin: 4,
+      background: '#ffffff',
+      lineColor: '#0f172a',
+    });
+  } catch {}
+  if (bcCanvas.width > 0 && bcCanvas.height > 0) {
+    const drawH = 44;
+    const drawW = Math.min(innerW - 8, (bcCanvas.width / bcCanvas.height) * drawH);
+    ctx.drawImage(bcCanvas, (logicalW - drawW) / 2, y, drawW, drawH);
+  }
+  y += 52;
+
+  drawDashedDivider(y);
+  y += 10;
+
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#047857';
-  ctx.font = 'bold 12px sans-serif';
-  ctx.fillText('Terima kasih telah menjaga dan mengembalikan koleksi perpustakaan.', width / 2, y);
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '10px monospace';
-  ctx.fillText(`Dicetak: ${new Date().toLocaleString('id-ID')}`, width / 2, y + 22);
+  ctx.fillStyle = '#64748b';
+  ctx.font = `400 9px ${RECEIPT_MONO_FONT}`;
+  const noteLines = wrapCanvasTextLines(
+    ctx,
+    'Terima kasih telah membaca dan mengembalikan buku perpustakaan.',
+    innerW - 8
+  );
+  noteLines.forEach((line) => {
+    ctx.fillText(line, logicalW / 2, y);
+    y += 12;
+  });
+  ctx.fillText(`Petugas: ${pengembalian.petugasNama || settings.pustakawan || 'Petugas'}`, logicalW / 2, y + 4);
 
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Render and download Bukti Pengembalian Slip as high-resolution PNG (identical to Print & Preview)
+ */
+export async function downloadReturnReceiptPng(pengembalian: Pengembalian, settings: Settings) {
+  const dataUrl = renderReturnReceiptDataUrl(pengembalian, settings);
+  if (!dataUrl) return;
   triggerDataUrlDownload(
-    canvas.toDataURL('image/png'),
+    dataUrl,
     `Bukti_Pengembalian_${pengembalian.nomorPengembalian}_${pengembalian.namaAnggota.replace(/\s+/g, '_')}.png`
   );
 }
 
 /**
- * Render and download Bukti Pembayaran Denda Slip as high-resolution PNG
+ * Print Bukti Pengembalian Slip using the exact same high-DPI canvas image as downloadReturnReceiptPng
  */
-export async function downloadFineReceiptPng(denda: Denda, settings: Settings) {
-  const width = 660;
-  const height = 500;
+export function printReturnReceiptIdentical(pengembalian: Pengembalian, settings: Settings) {
+  const dataUrl = renderReturnReceiptDataUrl(pengembalian, settings);
+  if (!dataUrl) return;
+  printReceiptImageDataUrl(dataUrl, 80, `Bukti_Pengembalian_${pengembalian.nomorPengembalian}`);
+}
+
+/**
+ * Shared high-DPI renderer for Bukti Pembayaran Denda Slip (90mm official receipt).
+ * Matches <BuktiPembayaranDendaSlip /> 100% so Preview, Unduh PNG, and Cetak Struk are identical.
+ */
+export function renderFineReceiptDataUrl(denda: Denda, settings: Settings): string {
+  const scale = 3;
+  const logicalW = 340; // 90mm at 96dpi (~340px)
+  const logicalH = 330;
+  const padX = 20;
+  const padY = 18;
+  const innerW = logicalW - padX * 2;
+
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = logicalW * scale;
+  canvas.height = logicalH * scale;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  if (!ctx) return '';
+
+  ctx.scale(scale, scale);
 
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, width, height);
+  ctx.fillRect(0, 0, logicalW, logicalH);
 
   ctx.strokeStyle = '#1e293b';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(14, 14, width - 28, height - 28);
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, logicalW - 2, logicalH - 2);
 
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(14, 14, width - 28, 86);
-
-  ctx.fillStyle = '#ffffff';
+  let y = padY;
   ctx.textAlign = 'center';
-  ctx.font = 'bold 19px sans-serif';
-  ctx.fillText((settings.namaSekolah || 'SMA NEGERI 1 KUDUS').toUpperCase(), width / 2, 46);
-  ctx.fillStyle = '#fcd34d';
-  ctx.font = 'bold 14px monospace';
-  ctx.fillText('KUITANSI PEMBAYARAN DENDA PERPUSTAKAAN', width / 2, 72);
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#0f172a';
+  ctx.font = `800 14px ${RECEIPT_SANS_FONT}`;
+  ctx.fillText((settings.namaSekolah || 'SMA NEGERI 1 KUDUS').toUpperCase(), logicalW / 2, y);
+  y += 18;
 
-  const rows = [
-    ['No. Kuitansi Denda', denda.nomorDenda],
-    ['Telah Terima Dari', denda.namaAnggota],
-    ['Jenis Denda', `${denda.jenisDenda} ${denda.jumlahHari > 0 ? `(${denda.jumlahHari} hari)` : ''}`],
-    ['Tanggal Pembayaran', denda.tanggalBayar || new Date().toLocaleDateString('id-ID')],
-    ['Total Tagihan Denda', `Rp${denda.besarDenda.toLocaleString('id-ID')}`],
-    ['Jumlah Dibayar', `Rp${denda.dendaDibayar.toLocaleString('id-ID')}`],
-    ['Sisa Tanggungan', `Rp${denda.sisaDenda.toLocaleString('id-ID')} (${denda.status})`],
-    ['Petugas Penerima', denda.petugasNama || settings.pustakawan || 'Petugas'],
+  ctx.fillStyle = '#1e3a8a';
+  ctx.font = `700 11.5px ${RECEIPT_SANS_FONT}`;
+  ctx.fillText(settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus', logicalW / 2, y);
+  y += 15;
+
+  ctx.fillStyle = '#475569';
+  ctx.font = `400 10px ${RECEIPT_SANS_FONT}`;
+  ctx.fillText('KUDUS - JAWA TENGAH', logicalW / 2, y);
+  y += 16;
+
+  // Black badge
+  const badgeW = 210;
+  const badgeH = 22;
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect((logicalW - badgeW) / 2, y, badgeW, badgeH);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `700 10.5px ${RECEIPT_MONO_FONT}`;
+  ctx.fillText('KUITANSI PEMBAYARAN DENDA', logicalW / 2, y + 6);
+  y += badgeH + 10;
+
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(padX, y);
+  ctx.lineTo(logicalW - padX, y);
+  ctx.stroke();
+  y += 12;
+
+  const infoRows: Array<{ label: string; value: string; mono?: boolean; bold?: boolean }> = [
+    { label: 'No. Kuitansi :', value: denda.nomorDenda, mono: true, bold: true },
+    { label: 'Telah Terima Dari :', value: denda.namaAnggota, bold: true },
+    {
+      label: 'Jenis Denda :',
+      value: `${denda.jenisDenda}${denda.jumlahHari > 0 ? ` (${denda.jumlahHari} hari)` : ''}`,
+      bold: true,
+    },
+    {
+      label: 'Tanggal Bayar :',
+      value: denda.tanggalBayar || new Date().toLocaleDateString('id-ID'),
+    },
   ];
 
-  let y = 140;
-  ctx.textAlign = 'left';
-  rows.forEach(([label, val]) => {
-    ctx.fillStyle = '#64748b';
-    ctx.font = '13px monospace';
-    ctx.fillText(label, 40, y);
-
-    ctx.fillStyle = label === 'Jumlah Dibayar' ? '#047857' : '#0f172a';
-    ctx.font = 'bold 14px monospace';
-    ctx.textAlign = 'right';
-    ctx.fillText(String(val), width - 40, y);
+  infoRows.forEach((row) => {
+    const fontFamily = row.mono ? RECEIPT_MONO_FONT : RECEIPT_SANS_FONT;
     ctx.textAlign = 'left';
-    y += 32;
+    ctx.fillStyle = '#475569';
+    ctx.font = `400 11px ${fontFamily}`;
+    ctx.fillText(row.label, padX, y);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#0f172a';
+    ctx.font = `${row.bold ? '700' : '400'} 11px ${fontFamily}`;
+    ctx.fillText(String(row.value), logicalW - padX, y);
+    y += 18;
   });
 
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#64748b';
-  ctx.font = '11px sans-serif';
-  ctx.fillText(`Kudus, ${new Date().toLocaleDateString('id-ID')} • Sah & Terverifikasi SIPERPUS SMASA`, width / 2, height - 38);
+  // Highlighted amount box
+  y += 4;
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(padX, y, innerW, 30);
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(padX, y, innerW, 30);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#1e293b';
+  ctx.font = `700 11px ${RECEIPT_MONO_FONT}`;
+  ctx.fillText('JUMLAH DIBAYAR :', padX + 10, y + 9);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#065f46';
+  ctx.font = `800 13px ${RECEIPT_MONO_FONT}`;
+  ctx.fillText(`Rp${denda.dendaDibayar.toLocaleString('id-ID')}`, logicalW - padX - 10, y + 8);
+  y += 38;
 
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#475569';
+  ctx.font = `400 10px ${RECEIPT_SANS_FONT}`;
+  ctx.fillText('Sisa Tanggungan :', padX, y);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#be123c';
+  ctx.font = `700 10px ${RECEIPT_SANS_FONT}`;
+  ctx.fillText(`Rp${denda.sisaDenda.toLocaleString('id-ID')} (${denda.status})`, logicalW - padX, y);
+  y += 20;
+
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(padX, y);
+  ctx.lineTo(logicalW - padX, y);
+  ctx.stroke();
+  y += 10;
+
+  // Signatures
+  const leftCenter = padX + innerW * 0.25;
+  const rightCenter = padX + innerW * 0.75;
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#0f172a';
+  ctx.font = `400 10px ${RECEIPT_SANS_FONT}`;
+  ctx.fillText('Pembayar,', leftCenter, y + 12);
+  ctx.fillText(`Kudus, ${new Date().toLocaleDateString('id-ID')}`, rightCenter, y);
+  ctx.fillText('Petugas Perpustakaan,', rightCenter, y + 13);
+
+  ctx.font = `600 10px ${RECEIPT_SANS_FONT}`;
+  ctx.fillText(`( ${denda.namaAnggota} )`, leftCenter, y + 52);
+  ctx.fillStyle = '#172554';
+  ctx.font = `700 10px ${RECEIPT_SANS_FONT}`;
+  ctx.fillText(`( ${denda.petugasNama || settings.pustakawan || 'Petugas'} )`, rightCenter, y + 52);
+
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Render and download Bukti Pembayaran Denda Slip as high-resolution PNG (identical to Print & Preview)
+ */
+export async function downloadFineReceiptPng(denda: Denda, settings: Settings) {
+  const dataUrl = renderFineReceiptDataUrl(denda, settings);
+  if (!dataUrl) return;
   triggerDataUrlDownload(
-    canvas.toDataURL('image/png'),
+    dataUrl,
     `Kuitansi_Denda_${denda.nomorDenda}_${denda.namaAnggota.replace(/\s+/g, '_')}.png`
   );
+}
+
+/**
+ * Print Bukti Pembayaran Denda Slip using the exact same high-DPI canvas image as downloadFineReceiptPng
+ */
+export function printFineReceiptIdentical(denda: Denda, settings: Settings) {
+  const dataUrl = renderFineReceiptDataUrl(denda, settings);
+  if (!dataUrl) return;
+  printReceiptImageDataUrl(dataUrl, 90, `Kuitansi_Denda_${denda.nomorDenda}`);
 }
 
 /**

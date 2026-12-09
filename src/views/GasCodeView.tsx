@@ -354,7 +354,7 @@ export const GasCodeView: React.FC<GasCodeViewProps> = ({ dbState }) => {
         r.judulBuku,
         r.barcode,
         r.kondisiBuku,
-        r.hariTerlambat || 0,
+        r.keterlambatanHari ?? (r as any).hariTerlambat ?? 0,
         r.totalDenda || 0,
       ]),
     },
@@ -376,7 +376,15 @@ export const GasCodeView: React.FC<GasCodeViewProps> = ({ dbState }) => {
     {
       sheetName: 'KUNJUNGAN',
       headers: ['TANGGAL', 'WAKTU', 'NO_ANGGOTA', 'NAMA', 'JENIS', 'KELAS_JABATAN', 'KEPERLUAN'],
-      data: kunjungan.map((k) => [k.tanggal, k.waktuMasuk, k.nomorAnggota || '-', k.nama, k.jenisAnggota || '-', k.kelas, k.keperluan]),
+      data: kunjungan.map((k) => [
+        k.tanggal,
+        k.waktuMasuk,
+        k.nomorAnggota || '-',
+        k.nama,
+        k.jenisPengunjung || (k as any).jenisAnggota || '-',
+        k.kelas || '-',
+        k.keperluan,
+      ]),
     },
     {
       sheetName: 'REQUEST_BUKU',
@@ -422,13 +430,13 @@ export const GasCodeView: React.FC<GasCodeViewProps> = ({ dbState }) => {
     },
     {
       sheetName: 'KATEGORI',
-      headers: ['ID', 'NAMA_KATEGORI', 'KETERANGAN'],
-      data: kategori.map((k) => [k.id, k.nama, k.keterangan || '']),
+      headers: ['ID', 'NAMA_KATEGORI', 'KODE_KETERANGAN'],
+      data: kategori.map((k) => [k.id, k.nama, k.kode || (k as any).keterangan || '-']),
     },
     {
       sheetName: 'SUBJEK',
       headers: ['ID', 'NAMA_SUBJEK', 'KODE_DDC', 'KETERANGAN'],
-      data: subjek.map((s) => [s.id, s.nama, s.kodeDdc || '-', s.keterangan || '']),
+      data: subjek.map((s) => [s.id, s.nama, s.kodeDdc || '-', (s as any).keterangan || '-']),
     },
     {
       sheetName: 'RAK_LOKASI',
@@ -443,7 +451,15 @@ export const GasCodeView: React.FC<GasCodeViewProps> = ({ dbState }) => {
     {
       sheetName: 'LOG_AKTIVITAS',
       headers: ['ID', 'WAKTU', 'USER', 'ROLE', 'MODUL', 'AKSI', 'DESKRIPSI'],
-      data: logs.map((l) => [l.id, l.timestamp, l.namaUser, l.role, l.modul, l.aksi, l.deskripsi]),
+      data: logs.map((l) => [
+        l.id,
+        l.timestamp,
+        l.userName || (l as any).namaUser || '-',
+        l.role,
+        l.modul,
+        l.aktivitas || (l as any).aksi || '-',
+        l.keterangan || (l as any).deskripsi || '-',
+      ]),
     },
   ];
 
@@ -631,8 +647,8 @@ export const GasCodeView: React.FC<GasCodeViewProps> = ({ dbState }) => {
             r.judulBuku,
             r.barcode,
             r.tanggalKembali,
-            `${r.hariTerlambat} hari`,
-            `Rp${r.totalDenda.toLocaleString('id-ID')}`,
+            `${r.keterlambatanHari ?? (r as any).hariTerlambat ?? 0} hari`,
+            `Rp${(r.totalDenda || 0).toLocaleString('id-ID')}`,
           ]);
         return { headers, rows, totalCount: pengembalian.length };
       }
@@ -667,9 +683,9 @@ export const GasCodeView: React.FC<GasCodeViewProps> = ({ dbState }) => {
           .slice(0, 50)
           .map((rb) => [
             rb.nomorRequest,
-            rb.tanggal,
+            rb.tanggal || (rb.createdAt ? rb.createdAt.split('T')[0] : '-'),
             rb.namaPengusul,
-            `${rb.jenisPemustaka} (${rb.kelasAtauJabatan || '-'})`,
+            `${rb.jenisPengusul || rb.jenisPemustaka || '-'} (${rb.kelasJabatan || rb.kelasAtauJabatan || '-'})`,
             rb.judulBuku,
             rb.pengarang || '-',
             rb.status,
@@ -761,17 +777,17 @@ export const GasCodeView: React.FC<GasCodeViewProps> = ({ dbState }) => {
         return { headers, rows, totalCount: penerbit.length };
       }
       case 'KATEGORI': {
-        const headers = ['ID Kategori', 'Nama Kategori', 'Keterangan'];
+        const headers = ['ID Kategori', 'Nama Kategori', 'Kode / Keterangan'];
         const rows = kategori
           .filter((k) => !q || k.nama.toLowerCase().includes(q))
-          .map((k) => [k.id, k.nama, k.keterangan || '-']);
+          .map((k) => [k.id, k.nama, k.kode || (k as any).keterangan || '-']);
         return { headers, rows, totalCount: kategori.length };
       }
       case 'SUBJEK': {
         const headers = ['ID Subjek', 'Nama Subjek', 'Kode DDC', 'Keterangan'];
         const rows = subjek
           .filter((s) => !q || s.nama.toLowerCase().includes(q) || (s.kodeDdc || '').toLowerCase().includes(q))
-          .map((s) => [s.id, s.nama, s.kodeDdc || '-', s.keterangan || '-']);
+          .map((s) => [s.id, s.nama, s.kodeDdc || '-', (s as any).keterangan || '-']);
         return { headers, rows, totalCount: subjek.length };
       }
       case 'RAK': {
@@ -791,9 +807,21 @@ export const GasCodeView: React.FC<GasCodeViewProps> = ({ dbState }) => {
       case 'LOGS': {
         const headers = ['Waktu', 'Pengguna', 'Role', 'Modul', 'Aksi', 'Deskripsi'];
         const rows = logs
-          .filter((l) => !q || l.deskripsi.toLowerCase().includes(q) || l.aksi.toLowerCase().includes(q))
+          .filter((l) => {
+            const desc = (l.keterangan || (l as any).deskripsi || '').toLowerCase();
+            const act = (l.aktivitas || (l as any).aksi || '').toLowerCase();
+            const uname = (l.userName || (l as any).namaUser || '').toLowerCase();
+            return !q || desc.includes(q) || act.includes(q) || uname.includes(q);
+          })
           .slice(0, 50)
-          .map((l) => [l.timestamp, l.namaUser, l.role, l.modul, l.aksi, l.deskripsi]);
+          .map((l) => [
+            l.timestamp,
+            l.userName || (l as any).namaUser || '-',
+            l.role,
+            l.modul,
+            l.aktivitas || (l as any).aksi || '-',
+            l.keterangan || (l as any).deskripsi || '-',
+          ]);
         return { headers, rows, totalCount: logs.length };
       }
     }

@@ -451,16 +451,17 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   const [error, setError] = useState('');
 
   // Local map of resolved real cover URLs (persisted in settings.ruangBacaCoverOverrides & localStorage)
+  // Server settings.ruangBacaCoverOverrides is authoritative so cleaned/removed overrides are purged from stale localStorage
   const [coverOverrides, setCoverOverrides] = useState<Record<string, string>>(() => {
+    if (settings?.ruangBacaCoverOverrides) {
+      return { ...settings.ruangBacaCoverOverrides };
+    }
     let localSaved: Record<string, string> = {};
     try {
       const raw = localStorage.getItem('smasa_ruangbaca_real_covers');
       if (raw) localSaved = JSON.parse(raw);
     } catch {}
-    return {
-      ...localSaved,
-      ...(settings?.ruangBacaCoverOverrides || {}),
-    };
+    return localSaved;
   });
 
   // Keep ref in sync to access current cover overrides without causing state setter side-effects
@@ -677,21 +678,14 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   const showSibiLink = settings?.ruangBacaTampilkanLinkSibi !== false;
   const portalUrl = settings?.ruangBacaSumberUrl || 'https://buku.kemendikdasmen.go.id/';
 
-  // Sync coverOverrides if settings.ruangBacaCoverOverrides updates from server
+  // Sync coverOverrides authoritatively when settings.ruangBacaCoverOverrides updates from server
   useEffect(() => {
     if (settings?.ruangBacaCoverOverrides) {
-      setCoverOverrides((prev) => {
-        const merged = { ...prev, ...settings.ruangBacaCoverOverrides };
-        coverOverridesRef.current = merged;
-        return merged;
-      });
+      const nextAuthoritative = { ...settings.ruangBacaCoverOverrides };
+      setCoverOverrides(nextAuthoritative);
+      coverOverridesRef.current = nextAuthoritative;
       try {
-        const currentSaved = localStorage.getItem('smasa_ruangbaca_real_covers');
-        const parsed = currentSaved ? JSON.parse(currentSaved) : {};
-        localStorage.setItem(
-          'smasa_ruangbaca_real_covers',
-          JSON.stringify({ ...parsed, ...settings.ruangBacaCoverOverrides })
-        );
+        localStorage.setItem('smasa_ruangbaca_real_covers', JSON.stringify(nextAuthoritative));
       } catch {}
     }
   }, [settings?.ruangBacaCoverOverrides]);
@@ -834,11 +828,15 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     // Built-in Koleksi Sejarah Indonesia (5 Jilid Dinamika Kebangsaan Drive + 6 Jilid Sejarah Nasional Indonesia PDF)
     const sejarahIndonesiaList: SibiBook[] = PRESET_SEJARAH_INDONESIA.filter((c) => !seenIds.has(c.id)).map((c) => {
       seenIds.add(c.id);
+      const cachedOv = coverOverrides[c.id] || '';
+      const isStaleSejarahThumb =
+        c.id.startsWith('SEJARAH-BARU-') &&
+        (cachedOv.includes('encrypted-tbn0.gstatic.com') || cachedOv.includes('awsimages.detik.net.id'));
       return {
         id: c.id,
         title: c.title,
         slug: c.id,
-        image: coverOverrides[c.id] || c.image || '',
+        image: (!isStaleSejarahThumb && cachedOv) || c.image || '',
         attachment: c.attachment,
         description: c.description || '',
         published_year: c.published_year || '2025',
@@ -2875,33 +2873,52 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                     >
                       Semua ({sejarahIndonesiaCount})
                     </button>
-                    {SEJARAH_INDONESIA_SERIES.map((ser) => (
-                      <button
-                        key={ser.id}
-                        type="button"
-                        onClick={() => {
-                          setSejarahSubSeries(ser.id);
-                          setCurrentPage(1);
-                        }}
-                        className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                          sejarahSubSeries === ser.id
-                            ? 'bg-amber-800 text-white shadow-xs'
-                            : 'bg-white text-amber-900 border border-amber-200 hover:bg-amber-100'
-                        }`}
-                      >
-                        {ser.label}
-                      </button>
-                    ))}
+                    {SEJARAH_INDONESIA_SERIES.map((ser) => {
+                      const seriesCount = combinedBooks.filter((b) =>
+                        ser.id === 'DINAMIKA_KEBANGSAAN'
+                          ? b.id.startsWith('SEJARAH-BARU-')
+                          : b.id.startsWith('SEJARAH-SNI-')
+                      ).length;
+                      return (
+                        <button
+                          key={ser.id}
+                          type="button"
+                          onClick={() => {
+                            setSejarahSubSeries(ser.id);
+                            setCurrentPage(1);
+                          }}
+                          className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                            sejarahSubSeries === ser.id
+                              ? 'bg-amber-800 text-white shadow-xs'
+                              : 'bg-white text-amber-900 border border-amber-200 hover:bg-amber-100'
+                          }`}
+                        >
+                          {ser.label} ({seriesCount})
+                        </button>
+                      );
+                    })}
                   </div>
-                  <a
-                    href={SEJARAH_DRIVE_FOLDER_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 hover:text-amber-950 underline"
-                  >
-                    <span>Folder Drive Sejarah Baru</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => loadSibiCatalog(true)}
+                      disabled={loading}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-60"
+                      title="Muat ulang & sinkronkan file PDF terbaru dari Folder Google Drive BUKU SEJARAH BARU"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+                      <span>Sinkronkan Folder Drive</span>
+                    </button>
+                    <a
+                      href={SEJARAH_DRIVE_FOLDER_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 hover:text-amber-950 underline"
+                    >
+                      <span>Buka Folder Drive</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
                 </div>
               </div>
             )}
@@ -3582,17 +3599,17 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
 
         return (
           <div
-            className="fixed inset-0 z-[70] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+            className="fixed inset-0 z-[70] bg-slate-950/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
             onClick={closeSelectedBook}
           >
             <div
-              className="bg-white rounded-3xl max-w-4xl w-full border border-slate-200 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 flex flex-col max-h-[92vh]"
+              className="bg-white rounded-t-3xl sm:rounded-3xl max-w-4xl w-full border border-slate-200 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 flex flex-col max-h-[92dvh] pb-safe"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Modal Top Header (Style matching image: Navy #182346, Book icon in gold badge, Badge + Title + Close X) */}
-              <div className="bg-[#182346] px-5 sm:px-6 py-4 text-white flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="p-2.5 bg-amber-500/10 border border-amber-400/30 rounded-xl text-amber-400 shrink-0">
+              <div className="bg-[#182346] px-4 sm:px-6 py-3.5 sm:py-4 text-white flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                  <div className="p-2 sm:p-2.5 bg-amber-500/10 border border-amber-400/30 rounded-xl text-amber-400 shrink-0">
                     <BookOpen className="w-5 h-5" />
                   </div>
                   <div className="min-w-0">
@@ -3610,22 +3627,23 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                           : "Katalog E-Book Perpustakaan Digital SMASA"}
                       </span>
                     </div>
-                    <h3 className="font-extrabold text-base sm:text-lg leading-snug line-clamp-1 text-white mt-0.5">
+                    <h3 className="font-extrabold text-sm sm:text-lg leading-snug line-clamp-1 text-white mt-0.5">
                       {selectedBook.title}
                     </h3>
                   </div>
                 </div>
                 <button
                   onClick={closeSelectedBook}
-                  className="p-1.5 text-white/70 hover:text-white rounded-xl hover:bg-white/10 transition-colors cursor-pointer shrink-0 ml-3"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center text-white/80 hover:text-white rounded-xl hover:bg-white/10 transition-colors cursor-pointer shrink-0 ml-2"
                   title="Tutup Modal"
+                  aria-label="Tutup detail buku"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
               {/* Modal Body: Two columns layout */}
-              <div className="p-5 sm:p-6 overflow-y-auto flex-1 text-xs space-y-5">
+              <div className="p-4 sm:p-6 overflow-y-auto flex-1 text-xs space-y-5">
                 <div className="flex flex-col sm:flex-row gap-6 items-start">
                   {/* Left Column: Book Cover + Cover Status + Change Cover */}
                   <div className="flex flex-col items-center sm:items-start shrink-0 w-full sm:w-auto">
@@ -4017,9 +4035,9 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
         return (
         <div className="fixed inset-0 z-[70] bg-[#0F131C] flex flex-col">
           {/* Single Sleek Distraction-Free Reader Header */}
-          <header className="bg-[#0F172A] border-b border-slate-800/90 px-3 sm:px-5 h-14 text-white flex items-center justify-between gap-3 shrink-0">
+          <header className="bg-[#0F172A] border-b border-slate-800/90 px-3 sm:px-5 min-h-[56px] py-2 text-white flex items-center justify-between gap-2 sm:gap-3 pt-safe shrink-0">
             {/* Left: Book Icon + Clean Title & Unboxed Metadata */}
-            <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
               <div className="w-8 h-8 rounded-lg bg-blue-600/20 border border-blue-500/30 text-blue-400 flex items-center justify-center shrink-0">
                 <BookOpen className="w-4 h-4" />
               </div>
@@ -4036,8 +4054,25 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
             </div>
 
             {/* Right: Compact Viewer Switcher + Clean Action Buttons */}
-            <div className="flex items-center gap-2 shrink-0">
-              {/* Segmented Viewer Mode Switcher */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {/* Mobile Compact Viewer Selector (< md) */}
+              <select
+                value={readerEngine}
+                onChange={(e) => {
+                  const next = e.target.value as 'stream' | 'native' | 'gview';
+                  setIframeErrorOccurred(false);
+                  if (next !== 'stream') setIframeLoading(true);
+                  setReaderEngine(next);
+                }}
+                aria-label="Pilih mode penampil PDF"
+                className="md:hidden h-9 px-2 rounded-lg bg-slate-800 border border-slate-700 text-slate-100 text-[11px] font-semibold max-w-[102px] cursor-pointer"
+              >
+                <option value="stream">Baca Cepat</option>
+                <option value="native">Browser PDF</option>
+                <option value="gview">{isDriveBook ? 'Drive' : 'Google'}</option>
+              </select>
+
+              {/* Desktop Segmented Viewer Mode Switcher */}
               <div className="hidden md:inline-flex items-center bg-slate-900/90 p-0.5 rounded-lg border border-slate-800 text-[11px]">
                 <button
                   type="button"
@@ -4096,10 +4131,11 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                   download={`${readingBook.title.replace(/[^a-zA-Z0-9_\-\s]/g, '_')}.pdf`}
                   target="_blank"
                   rel="noreferrer"
-                  className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  className="h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   title="Unduh file PDF ke perangkat"
+                  aria-label="Unduh PDF"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                   <span className="hidden sm:inline">Unduh PDF</span>
                 </a>
               )}
@@ -4108,7 +4144,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                 href={getOriginalReadUrl(readingBook)}
                 target="_blank"
                 rel="noreferrer"
-                className="h-8 w-8 sm:w-auto sm:px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer border border-slate-700/80 whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex h-8 w-8 sm:w-auto sm:px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold items-center justify-center gap-1.5 transition-colors cursor-pointer border border-slate-700/80 whitespace-nowrap shrink-0"
                 title="Buka sumber asli di tab baru"
                 aria-label="Buka sumber asli di tab baru"
               >
@@ -4150,11 +4186,11 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                   } catch {}
                   closeReadingBook();
                 }}
-                className="h-8 px-3 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer border border-slate-700/80 hover:border-rose-500 whitespace-nowrap shrink-0"
+                className="h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer border border-slate-700/80 hover:border-rose-500 whitespace-nowrap shrink-0"
                 title="Tutup pembaca (Esc)"
               >
-                <X className="w-3.5 h-3.5" />
-                <span>Tutup</span>
+                <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                <span className="hidden xs:inline sm:inline">Tutup</span>
               </button>
             </div>
           </header>

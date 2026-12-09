@@ -16,6 +16,9 @@ import {
   HeartHandshake,
   Brain,
   Sparkles,
+  Trophy,
+  ScrollText,
+  GraduationCap,
 } from 'lucide-react';
 import {
   extractGoogleDriveId,
@@ -545,7 +548,7 @@ export function hasRealBookCover(coverUrl?: string | null): boolean {
   if (trimmed.startsWith('data:image/svg+xml')) return false;
   if (trimmed.toLowerCase().includes('dummy')) return false;
   if (trimmed.toLowerCase().includes('placeholder')) return false;
-  if (trimmed.includes('covers.openlibrary.org/b/isbn/')) return false;
+  if (trimmed.includes('covers.openlibrary.org/b/isbn/') && !trimmed.includes('default=false')) return false;
   if (trimmed.includes('blank.gif')) return false;
   return true;
 }
@@ -613,12 +616,20 @@ export const BookCover: React.FC<BookCoverProps> = ({
     const list: string[] = [];
     const trimmed = (coverUrl || '').trim();
 
-    // Check if trimmed is a real URL (not SVG data dummy)
-    if (trimmed && !trimmed.startsWith('data:image/svg+xml') && !trimmed.includes('covers.openlibrary.org/b/isbn/')) {
+    // Check if trimmed is a real URL (not SVG data dummy or unverified blank OpenLibrary ISBN link)
+    const isUnverifiedOpenLibIsbn =
+      trimmed.includes('covers.openlibrary.org/b/isbn/') && !trimmed.includes('default=false');
+    if (trimmed && !trimmed.startsWith('data:image/svg+xml') && !isUnverifiedOpenLibIsbn) {
       const driveId = extractGoogleDriveId(trimmed);
       if (driveId) {
         list.push(getGoogleDriveThumbnailUrl(driveId));
         list.push(getGoogleDriveAlternateThumbnailUrl(driveId));
+      } else if (trimmed.includes('books.google.com/books/content')) {
+        const cleanHttps = trimmed.replace(/^http:\/\//i, 'https://').replace(/&edge=curl/gi, '');
+        if (/&zoom=1(\b|&|$)/i.test(cleanHttps)) {
+          list.push(cleanHttps.replace(/&zoom=1/i, '&zoom=2'));
+        }
+        list.push(cleanHttps);
       } else if (trimmed.includes('upload.wikimedia.org/')) {
         list.push(trimmed);
         list.push(`/api/sibi/image-raw?url=${encodeURIComponent(trimmed)}`);

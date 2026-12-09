@@ -190,7 +190,7 @@ export const ChatPustakaHub: React.FC<ChatPustakaHubProps> = ({
     const senderName = currentUser ? currentUser.nama : guestName || 'Pemustaka Tamu';
     const senderRole = currentUser ? currentUser.role : 'UMUM';
     const senderIdentityVal = currentUser
-      ? currentUser.nomorInduk || currentUser.username
+      ? currentUser.nisNip || currentUser.nip || currentUser.username
       : guestIdentity || 'Pengunjung Portal';
 
     db.sendChatMessage({
@@ -258,42 +258,42 @@ export const ChatPustakaHub: React.FC<ChatPustakaHubProps> = ({
 
   return (
     <div
-      className={`flex flex-col bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden ${
-        isModal ? 'w-full max-w-xl h-[620px] max-h-[90vh]' : 'w-full h-[650px]'
+      className={`flex flex-col bg-white shadow-2xl border border-slate-200 overflow-hidden ${
+        isModal
+          ? 'w-full sm:max-w-xl h-[82dvh] sm:h-[620px] max-h-[88dvh] rounded-t-3xl sm:rounded-2xl pb-safe'
+          : 'w-full h-[650px] rounded-2xl'
       }`}
     >
       {/* Header */}
-      <div className="bg-gradient-to-r from-blue-700 via-indigo-700 to-blue-800 text-white px-5 py-4 flex items-center justify-between shadow-md">
-        <div className="flex items-center space-x-3">
-          <div className="w-10 h-10 rounded-xl bg-white/15 backdrop-blur-sm flex items-center justify-center border border-white/20 shadow-inner">
+      <div className="bg-gradient-to-r from-blue-700 via-indigo-700 to-blue-800 text-white px-4 sm:px-5 py-3.5 sm:py-4 flex items-center justify-between gap-2 shadow-md">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/15 backdrop-blur-sm flex items-center justify-center border border-white/20 shadow-inner shrink-0">
             {activeTab === 'ai' ? (
-              <Bot className="w-6 h-6 text-cyan-300 animate-pulse" />
+              <Bot className="w-5 h-5 sm:w-6 sm:h-6 text-cyan-300" />
             ) : (
-              <MessageSquare className="w-6 h-6 text-amber-300" />
+              <MessageSquare className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300" />
             )}
           </div>
-          <div>
-            <div className="flex items-center space-x-2">
-              <h3 className="font-bold text-base tracking-wide text-white">
-                {activeTab === 'ai' ? 'AI Pustakawan SMASA' : 'Live Chat Admin Perpustakaan'}
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h3 className="font-bold text-sm sm:text-base tracking-wide text-white truncate">
+                {activeTab === 'ai' ? 'AI Pustakawan SMASA' : 'Live Chat Admin'}
               </h3>
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 mr-1.5 animate-ping"></span>
-                Online
-              </span>
             </div>
-            <p className="text-xs text-blue-100/80">
-              Perpustakaan SMA Negeri 1 Kudus • SIPERPUS
+            <p className="text-[11px] sm:text-xs text-blue-100/85 truncate">
+              Perpustakaan SMA Negeri 1 Kudus · SIPERPUS
             </p>
           </div>
         </div>
 
-        <div className="flex items-center space-x-2">
+        <div className="flex items-center shrink-0">
           {isModal && onClose && (
             <button
+              type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-blue-200 hover:text-white hover:bg-white/10 transition-colors"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-blue-100 hover:text-white hover:bg-white/15 transition-colors cursor-pointer"
               title="Tutup Jendela"
+              aria-label="Tutup jendela chat"
             >
               <X className="w-5 h-5" />
             </button>
@@ -304,32 +304,33 @@ export const ChatPustakaHub: React.FC<ChatPustakaHubProps> = ({
       {/* Tabs */}
       <div className="flex border-b border-slate-200 bg-slate-50/80 p-1.5 gap-1.5">
         <button
+          type="button"
           onClick={() => setActiveTab('ai')}
-          className={`flex-1 py-2 px-3 rounded-xl font-medium text-xs sm:text-sm flex items-center justify-center space-x-2 transition-all ${
+          className={`flex-1 min-h-[40px] py-2 px-2.5 sm:px-3 rounded-xl font-medium text-xs sm:text-sm flex items-center justify-center gap-1.5 whitespace-nowrap transition-all cursor-pointer ${
             activeTab === 'ai'
               ? 'bg-white text-blue-700 shadow-sm border border-slate-200/80 font-bold'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
           }`}
         >
-          <Sparkles className={`w-4 h-4 ${activeTab === 'ai' ? 'text-blue-600' : 'text-slate-400'}`} />
-          <span>Tanya AI Pustakawan</span>
-          <span className="px-1.5 py-0.2 rounded-md bg-blue-100 text-blue-700 text-[10px] font-semibold">
-            Instan
-          </span>
+          <Sparkles className={`w-4 h-4 shrink-0 ${activeTab === 'ai' ? 'text-blue-600' : 'text-slate-400'}`} />
+          <span>AI Pustakawan</span>
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab('admin')}
-          className={`flex-1 py-2 px-3 rounded-xl font-medium text-xs sm:text-sm flex items-center justify-center space-x-2 transition-all relative ${
+          className={`flex-1 min-h-[40px] py-2 px-2.5 sm:px-3 rounded-xl font-medium text-xs sm:text-sm flex items-center justify-center gap-1.5 whitespace-nowrap transition-all relative cursor-pointer ${
             activeTab === 'admin'
               ? 'bg-white text-blue-700 shadow-sm border border-slate-200/80 font-bold'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
           }`}
         >
-          <MessageSquare className={`w-4 h-4 ${activeTab === 'admin' ? 'text-blue-600' : 'text-slate-400'}`} />
-          <span>Hubungi Admin Staf</span>
+          <MessageSquare className={`w-4 h-4 shrink-0 ${activeTab === 'admin' ? 'text-blue-600' : 'text-slate-400'}`} />
+          <span>Admin Staf</span>
           {unreadCount > 0 && (
-            <span className="w-2 h-2 rounded-full bg-red-500 animate-ping"></span>
+            <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">
+              {unreadCount}
+            </span>
           )}
         </button>
       </div>
