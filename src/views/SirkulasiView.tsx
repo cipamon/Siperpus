@@ -29,6 +29,10 @@ import {
   Edit3,
   MessageCircle,
   Camera,
+  ChevronDown,
+  ChevronUp,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { Anggota, Buku, Denda, Eksemplar, KondisiBuku, Peminjaman, PeminjamanItem, Pengembalian, ReservasiBuku, StatusReservasiBuku } from '../types';
@@ -58,6 +62,7 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
   const isAdminOrPetugas = currentUser?.role === 'ADMIN' || currentUser?.role === 'PETUGAS';
 
   const [activeTab, setActiveTab] = useState<'pinjam' | 'kembali' | 'perpanjang' | 'denda' | 'reservasi' | 'pengingat_wa' | 'kelola_koreksi'>('pinjam');
+  const [isSubmenuCollapsed, setIsSubmenuCollapsed] = useState(false);
   const [cameraScanTarget, setCameraScanTarget] = useState<null | 'member' | 'book_loan' | 'book_return'>(null);
   const [reservasiSearch, setReservasiSearch] = useState('');
   const [reservasiStatusFilter, setReservasiStatusFilter] = useState<'ALL' | StatusReservasiBuku>('ALL');
@@ -904,23 +909,91 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
       <div className="flex flex-col lg:flex-row items-start gap-4 print:block">
         <aside
           aria-label="Submenu Sirkulasi"
-          className="w-full lg:w-64 xl:w-72 shrink-0 bg-white rounded-2xl border border-slate-200 p-2.5 lg:p-3 lg:sticky lg:top-4 no-print"
+          className={`w-full ${
+            isSubmenuCollapsed ? 'lg:w-[68px]' : 'lg:w-64 xl:w-72'
+          } shrink-0 bg-white rounded-2xl border border-slate-200 p-2.5 lg:p-3 lg:sticky lg:top-4 transition-all duration-200 no-print`}
         >
-          <div className="hidden lg:flex px-2 pb-2 mb-2 border-b border-slate-100 items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              Menu Sirkulasi
-            </span>
-            <span className="text-[11px] font-mono tabular-nums text-slate-400">
-              {isAdminOrPetugas ? '7 Menu' : '6 Menu'}
-            </span>
+          <div
+            className={`flex items-center justify-between gap-2 ${
+              isSubmenuCollapsed
+                ? 'px-1 lg:justify-center lg:pb-2 lg:mb-2 lg:border-b lg:border-slate-100'
+                : 'px-2 pb-2 mb-2 border-b border-slate-100'
+            }`}
+          >
+            <div className={`min-w-0 flex items-center gap-2 ${isSubmenuCollapsed ? 'lg:hidden' : ''}`}>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">
+                Menu Sirkulasi
+              </span>
+              {isSubmenuCollapsed ? (
+                <span className="lg:hidden text-[11px] font-semibold text-blue-600 truncate">
+                  ·{' '}
+                  {activeTab === 'pinjam'
+                    ? '1. Peminjaman'
+                    : activeTab === 'kembali'
+                    ? '2. Pengembalian'
+                    : activeTab === 'perpanjang'
+                    ? '3. Perpanjangan'
+                    : activeTab === 'denda'
+                    ? '4. Denda'
+                    : activeTab === 'reservasi'
+                    ? '5. Reservasi'
+                    : activeTab === 'pengingat_wa'
+                    ? '6. Pengingat WA'
+                    : '7. Batal & Edit Tempo'}
+                </span>
+              ) : (
+                <span className="hidden lg:inline text-[11px] font-mono tabular-nums text-slate-400">
+                  {isAdminOrPetugas ? '7 Menu' : '6 Menu'}
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsSubmenuCollapsed((prev) => !prev)}
+              aria-expanded={!isSubmenuCollapsed}
+              title={isSubmenuCollapsed ? 'Buka Submenu Sirkulasi' : 'Ciutkan Submenu Sirkulasi'}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+            >
+              <span className="hidden lg:inline-flex items-center gap-1">
+                {isSubmenuCollapsed ? (
+                  <PanelLeftOpen className="w-3.5 h-3.5" />
+                ) : (
+                  <>
+                    <PanelLeftClose className="w-3.5 h-3.5" />
+                    <span>Ciutkan</span>
+                  </>
+                )}
+              </span>
+              <span className="inline-flex lg:hidden items-center gap-1">
+                {isSubmenuCollapsed ? (
+                  <>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                    <span>Buka</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronUp className="w-3.5 h-3.5" />
+                    <span>Ciutkan</span>
+                  </>
+                )}
+              </span>
+            </button>
           </div>
 
-          <nav className="flex flex-nowrap lg:flex-col overflow-x-auto no-scrollbar touch-scroll-x gap-1.5 lg:gap-1 pb-0.5 lg:pb-0">
+          <nav
+            className={`${
+              isSubmenuCollapsed ? 'hidden lg:flex' : 'flex'
+            } flex-nowrap lg:flex-col overflow-x-auto no-scrollbar touch-scroll-x gap-1.5 lg:gap-1 pb-0.5 lg:pb-0`}
+          >
             <button
               type="button"
               onClick={() => setActiveTab('pinjam')}
               aria-current={activeTab === 'pinjam' ? 'page' : undefined}
-              className={`shrink-0 lg:w-full min-h-[42px] flex items-center gap-2 lg:gap-2.5 px-3 py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
+              title="1. Peminjaman"
+              className={`shrink-0 lg:w-full min-h-[42px] flex items-center ${
+                isSubmenuCollapsed ? 'lg:justify-center lg:px-0 px-3 gap-2 lg:gap-0' : 'gap-2 lg:gap-2.5 px-3'
+              } py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
                 activeTab === 'pinjam'
                   ? 'bg-blue-600 text-white'
                   : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 bg-slate-50/70 lg:bg-transparent border border-slate-200/70 lg:border-transparent'
@@ -933,14 +1006,19 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
               >
                 <BookDown className="w-3.5 h-3.5" />
               </span>
-              <span className="lg:flex-1 min-w-0 truncate">1. Peminjaman</span>
+              <span className={`lg:flex-1 min-w-0 truncate ${isSubmenuCollapsed ? 'lg:hidden' : ''}`}>
+                1. Peminjaman
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('kembali')}
               aria-current={activeTab === 'kembali' ? 'page' : undefined}
-              className={`shrink-0 lg:w-full min-h-[42px] flex items-center gap-2 lg:gap-2.5 px-3 py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
+              title="2. Pengembalian"
+              className={`shrink-0 lg:w-full min-h-[42px] flex items-center ${
+                isSubmenuCollapsed ? 'lg:justify-center lg:px-0 px-3 gap-2 lg:gap-0' : 'gap-2 lg:gap-2.5 px-3'
+              } py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
                 activeTab === 'kembali'
                   ? 'bg-emerald-600 text-white'
                   : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 bg-slate-50/70 lg:bg-transparent border border-slate-200/70 lg:border-transparent'
@@ -953,14 +1031,19 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
               >
                 <BookUp className="w-3.5 h-3.5" />
               </span>
-              <span className="lg:flex-1 min-w-0 truncate">2. Pengembalian</span>
+              <span className={`lg:flex-1 min-w-0 truncate ${isSubmenuCollapsed ? 'lg:hidden' : ''}`}>
+                2. Pengembalian
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('perpanjang')}
               aria-current={activeTab === 'perpanjang' ? 'page' : undefined}
-              className={`shrink-0 lg:w-full min-h-[42px] flex items-center gap-2 lg:gap-2.5 px-3 py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
+              title={`3. Perpanjangan (${activeLoansList.length})`}
+              className={`shrink-0 lg:w-full min-h-[42px] flex items-center ${
+                isSubmenuCollapsed ? 'lg:justify-center lg:px-0 px-3 gap-2 lg:gap-0' : 'gap-2 lg:gap-2.5 px-3'
+              } py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
                 activeTab === 'perpanjang'
                   ? 'bg-indigo-600 text-white'
                   : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 bg-slate-50/70 lg:bg-transparent border border-slate-200/70 lg:border-transparent'
@@ -973,9 +1056,11 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
               >
                 <RotateCw className="w-3.5 h-3.5" />
               </span>
-              <span className="lg:flex-1 min-w-0 truncate">3. Perpanjangan</span>
+              <span className={`lg:flex-1 min-w-0 truncate ${isSubmenuCollapsed ? 'lg:hidden' : ''}`}>
+                3. Perpanjangan
+              </span>
               <span
-                className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                className={`${isSubmenuCollapsed ? 'lg:hidden' : ''} text-[11px] font-mono tabular-nums shrink-0 ${
                   activeTab === 'perpanjang' ? 'text-white/90' : 'text-slate-400'
                 }`}
               >
@@ -987,7 +1072,10 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
               type="button"
               onClick={() => setActiveTab('denda')}
               aria-current={activeTab === 'denda' ? 'page' : undefined}
-              className={`shrink-0 lg:w-full min-h-[42px] flex items-center gap-2 lg:gap-2.5 px-3 py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
+              title={`4. Denda (${denda.filter((d) => d.status !== 'LUNAS').length})`}
+              className={`shrink-0 lg:w-full min-h-[42px] flex items-center ${
+                isSubmenuCollapsed ? 'lg:justify-center lg:px-0 px-3 gap-2 lg:gap-0' : 'gap-2 lg:gap-2.5 px-3'
+              } py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
                 activeTab === 'denda'
                   ? 'bg-amber-600 text-white'
                   : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 bg-slate-50/70 lg:bg-transparent border border-slate-200/70 lg:border-transparent'
@@ -1000,9 +1088,11 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
               >
                 <Coins className="w-3.5 h-3.5" />
               </span>
-              <span className="lg:flex-1 min-w-0 truncate">4. Denda</span>
+              <span className={`lg:flex-1 min-w-0 truncate ${isSubmenuCollapsed ? 'lg:hidden' : ''}`}>
+                4. Denda
+              </span>
               <span
-                className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                className={`${isSubmenuCollapsed ? 'lg:hidden' : ''} text-[11px] font-mono tabular-nums shrink-0 ${
                   activeTab === 'denda' ? 'text-white/90' : 'text-slate-400'
                 }`}
               >
@@ -1014,7 +1104,10 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
               type="button"
               onClick={() => setActiveTab('reservasi')}
               aria-current={activeTab === 'reservasi' ? 'page' : undefined}
-              className={`shrink-0 lg:w-full min-h-[42px] flex items-center gap-2 lg:gap-2.5 px-3 py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
+              title="5. Reservasi"
+              className={`shrink-0 lg:w-full min-h-[42px] flex items-center ${
+                isSubmenuCollapsed ? 'lg:justify-center lg:px-0 px-3 gap-2 lg:gap-0' : 'gap-2 lg:gap-2.5 px-3'
+              } py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
                 activeTab === 'reservasi'
                   ? 'bg-violet-600 text-white'
                   : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 bg-slate-50/70 lg:bg-transparent border border-slate-200/70 lg:border-transparent'
@@ -1027,9 +1120,11 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
               >
                 <CalendarClock className="w-3.5 h-3.5" />
               </span>
-              <span className="lg:flex-1 min-w-0 truncate">5. Reservasi</span>
+              <span className={`lg:flex-1 min-w-0 truncate ${isSubmenuCollapsed ? 'lg:hidden' : ''}`}>
+                5. Reservasi
+              </span>
               <span
-                className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                className={`${isSubmenuCollapsed ? 'lg:hidden' : ''} text-[11px] font-mono tabular-nums shrink-0 ${
                   activeTab === 'reservasi' ? 'text-white/90' : 'text-slate-400'
                 }`}
               >
@@ -1045,22 +1140,30 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
               type="button"
               onClick={() => setActiveTab('pengingat_wa')}
               aria-current={activeTab === 'pengingat_wa' ? 'page' : undefined}
-              className={`shrink-0 lg:w-full min-h-[42px] flex items-center gap-2 lg:gap-2.5 px-3 py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
+              title={`6. Pengingat WA (${overdueBorrowerCount})`}
+              className={`shrink-0 lg:w-full min-h-[42px] flex items-center ${
+                isSubmenuCollapsed ? 'lg:justify-center lg:px-0 px-3 gap-2 lg:gap-0' : 'gap-2 lg:gap-2.5 px-3'
+              } py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
                 activeTab === 'pengingat_wa'
                   ? 'bg-emerald-600 text-white'
                   : 'text-slate-700 hover:bg-emerald-50 hover:text-emerald-900 bg-emerald-50/40 lg:bg-transparent border border-emerald-200/70 lg:border-transparent'
               }`}
             >
               <span
-                className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
+                className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 relative ${
                   activeTab === 'pengingat_wa' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-700'
                 }`}
               >
                 <MessageCircle className="w-3.5 h-3.5" />
+                {isSubmenuCollapsed && overdueBorrowerCount > 0 && (
+                  <span className="hidden lg:block absolute -top-1 -right-1 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white" />
+                )}
               </span>
-              <span className="lg:flex-1 min-w-0 truncate">6. Pengingat WA</span>
+              <span className={`lg:flex-1 min-w-0 truncate ${isSubmenuCollapsed ? 'lg:hidden' : ''}`}>
+                6. Pengingat WA
+              </span>
               <span
-                className={`text-[11px] font-mono tabular-nums shrink-0 px-1.5 py-0.5 rounded-full ${
+                className={`${isSubmenuCollapsed ? 'lg:hidden' : ''} text-[11px] font-mono tabular-nums shrink-0 px-1.5 py-0.5 rounded-full ${
                   activeTab === 'pengingat_wa'
                     ? 'bg-white/20 text-white'
                     : overdueBorrowerCount > 0
@@ -1077,14 +1180,21 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
                 type="button"
                 onClick={() => setActiveTab('kelola_koreksi')}
                 aria-current={activeTab === 'kelola_koreksi' ? 'page' : undefined}
-                className={`shrink-0 lg:w-full min-h-[42px] flex items-center lg:items-start gap-2 lg:gap-2.5 px-3 py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
+                title="7. Batal & Edit Tempo (Admin / Petugas)"
+                className={`shrink-0 lg:w-full min-h-[42px] flex items-center ${
+                  isSubmenuCollapsed
+                    ? 'lg:justify-center lg:px-0 px-3 gap-2 lg:gap-0'
+                    : 'lg:items-start gap-2 lg:gap-2.5 px-3'
+                } py-2 lg:py-2.5 rounded-xl text-left text-xs font-semibold whitespace-nowrap lg:whitespace-normal transition-colors cursor-pointer ${
                   activeTab === 'kelola_koreksi'
                     ? 'bg-rose-600 text-white'
                     : 'bg-rose-50/70 text-rose-800 hover:bg-rose-100 border border-rose-200/80'
                 }`}
               >
                 <span
-                  className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 lg:mt-0.5 ${
+                  className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
+                    isSubmenuCollapsed ? '' : 'lg:mt-0.5'
+                  } ${
                     activeTab === 'kelola_koreksi'
                       ? 'bg-white/20 text-white'
                       : 'bg-rose-100 text-rose-700'
@@ -1092,7 +1202,7 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
                 >
                   <CalendarClock className="w-3.5 h-3.5" />
                 </span>
-                <span className="lg:flex-1 min-w-0 leading-snug">
+                <span className={`lg:flex-1 min-w-0 leading-snug ${isSubmenuCollapsed ? 'lg:hidden' : ''}`}>
                   <span className="block">7. Batal &amp; Edit Tempo</span>
                   <span
                     className={`hidden lg:block text-[10px] font-medium mt-0.5 ${

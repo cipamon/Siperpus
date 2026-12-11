@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Menu, ExternalLink, KeyRound, Bell, CheckCircle2, Cloud, RefreshCw, Palette, Check } from 'lucide-react';
+import { Menu, ExternalLink, KeyRound, Bell, CheckCircle2, Cloud, RefreshCw } from 'lucide-react';
 import { Settings, User, UserRole, ReservasiBuku } from '../types';
 import { db } from '../services/db';
 import {
   DASHBOARD_THEMES,
-  DashboardThemeId,
   DashboardThemePreset,
 } from '../utils/dashboardTheme';
 
@@ -22,7 +21,6 @@ interface TopbarProps {
   onOpenDatabaseCheck?: () => void;
   onOpenChangePassword?: () => void;
   theme?: DashboardThemePreset;
-  onChangeTheme?: (id: DashboardThemeId) => void;
 }
 
 export const Topbar: React.FC<TopbarProps> = ({
@@ -33,10 +31,8 @@ export const Topbar: React.FC<TopbarProps> = ({
   onGoToPublic,
   onOpenChangePassword,
   theme = DASHBOARD_THEMES[0],
-  onChangeTheme,
 }) => {
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
-  const [isThemePickerOpen, setIsThemePickerOpen] = useState(false);
   const [firestoreStatus, setFirestoreStatus] = useState(() => db.getFirestoreSyncStatus());
   const [isManualSyncing, setIsManualSyncing] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
@@ -112,128 +108,12 @@ export const Topbar: React.FC<TopbarProps> = ({
       </div>
 
       <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-        {/* Theme Palette Switcher (6 Modern 3D Themes) */}
-        {onChangeTheme && (
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setIsThemePickerOpen((prev) => !prev);
-                setIsNotificationOpen(false);
-              }}
-              style={{
-                background: theme.cardBg,
-                borderColor: theme.cardBorder,
-                color: theme.textPrimary,
-              }}
-              className="btn-3d inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap"
-              title="Pilih Tema Warna & Palet 3D"
-            >
-              <Palette className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" style={{ color: theme.primary }} />
-              <span className="hidden md:inline">Tema 3D</span>
-              <span className="hidden xs:flex sm:flex items-center -space-x-1">
-                {theme.swatches.slice(0, 3).map((sw, idx) => (
-                  <span
-                    key={idx}
-                    className="w-3 h-3 rounded-full border border-white/90 shadow-2xs"
-                    style={{ background: sw }}
-                  />
-                ))}
-              </span>
-            </button>
-
-            {isThemePickerOpen && (
-              <>
-                <div
-                  className="fixed inset-0 z-40 bg-slate-900/20 sm:bg-transparent"
-                  onClick={() => setIsThemePickerOpen(false)}
-                />
-                <div
-                  style={{
-                    background: theme.cardBg,
-                    borderColor: theme.cardBorder,
-                    boxShadow: theme.cardHoverShadow,
-                    color: theme.textPrimary,
-                  }}
-                  className="fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-14 sm:top-auto sm:mt-2 w-auto sm:w-80 max-h-[75dvh] overflow-y-auto rounded-2xl border p-3.5 z-50 text-xs space-y-2.5"
-                >
-                  <div
-                    style={{ borderColor: theme.cardBorder }}
-                    className="flex items-center justify-between pb-2 border-b"
-                  >
-                    <div>
-                      <div className="font-extrabold text-xs">Tema Palet Warna 3D</div>
-                      <div style={{ color: theme.textMuted }} className="text-[11px]">
-                        Pilih nuansa modern untuk seluruh dashboard
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-1.5">
-                    {DASHBOARD_THEMES.map((preset) => {
-                      const active = preset.id === theme.id;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => {
-                            onChangeTheme(preset.id);
-                            setIsThemePickerOpen(false);
-                          }}
-                          style={
-                            active
-                              ? {
-                                  background: preset.primarySoftBg,
-                                  borderColor: preset.primary,
-                                }
-                              : {
-                                  background: theme.surfaceSubtle,
-                                  borderColor: theme.cardBorder,
-                                }
-                          }
-                          className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border text-left transition-all cursor-pointer hover:opacity-95"
-                        >
-                          <div className="min-w-0">
-                            <div
-                              style={{ color: active ? preset.primary : theme.textPrimary }}
-                              className="font-bold text-xs flex items-center gap-1.5"
-                            >
-                              <span>{preset.name}</span>
-                              {active && <Check className="w-3.5 h-3.5 shrink-0" />}
-                            </div>
-                            <div
-                              style={{ color: theme.textMuted }}
-                              className="text-[10px] truncate mt-0.5"
-                            >
-                              {preset.subtitle}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {preset.swatches.map((hex, i) => (
-                              <span
-                                key={i}
-                                className="orb-3d w-4 h-4 rounded-full border border-white/80"
-                                style={{ background: hex }}
-                              />
-                            ))}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
         {/* Notifikasi Buku Reservasi Siap Diambil Bell */}
         <div className="relative">
           <button
             type="button"
             onClick={() => {
               setIsNotificationOpen(!isNotificationOpen);
-              setIsThemePickerOpen(false);
             }}
             style={
               readyReservations.length === 0

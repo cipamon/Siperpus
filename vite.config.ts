@@ -12,11 +12,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'favicon-perpus.png',
-          'apple-touch-icon-perpus.png',
-          'pwa-perpus-192x192.png',
-          'pwa-perpus-512x512.png',
-          'pwa-perpus-maskable-512x512.png',
+          'favicon.ico',
           'apple-touch-icon.png',
           'icon.svg',
           'pwa-192x192.png',
@@ -35,19 +31,19 @@ export default defineConfig(() => {
           scope: '/',
           icons: [
             {
-              src: '/pwa-perpus-192x192.png',
+              src: '/pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-perpus-512x512.png',
+              src: '/pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-perpus-maskable-512x512.png',
+              src: '/pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -58,7 +54,7 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
-          globPatterns: ['**/*.{html,ico,svg,woff,woff2}', 'assets/index-*.{js,css}', 'assets/vendor-react-*.js'],
+          globPatterns: ['**/*.{html,ico,svg,woff,woff2}', 'assets/index-*.{js,css}', 'assets/rolldown-runtime-*.js'],
           globIgnores: ['assets/aistudio/**', '**/*.map'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           runtimeCaching: [
@@ -140,55 +136,11 @@ export default defineConfig(() => {
         'react/jsx-runtime',
         'react/jsx-dev-runtime',
         'lucide-react',
-        'motion',
-        'motion/react',
-        'recharts',
-        'xlsx',
-        'jspdf',
-        'jspdf-autotable',
-        'jsbarcode',
-        'qrcode',
-        'html5-qrcode',
-        'firebase/app',
-        'firebase/auth',
-        'firebase/firestore',
       ],
     },
     build: {
       target: ['es2020', 'chrome87', 'edge88', 'firefox78', 'safari14'],
       chunkSizeWarningLimit: 1200,
-      rollupOptions: {
-        output: {
-          manualChunks(id) {
-            if (id.includes('node_modules')) {
-              if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
-                return 'vendor-react';
-              }
-              if (id.includes('/firebase/') || id.includes('/@firebase/')) {
-                return 'vendor-firebase';
-              }
-              if (id.includes('/recharts/') || id.includes('/d3-') || id.includes('/victory-vendor/')) {
-                return 'vendor-charts';
-              }
-              if (id.includes('/xlsx/')) {
-                return 'vendor-excel';
-              }
-              if (id.includes('/jspdf') || id.includes('/html2canvas/') || id.includes('/canvg/') || id.includes('/fflate/')) {
-                return 'vendor-pdf';
-              }
-              if (id.includes('/html5-qrcode/') || id.includes('/jsbarcode/') || id.includes('/qrcode/')) {
-                return 'vendor-codes';
-              }
-              if (id.includes('/motion/') || id.includes('/framer-motion/')) {
-                return 'vendor-motion';
-              }
-              if (id.includes('/lucide-react/')) {
-                return 'vendor-icons';
-              }
-            }
-          },
-        },
-      },
     },
     server: {
       // HMR & standalone WS are disabled in AI Studio to prevent port 24678 conflicts and WebSocket errors.

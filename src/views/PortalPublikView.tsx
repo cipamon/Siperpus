@@ -59,24 +59,21 @@ import {
 } from '../utils/embedUrlHelper';
 import { PWAInstallButton, KioskFullscreenButton } from '../components/PWAInstallButton';
 import { OpacHeroBanner } from '../components/OpacHeroBanner';
-import { PortalBerandaExtras } from '../components/PortalBerandaExtras';
-import { FasilitasLayananSection } from '../components/FasilitasLayananSection';
 import {
   KontakMedsosDisplay,
   resolveTataTertibItems,
 } from '../components/KontakMedsosLinks';
-import {
-  ExternalPortalMode,
-  INDONESIAN_LIBRARY_PORTALS,
-  WORLD_REPOSITORY_PORTALS,
-  JOURNAL_PORTALS,
-} from '../data/externalLibraries';
+import type { ExternalPortalMode } from '../data/externalLibraries';
 import { VirtualEbookItem } from '../components/BukuTerbaruShelf';
 import { PRESET_SEJARAH_INDONESIA } from '../data/sejarahIndonesiaPresets';
 import { voiceNotifier } from '../utils/voiceNotifier';
 import { lazyNamed } from '../utils/lazyWithRetry';
 
-const SyncKatalogModal = lazyNamed(() => import('../components/SyncKatalogModal'), 'SyncKatalogModal');
+// Total portal jejaring perpustakaan nasional (134) + dunia (134) + jurnal (72) tanpa memuat 153KB array saat halaman pertama dibuka
+const TOTAL_EXTERNAL_LIBRARY_PORTALS = 340;
+
+const PortalBerandaExtras = lazyNamed(() => import('../components/PortalBerandaExtras'), 'PortalBerandaExtras');
+const FasilitasLayananSection = lazyNamed(() => import('../components/FasilitasLayananSection'), 'FasilitasLayananSection');
 const BookDetailModal = lazyNamed(() => import('../components/BookDetailModal'), 'BookDetailModal');
 const BukuTamuKiosk = lazyNamed(() => import('../components/BukuTamuKiosk'), 'BukuTamuKiosk');
 const BukuTamuEmbedPanel = lazyNamed(() => import('../components/BukuTamuEmbedPanel'), 'BukuTamuEmbedPanel');
@@ -424,7 +421,6 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
 
   const [detailBuku, setDetailBuku] = useState<Buku | null>(null);
   const [selectedVirtualEbook, setSelectedVirtualEbook] = useState<VirtualEbookItem | null>(null);
-  const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [isInfoEditorOpen, setIsInfoEditorOpen] = useState(false);
   const [syncSuccessMsg, setSyncSuccessMsg] = useState('');
   const [isImportingPublicCovers, setIsImportingPublicCovers] = useState(false);
@@ -1797,11 +1793,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     Jejaring Perpus
                   </div>
                   <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug tabular-nums">
-                    {(
-                      INDONESIAN_LIBRARY_PORTALS.length +
-                      WORLD_REPOSITORY_PORTALS.length +
-                      JOURNAL_PORTALS.length
-                    ).toLocaleString('id-ID')}{' '}
+                    {TOTAL_EXTERNAL_LIBRARY_PORTALS.toLocaleString('id-ID')}{' '}
                     portal perpus nasional, dunia &amp; jurnal ilmiah.
                   </p>
                 </div>
@@ -1981,11 +1973,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     </div>
                     <div className="min-w-0">
                       <div className="text-lg sm:text-xl font-extrabold text-slate-900 group-hover:text-[#0369A1] transition-colors tabular-nums leading-tight">
-                        {(
-                          INDONESIAN_LIBRARY_PORTALS.length +
-                          WORLD_REPOSITORY_PORTALS.length +
-                          JOURNAL_PORTALS.length
-                        ).toLocaleString('id-ID')}+
+                        {TOTAL_EXTERNAL_LIBRARY_PORTALS.toLocaleString('id-ID')}+
                       </div>
                       <div className="text-xs text-slate-500 font-medium truncate">
                         Jejaring Perpus &amp; Jurnal
@@ -2414,55 +2402,57 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             </section>
 
             {/* D & E. BUKU TERPOPULER & PEMUSTAKA TERAKTIF (DUTA LITERASI) */}
-            <PortalBerandaExtras
-              buku={buku}
-              eksemplar={eksemplar}
-              pengarang={pengarang}
-              kategori={kategori}
-              peminjaman={peminjaman}
-              kunjungan={kunjungan}
-              externalVisits={combinedExternalVisits}
-              hasExternalGuestbookSource={parsedBukuTamuDataFeed.valid || isEmbedModeConfigured}
-              anggota={anggota}
-              settings={settings}
-              ebookCount={virtualEbooksForShelf.length}
-              requestBukuCount={requestBuku.length}
-              hideNoticePanel={true}
-              onSelectBook={(book) => setDetailBuku(book)}
-              onGoToOpac={() => {
-                setSearchScope('buku');
-                setActiveSection('opac');
-                const el = document.getElementById('main-portal-content');
-                if (el) el.scrollIntoView({ behavior: 'smooth' });
-              }}
-              onGoToRuangBaca={() => {
-                setSearchScope('ebook');
-                setRuangBacaInitialSource('ALL');
-                setActiveSection('ruangbaca');
-                const el = document.getElementById('main-portal-content');
-                if (el) el.scrollIntoView({ behavior: 'smooth' });
-              }}
-              onGoToBukuTamu={() => {
-                setActiveSection('bukutamu');
-                const el = document.getElementById('main-portal-content');
-                if (el) el.scrollIntoView({ behavior: 'smooth' });
-              }}
-              onGoToRequestBuku={() => {
-                setActiveSection('requestbuku');
-                const el = document.getElementById('main-portal-content');
-                if (el) el.scrollIntoView({ behavior: 'smooth' });
-              }}
-              onGoToInfo={() => {
-                setActiveSection('info');
-                const el = document.getElementById('main-portal-content');
-                if (el) el.scrollIntoView({ behavior: 'smooth' });
-              }}
-              onGoToJejaring={(mode) => {
-                setJejaringInitialMode(mode);
-                setActiveSection('jejaring');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-            />
+            <Suspense fallback={<SectionLoadingFallback />}>
+              <PortalBerandaExtras
+                buku={buku}
+                eksemplar={eksemplar}
+                pengarang={pengarang}
+                kategori={kategori}
+                peminjaman={peminjaman}
+                kunjungan={kunjungan}
+                externalVisits={combinedExternalVisits}
+                hasExternalGuestbookSource={parsedBukuTamuDataFeed.valid || isEmbedModeConfigured}
+                anggota={anggota}
+                settings={settings}
+                ebookCount={virtualEbooksForShelf.length}
+                requestBukuCount={requestBuku.length}
+                hideNoticePanel={true}
+                onSelectBook={(book) => setDetailBuku(book)}
+                onGoToOpac={() => {
+                  setSearchScope('buku');
+                  setActiveSection('opac');
+                  const el = document.getElementById('main-portal-content');
+                  if (el) el.scrollIntoView({ behavior: 'smooth' });
+                }}
+                onGoToRuangBaca={() => {
+                  setSearchScope('ebook');
+                  setRuangBacaInitialSource('ALL');
+                  setActiveSection('ruangbaca');
+                  const el = document.getElementById('main-portal-content');
+                  if (el) el.scrollIntoView({ behavior: 'smooth' });
+                }}
+                onGoToBukuTamu={() => {
+                  setActiveSection('bukutamu');
+                  const el = document.getElementById('main-portal-content');
+                  if (el) el.scrollIntoView({ behavior: 'smooth' });
+                }}
+                onGoToRequestBuku={() => {
+                  setActiveSection('requestbuku');
+                  const el = document.getElementById('main-portal-content');
+                  if (el) el.scrollIntoView({ behavior: 'smooth' });
+                }}
+                onGoToInfo={() => {
+                  setActiveSection('info');
+                  const el = document.getElementById('main-portal-content');
+                  if (el) el.scrollIntoView({ behavior: 'smooth' });
+                }}
+                onGoToJejaring={(mode) => {
+                  setJejaringInitialMode(mode);
+                  setActiveSection('jejaring');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              />
+            </Suspense>
           </div>
         )}
 
@@ -3658,36 +3648,38 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             </div>
 
             {/* Fasilitas & Layanan Unggulan, Sarana Penunjang, dan Program Literasi Lengkap */}
-            <FasilitasLayananSection
-              schoolName={settings.namaSekolah || 'SMA Negeri 1 Kudus'}
-              maxLoanBooks={settings.maksimalBukuPinjam || 3}
-              loanDays={settings.lamaPeminjamanHari || 7}
-              variant="full"
-              onGoToOpac={() => {
-                setSearchScope('buku');
-                setActiveSection('opac');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              onGoToRuangBaca={() => {
-                setSearchScope('ebook');
-                setRuangBacaInitialSource('ALL');
-                setActiveSection('ruangbaca');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              onGoToBukuTamu={() => {
-                setActiveSection('bukutamu');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              onGoToRequestBuku={() => {
-                setActiveSection('requestbuku');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              onGoToJejaring={() => {
-                setJejaringInitialMode('nasional');
-                setActiveSection('jejaring');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-            />
+            <Suspense fallback={<SectionLoadingFallback />}>
+              <FasilitasLayananSection
+                schoolName={settings.namaSekolah || 'SMA Negeri 1 Kudus'}
+                maxLoanBooks={settings.maksimalBukuPinjam || 3}
+                loanDays={settings.lamaPeminjamanHari || 7}
+                variant="full"
+                onGoToOpac={() => {
+                  setSearchScope('buku');
+                  setActiveSection('opac');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onGoToRuangBaca={() => {
+                  setSearchScope('ebook');
+                  setRuangBacaInitialSource('ALL');
+                  setActiveSection('ruangbaca');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onGoToBukuTamu={() => {
+                  setActiveSection('bukutamu');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onGoToRequestBuku={() => {
+                  setActiveSection('requestbuku');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onGoToJejaring={() => {
+                  setJejaringInitialMode('nasional');
+                  setActiveSection('jejaring');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              />
+            </Suspense>
           </div>
         )}
 
@@ -3767,20 +3759,6 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               description: selectedVirtualEbook.description || '',
             }}
             onCloseModalOnly={() => setSelectedVirtualEbook(null)}
-          />
-        </Suspense>
-      )}
-
-      {/* Sync Katalog Modal */}
-      {isSyncModalOpen && (
-        <Suspense fallback={null}>
-          <SyncKatalogModal
-            isOpen={isSyncModalOpen}
-            onClose={() => setIsSyncModalOpen(false)}
-            onSuccess={(msg) => {
-              setSyncSuccessMsg(msg);
-              setTimeout(() => setSyncSuccessMsg(''), 6000);
-            }}
           />
         </Suspense>
       )}

@@ -15,7 +15,6 @@ import {
   Check,
 } from 'lucide-react';
 import { CustomEbookRuangBaca } from '../types';
-import { PRESET_EBOOK_SUNNAH_ALL } from '../data/ebookSunnahPresets';
 
 interface RuangBacaAutoSyncModalProps {
   isOpen: boolean;
@@ -399,38 +398,6 @@ export const RuangBacaAutoSyncModal: React.FC<RuangBacaAutoSyncModalProps> = ({
             </span>
 
             <div className="grid grid-cols-1 gap-3">
-              {/* Package Ebook Sunnah (20 Kategori, 150 E-Book) */}
-              <div className="p-4 bg-gradient-to-r from-emerald-50 to-teal-50 border-2 border-emerald-300 hover:border-emerald-400 rounded-2xl shadow-xs transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-black uppercase tracking-wider">
-                      🕌 150 E-Book Islami
-                    </span>
-                    <span className="text-[10px] font-bold text-emerald-900 bg-emerald-200/80 px-2 py-0.5 rounded-md">
-                      20 Kategori: Aqidah, Fiqih, Hadits, Al-Qur'an, Sirah, dll.
-                    </span>
-                  </div>
-                  <h5 className="font-black text-sm text-slate-900">
-                    Paket E-Book Ebook Sunnah (ebooksunnah.com/categories)
-                  </h5>
-                  <p className="text-[11px] text-slate-600">
-                    Koleksi e-book &amp; kitab digital PDF lengkap dengan cover asli dan tautan baca langsung dari repositori Ebook Sunnah.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleImportPreset('Koleksi Lengkap Ebook Sunnah (20 Kategori)', PRESET_EBOOK_SUNNAH_ALL)
-                  }
-                  className="px-4 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl font-black text-xs shrink-0 shadow-xs cursor-pointer flex items-center justify-center gap-1.5 transition-all"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>
-                    {importedPresetName === 'Koleksi Lengkap Ebook Sunnah (20 Kategori)' ? 'Tersimpan!' : 'Pasang Koleksi'}
-                  </span>
-                </button>
-              </div>
-
               {/* Package 1: Kurikulum Merdeka Lengkap */}
               <div className="p-4 bg-white border border-slate-200 hover:border-teal-400 rounded-2xl shadow-xs transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1">

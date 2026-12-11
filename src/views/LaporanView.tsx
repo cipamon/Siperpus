@@ -25,6 +25,10 @@ import {
   Loader2,
   Trophy,
   Check,
+  ChevronDown,
+  ChevronUp,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { Anggota, PejabatPenandatangan } from '../types';
@@ -118,6 +122,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
   const { buku, eksemplar, anggota, peminjaman, pengembalian, denda, kunjungan, settings, kategori, pengarang, penerbit, rak } = dbState;
 
   const [reportType, setReportType] = useState<ReportType>('peminjaman');
+  const [isSubmenuCollapsed, setIsSubmenuCollapsed] = useState(false);
 
   const today = new Date();
   const todayStr = today.toISOString().split('T')[0];
@@ -1166,21 +1171,73 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
 
   return (
     <div className="flex flex-col lg:flex-row items-start gap-4 print:block">
-      {/* Submenu Laporan & Statistik (Sisi Kiri, Tampil Semua Tanpa Gulir Horizontal) */}
+      {/* Submenu Laporan & Statistik (Dapat Diciutkan) */}
       <aside
         aria-label="Submenu Laporan & Statistik"
-        className="w-full lg:w-64 xl:w-68 shrink-0 bg-white rounded-2xl border border-slate-200 p-3 lg:sticky lg:top-4 no-print"
+        className={`w-full ${
+          isSubmenuCollapsed ? 'lg:w-[68px]' : 'lg:w-64 xl:w-68'
+        } shrink-0 bg-white rounded-2xl border border-slate-200 p-3 lg:sticky lg:top-4 transition-all duration-200 no-print`}
       >
-        <div className="px-2 pb-2 mb-2 border-b border-slate-100 flex items-center justify-between">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-            Jenis Laporan
-          </span>
-          <span className="text-[11px] font-mono tabular-nums text-slate-400">
-            10 Laporan
-          </span>
+        <div
+          className={`flex items-center justify-between gap-2 ${
+            isSubmenuCollapsed
+              ? 'px-1 lg:justify-center lg:pb-2 lg:mb-2 lg:border-b lg:border-slate-100'
+              : 'px-2 pb-2 mb-2 border-b border-slate-100'
+          }`}
+        >
+          <div className={`min-w-0 flex items-center gap-2 ${isSubmenuCollapsed ? 'lg:hidden' : ''}`}>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">
+              Jenis Laporan
+            </span>
+            {isSubmenuCollapsed ? (
+              <span className="lg:hidden text-[11px] font-semibold text-blue-600 truncate">
+                · {reportTitle}
+              </span>
+            ) : (
+              <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                10
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setIsSubmenuCollapsed((prev) => !prev)}
+            aria-expanded={!isSubmenuCollapsed}
+            title={isSubmenuCollapsed ? 'Buka Submenu Laporan' : 'Ciutkan Submenu Laporan'}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+          >
+            <span className="hidden lg:inline-flex items-center gap-1">
+              {isSubmenuCollapsed ? (
+                <PanelLeftOpen className="w-3.5 h-3.5" />
+              ) : (
+                <>
+                  <PanelLeftClose className="w-3.5 h-3.5" />
+                  <span>Ciutkan</span>
+                </>
+              )}
+            </span>
+            <span className="inline-flex lg:hidden items-center gap-1">
+              {isSubmenuCollapsed ? (
+                <>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                  <span>Buka</span>
+                </>
+              ) : (
+                <>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                  <span>Ciutkan</span>
+                </>
+              )}
+            </span>
+          </button>
         </div>
 
-        <nav className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-1 gap-1.5 lg:gap-1">
+        <nav
+          className={`${
+            isSubmenuCollapsed ? 'hidden lg:grid' : 'grid'
+          } grid-cols-2 sm:grid-cols-3 lg:grid-cols-1 gap-1.5 lg:gap-1`}
+        >
           {[
             { key: 'peminjaman', label: '1. Peminjaman Buku', icon: <ArrowLeftRight className="w-3.5 h-3.5" /> },
             { key: 'pengembalian', label: '2. Pengembalian & Denda', icon: <ArrowLeftRight className="w-3.5 h-3.5 rotate-180" /> },
@@ -1198,6 +1255,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
               <button
                 key={item.key}
                 type="button"
+                title={item.label}
                 onClick={() => {
                   setReportType(item.key as ReportType);
                   setSubFilter('ALL');
@@ -1205,7 +1263,11 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                   setActiveReaderKelas('ALL');
                 }}
                 aria-current={isActive ? 'page' : undefined}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
+                className={`w-full flex items-center ${
+                  isSubmenuCollapsed
+                    ? 'lg:justify-center lg:px-0 px-3 gap-2.5 lg:gap-0'
+                    : 'gap-2.5 px-3'
+                } py-2.5 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
                   isActive
                     ? 'bg-blue-600 text-white'
                     : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 bg-slate-50/70 lg:bg-transparent border border-slate-200/70 lg:border-transparent'
@@ -1218,7 +1280,9 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                 >
                   {item.icon}
                 </span>
-                <span className="truncate whitespace-nowrap">{item.label}</span>
+                <span className={`truncate whitespace-nowrap ${isSubmenuCollapsed ? 'lg:hidden' : ''}`}>
+                  {item.label}
+                </span>
               </button>
             );
           })}

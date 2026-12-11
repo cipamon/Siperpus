@@ -37,6 +37,10 @@ import {
   MapPin,
   Phone,
   FileCheck2,
+  ChevronDown,
+  ChevronRight,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import { DatabaseState, db, formatMasaBerlakuDisplay } from '../services/db';
 import { User, Anggota, Buku, Eksemplar, Peminjaman, PeminjamanItem, UserRole, Settings } from '../types';
@@ -102,8 +106,34 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
   // Active tab state - default to themed Dashboard Pemustaka
   const [activeTab, setActiveTab] = useState<MandiriTab>('dashboard');
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
-  const [isThemePickerOpen, setIsThemePickerOpen] = useState(false);
+  const [isDesktopCollapsed, setIsDesktopCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('siperpus_member_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
+
+  const toggleDesktopSidebar = () => {
+    setIsDesktopCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('siperpus_member_sidebar_collapsed', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const toggleGroupCollapse = (groupName: string) => {
+    setCollapsedGroups((prev) => ({
+      ...prev,
+      [groupName]: !prev[groupName],
+    }));
+  };
 
   const handleSelectTab = (tab: MandiriTab) => {
     setActiveTab(tab);
@@ -970,14 +1000,18 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
             borderColor: theme.sidebarBorder,
             color: theme.sidebarText,
           }}
-          className={`fixed lg:sticky top-0 left-0 z-50 w-[276px] h-[100dvh] max-h-[100dvh] self-start shrink-0 overflow-hidden backdrop-blur-xl flex flex-col transition-transform duration-300 ease-in-out no-print border-r shadow-xl lg:shadow-none ${
+          className={`fixed lg:sticky top-0 left-0 z-50 w-[276px] ${
+            isDesktopCollapsed ? 'lg:w-[76px]' : 'lg:w-[276px]'
+          } h-[100dvh] max-h-[100dvh] self-start shrink-0 overflow-hidden backdrop-blur-xl flex flex-col transition-all duration-300 ease-in-out no-print border-r shadow-xl lg:shadow-none ${
             isMobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
           }`}
         >
           {/* Brand Header (Identik dengan Sidebar Admin) */}
           <div
             style={{ borderColor: theme.sidebarBorder }}
-            className="shrink-0 px-4 py-3.5 border-b flex items-center justify-between"
+            className={`shrink-0 py-3.5 border-b flex items-center ${
+              isDesktopCollapsed ? 'px-2.5 lg:flex-col lg:gap-2 lg:justify-center' : 'px-4 justify-between gap-2'
+            }`}
           >
             <div className="flex items-center gap-3 min-w-0">
               <div
@@ -997,10 +1031,10 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                   <LogoSmasaKudus className="w-8 h-8 object-contain" />
                 )}
               </div>
-              <div className="min-w-0">
+              <div className={`min-w-0 ${isDesktopCollapsed ? 'lg:hidden' : ''}`}>
                 <h1
                   style={{ color: theme.textPrimary }}
-                  className="text-[15px] font-extrabold tracking-tight truncate max-w-[178px]"
+                  className="text-[15px] font-extrabold tracking-tight truncate max-w-[162px]"
                 >
                   {settings?.namaPerpustakaan
                     ? settings.namaPerpustakaan.split(' ')[0] +
@@ -1010,12 +1044,27 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                 </h1>
                 <p
                   style={{ color: theme.primary }}
-                  className="text-xs font-semibold truncate max-w-[178px]"
+                  className="text-xs font-semibold truncate max-w-[162px]"
                 >
                   {settings?.namaSekolah || 'SMA Negeri 1 Kudus'}
                 </p>
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={toggleDesktopSidebar}
+              style={{ color: theme.textMuted }}
+              className="hidden lg:inline-flex items-center justify-center w-8 h-8 rounded-lg hover:bg-slate-500/15 transition-colors cursor-pointer shrink-0"
+              title={isDesktopCollapsed ? 'Perluas Sidebar Menu' : 'Ciutkan Sidebar Menu'}
+              aria-label={isDesktopCollapsed ? 'Perluas Sidebar Menu' : 'Ciutkan Sidebar Menu'}
+            >
+              {isDesktopCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
 
             <button
               type="button"
@@ -1031,12 +1080,13 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
           {/* Ringkasan Identitas Pemustaka di Sidebar */}
           <div
             style={{ borderColor: theme.sidebarBorder }}
-            className="shrink-0 px-4 py-3 border-b"
+            className={`shrink-0 py-3 border-b ${isDesktopCollapsed ? 'px-2.5 lg:flex lg:justify-center' : 'px-4'}`}
           >
             <div className="flex items-center gap-2.5">
               <div
                 className="w-10 h-10 rounded-xl overflow-hidden shrink-0 border-2 shadow-sm"
                 style={{ borderColor: theme.primaryBorder }}
+                title={`${currentMember.nama} (${roleMeta.shortLabel})`}
               >
                 <MemberPhoto
                   foto={currentMember.foto}
@@ -1046,7 +1096,7 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                   className="w-full h-full object-cover object-top"
                 />
               </div>
-              <div className="min-w-0 flex-1">
+              <div className={`min-w-0 flex-1 ${isDesktopCollapsed ? 'lg:hidden' : ''}`}>
                 <div
                   style={{ color: theme.textPrimary }}
                   className="text-xs font-extrabold truncate leading-snug"
@@ -1066,130 +1116,237 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
             </div>
           </div>
 
-          {/* Vertical Navigation Menu */}
-          <nav className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 space-y-1 text-sm">
-            {memberNavItems.map((item) => {
-              const active = activeTab === item.key;
-              const activePalette = activeMenuStyles[item.key];
-              return (
-                <React.Fragment key={item.key}>
-                  {item.group && (
-                    <div
-                      style={{ color: theme.sidebarMuted }}
-                      className="pt-4 pb-1.5 px-3 text-[11px] font-extrabold tracking-wider uppercase opacity-80"
-                    >
-                      {item.group}
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleSelectTab(item.key)}
-                    style={
-                      active
-                        ? {
-                            background: activePalette.gradient,
-                            color: '#FFFFFF',
-                            boxShadow: activePalette.shadow,
-                          }
-                        : undefined
-                    }
-                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[14px] leading-snug transition-all text-left cursor-pointer ${
-                      active
-                        ? 'font-bold translate-x-0.5'
-                        : isDark
-                        ? 'font-medium text-slate-200 hover:bg-slate-800/80 hover:text-white'
-                        : 'font-medium text-slate-700 hover:bg-slate-100/90 hover:text-slate-950'
-                    }`}
-                  >
-                    <span
-                      style={active ? { color: '#FFFFFF' } : { color: activePalette.accent }}
-                      className="shrink-0 transition-transform"
-                    >
-                      {item.icon}
-                    </span>
-                    <span className="truncate flex-1">{item.label}</span>
-                    {item.badge !== undefined && (
-                      <span
-                        className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold font-mono tabular-nums ${
-                          active
-                            ? 'bg-white/25 text-white'
-                            : item.badgeAlert
-                            ? 'bg-emerald-500 text-white'
-                            : isDark
-                            ? 'bg-slate-800 text-slate-200'
-                            : 'bg-slate-100 text-slate-700'
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
+          {/* Vertical Navigation Menu (Collapsible Submenu Groups + Desktop Rail) */}
+          <nav
+            className={`flex-1 min-h-0 overflow-y-auto overscroll-contain py-3 space-y-1 text-sm ${
+              isDesktopCollapsed ? 'px-2' : 'px-3'
+            }`}
+          >
+            {(() => {
+              const grouped: { groupName: string | null; items: typeof memberNavItems }[] = [];
+              for (const item of memberNavItems) {
+                if (item.group) {
+                  grouped.push({ groupName: item.group, items: [item] });
+                } else if (grouped.length === 0) {
+                  grouped.push({ groupName: null, items: [item] });
+                } else {
+                  grouped[grouped.length - 1].items.push(item);
+                }
+              }
+
+              return grouped.map((section, sectionIdx) => {
+                const isGroupCollapsed = section.groupName
+                  ? !!collapsedGroups[section.groupName]
+                  : false;
+                const hasActiveChild = section.items.some((it) => it.key === activeTab);
+
+                return (
+                  <div key={section.groupName || `member-group-${sectionIdx}`} className="space-y-1">
+                    {section.groupName && (
+                      <>
+                        {isDesktopCollapsed && (
+                          <div
+                            style={{ borderColor: theme.sidebarBorder }}
+                            className="hidden lg:block my-2 mx-2 border-t opacity-70"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => toggleGroupCollapse(section.groupName!)}
+                          style={{ color: theme.sidebarMuted }}
+                          className={`${
+                            isDesktopCollapsed ? 'lg:hidden' : ''
+                          } w-full pt-3 pb-1.5 px-3 flex items-center justify-between gap-2 text-[11px] font-extrabold tracking-wider uppercase opacity-85 hover:opacity-100 rounded-lg transition-colors cursor-pointer ${
+                            isDark ? 'hover:bg-slate-800/50' : 'hover:bg-slate-100/80'
+                          }`}
+                          title={isGroupCollapsed ? `Buka grup ${section.groupName}` : `Ciutkan grup ${section.groupName}`}
+                        >
+                          <span className="truncate flex items-center gap-1.5">
+                            <span>{section.groupName}</span>
+                            {isGroupCollapsed && hasActiveChild && (
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ background: theme.primary }}
+                              />
+                            )}
+                          </span>
+                          <span className="flex items-center gap-1 shrink-0">
+                            <span className="text-[10px] font-mono opacity-70">
+                              {section.items.length}
+                            </span>
+                            {isGroupCollapsed ? (
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </span>
+                        </button>
+                      </>
                     )}
-                  </button>
-                </React.Fragment>
-              );
-            })}
+
+                    {(!isGroupCollapsed || isDesktopCollapsed) &&
+                      section.items.map((item) => {
+                        const active = activeTab === item.key;
+                        const activePalette = activeMenuStyles[item.key];
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onClick={() => handleSelectTab(item.key)}
+                            title={item.label}
+                            style={
+                              active
+                                ? {
+                                    background: activePalette.gradient,
+                                    color: '#FFFFFF',
+                                    boxShadow: activePalette.shadow,
+                                  }
+                                : undefined
+                            }
+                            className={`w-full flex items-center ${
+                              isDesktopCollapsed
+                                ? 'lg:justify-center lg:px-0 px-3.5 gap-3 lg:gap-0'
+                                : 'gap-3 px-3.5'
+                            } py-2.5 rounded-xl text-[14px] leading-snug transition-all text-left cursor-pointer ${
+                              active
+                                ? isDesktopCollapsed
+                                  ? 'font-bold'
+                                  : 'font-bold translate-x-0.5'
+                                : isDark
+                                ? 'font-medium text-slate-200 hover:bg-slate-800/80 hover:text-white'
+                                : 'font-medium text-slate-700 hover:bg-slate-100/90 hover:text-slate-950'
+                            }`}
+                          >
+                            <span
+                              style={active ? { color: '#FFFFFF' } : { color: activePalette.accent }}
+                              className="shrink-0 transition-transform relative"
+                            >
+                              {item.icon}
+                              {isDesktopCollapsed && item.badge !== undefined && (
+                                <span className="hidden lg:block absolute -top-1 -right-1 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white" />
+                              )}
+                            </span>
+                            <span className={`truncate flex-1 ${isDesktopCollapsed ? 'lg:hidden' : ''}`}>
+                              {item.label}
+                            </span>
+                            {item.badge !== undefined && (
+                              <span
+                                className={`${isDesktopCollapsed ? 'lg:hidden' : ''} px-1.5 py-0.5 rounded-full text-[10px] font-extrabold font-mono tabular-nums ${
+                                  active
+                                    ? 'bg-white/25 text-white'
+                                    : item.badgeAlert
+                                    ? 'bg-emerald-500 text-white'
+                                    : isDark
+                                    ? 'bg-slate-800 text-slate-200'
+                                    : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {item.badge}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                  </div>
+                );
+              });
+            })()}
           </nav>
 
           {/* Bottom 3D Gradient Card & Session Controls (Identik dengan Sidebar Admin) */}
           <div
             style={{ borderColor: theme.sidebarBorder }}
-            className="shrink-0 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] border-t space-y-2"
+            className={`shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] border-t space-y-2 ${
+              isDesktopCollapsed ? 'p-2' : 'p-3'
+            }`}
           >
-            <div
-              className="rounded-2xl p-3 text-white relative overflow-hidden"
-              style={{
-                background: theme.gradientHero,
-                boxShadow: theme.kpiOrbs[0].shadow,
-              }}
-            >
-              <div className="flex items-center gap-2 mb-1">
-                <span className="w-6 h-6 rounded-lg bg-white/20 flex items-center justify-center">
-                  <Library className="w-3.5 h-3.5 text-white" />
-                </span>
-                <span className="text-[13px] font-extrabold tracking-tight">Portal Publik OPAC</span>
-              </div>
-              <p className="text-[11px] text-white/85 leading-snug mb-2.5">
-                Katalog online, ruang baca digital &amp; buku tamu.
-              </p>
-              <button
-                type="button"
-                onClick={onGoToPublic}
-                className="btn-3d w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-white text-slate-900 text-xs font-bold cursor-pointer whitespace-nowrap"
-              >
-                <ExternalLink className="w-3.5 h-3.5" style={{ color: theme.primary }} />
-                <span>Buka Portal</span>
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <div
-                style={{
-                  background: theme.surfaceSubtle,
-                  borderColor: theme.cardBorder,
-                }}
-                className="flex-1 px-2.5 py-1.5 rounded-xl border flex items-center justify-between text-xs min-w-0"
-              >
-                <span style={{ color: theme.textMuted }}>Status</span>
-                <span
-                  style={{ color: theme.primary }}
-                  className="font-bold uppercase text-[11px] truncate"
+            {isDesktopCollapsed ? (
+              <div className="hidden lg:flex flex-col items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onGoToPublic}
+                  className="w-10 h-10 rounded-xl flex items-center justify-center text-white cursor-pointer transition-transform hover:scale-105"
+                  style={{
+                    background: theme.gradientHero,
+                    boxShadow: theme.kpiOrbs[0].shadow,
+                  }}
+                  title="Buka Portal Publik OPAC"
                 >
-                  {roleMeta.shortLabel}
-                </span>
+                  <ExternalLink className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer border ${
+                    isDark
+                      ? 'text-rose-300 border-rose-900/60 hover:bg-rose-950/50'
+                      : 'text-rose-600 border-rose-200 hover:bg-rose-50'
+                  }`}
+                  title="Keluar Sesi"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
+            ) : null}
+
+            <div className={isDesktopCollapsed ? 'lg:hidden space-y-2' : 'space-y-2'}>
+              <div
+                className="rounded-2xl p-3 text-white relative overflow-hidden"
+                style={{
+                  background: theme.gradientHero,
+                  boxShadow: theme.kpiOrbs[0].shadow,
+                }}
+              >
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="w-6 h-6 rounded-lg bg-white/20 flex items-center justify-center">
+                    <Library className="w-3.5 h-3.5 text-white" />
+                  </span>
+                  <span className="text-[13px] font-extrabold tracking-tight">Portal Publik OPAC</span>
+                </div>
+                <p className="text-[11px] text-white/85 leading-snug mb-2.5">
+                  Katalog online, ruang baca digital &amp; buku tamu.
+                </p>
+                <button
+                  type="button"
+                  onClick={onGoToPublic}
+                  className="btn-3d w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-white text-slate-900 text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" style={{ color: theme.primary }} />
+                  <span>Buka Portal</span>
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={onLogout}
-                className={`px-3 py-1.5 rounded-xl transition-colors text-xs font-bold flex items-center gap-1.5 cursor-pointer border whitespace-nowrap ${
-                  isDark
-                    ? 'text-rose-300 border-rose-900/60 hover:bg-rose-950/50'
-                    : 'text-rose-600 border-rose-200 hover:bg-rose-50'
-                }`}
-                title="Keluar Sesi"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Keluar</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <div
+                  style={{
+                    background: theme.surfaceSubtle,
+                    borderColor: theme.cardBorder,
+                  }}
+                  className="flex-1 px-2.5 py-1.5 rounded-xl border flex items-center justify-between text-xs min-w-0"
+                >
+                  <span style={{ color: theme.textMuted }}>Status</span>
+                  <span
+                    style={{ color: theme.primary }}
+                    className="font-bold uppercase text-[11px] truncate"
+                  >
+                    {roleMeta.shortLabel}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className={`px-3 py-1.5 rounded-xl transition-colors text-xs font-bold flex items-center gap-1.5 cursor-pointer border whitespace-nowrap ${
+                    isDark
+                      ? 'text-rose-300 border-rose-900/60 hover:bg-rose-950/50'
+                      : 'text-rose-600 border-rose-200 hover:bg-rose-50'
+                  }`}
+                  title="Keluar Sesi"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Keluar</span>
+                </button>
+              </div>
             </div>
           </div>
         </aside>
@@ -1234,128 +1391,12 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-              {/* Theme Palette Switcher (6 Modern 3D Themes) */}
-              {onChangeTheme && (
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsThemePickerOpen((prev) => !prev);
-                      setIsNotificationOpen(false);
-                    }}
-                    style={{
-                      background: theme.cardBg,
-                      borderColor: theme.cardBorder,
-                      color: theme.textPrimary,
-                    }}
-                    className="btn-3d inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap"
-                    title="Pilih Tema Warna & Palet 3D"
-                  >
-                    <Palette className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" style={{ color: theme.primary }} />
-                    <span className="hidden md:inline">Tema 3D</span>
-                    <span className="hidden sm:flex items-center -space-x-1">
-                      {theme.swatches.slice(0, 3).map((sw, idx) => (
-                        <span
-                          key={idx}
-                          className="w-3 h-3 rounded-full border border-white/90 shadow-2xs"
-                          style={{ background: sw }}
-                        />
-                      ))}
-                    </span>
-                  </button>
-
-                  {isThemePickerOpen && (
-                    <>
-                      <div
-                        className="fixed inset-0 z-40 bg-slate-900/20 sm:bg-transparent"
-                        onClick={() => setIsThemePickerOpen(false)}
-                      />
-                      <div
-                        style={{
-                          background: theme.cardBg,
-                          borderColor: theme.cardBorder,
-                          boxShadow: theme.cardHoverShadow,
-                          color: theme.textPrimary,
-                        }}
-                        className="fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-14 sm:top-auto sm:mt-2 w-auto sm:w-80 max-h-[75dvh] overflow-y-auto rounded-2xl border p-3.5 z-50 text-xs space-y-2.5"
-                      >
-                        <div
-                          style={{ borderColor: theme.cardBorder }}
-                          className="flex items-center justify-between pb-2 border-b"
-                        >
-                          <div>
-                            <div className="font-extrabold text-xs">Tema Palet Warna 3D</div>
-                            <div style={{ color: theme.textMuted }} className="text-[11px]">
-                              Pilih nuansa modern untuk seluruh dashboard
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 gap-1.5">
-                          {DASHBOARD_THEMES.map((preset) => {
-                            const active = preset.id === theme.id;
-                            return (
-                              <button
-                                key={preset.id}
-                                type="button"
-                                onClick={() => {
-                                  onChangeTheme(preset.id);
-                                  setIsThemePickerOpen(false);
-                                }}
-                                style={
-                                  active
-                                    ? {
-                                        background: preset.primarySoftBg,
-                                        borderColor: preset.primary,
-                                      }
-                                    : {
-                                        background: theme.surfaceSubtle,
-                                        borderColor: theme.cardBorder,
-                                      }
-                                }
-                                className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border text-left transition-all cursor-pointer hover:opacity-95"
-                              >
-                                <div className="min-w-0">
-                                  <div
-                                    style={{ color: active ? preset.primary : theme.textPrimary }}
-                                    className="font-bold text-xs flex items-center gap-1.5"
-                                  >
-                                    <span>{preset.name}</span>
-                                    {active && <Check className="w-3.5 h-3.5 shrink-0" />}
-                                  </div>
-                                  <div
-                                    style={{ color: theme.textMuted }}
-                                    className="text-[10px] truncate mt-0.5"
-                                  >
-                                    {preset.subtitle}
-                                  </div>
-                                </div>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  {preset.swatches.map((hex, i) => (
-                                    <span
-                                      key={i}
-                                      className="orb-3d w-4 h-4 rounded-full border border-white/80"
-                                      style={{ background: hex }}
-                                    />
-                                  ))}
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-
               {/* Notifikasi Reservasi Siap Diambil */}
               <div className="relative">
                 <button
                   type="button"
                   onClick={() => {
                     setIsNotificationOpen((prev) => !prev);
-                    setIsThemePickerOpen(false);
                   }}
                   style={
                     readyReservations.length === 0
@@ -1849,73 +1890,6 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                     })}
                   </div>
                 </div>
-
-                {/* INLINE 6-THEME MODERN 3D PALETTE STRIP (IDENTIK DENGAN DASHBOARD ADMIN) */}
-                {onChangeTheme && (
-                  <div className="surface-3d rounded-2xl p-3 sm:p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 shrink-0">
-                      <div
-                        className="w-8 h-8 rounded-xl orb-3d flex items-center justify-center text-white shrink-0"
-                        style={{
-                          background: theme.gradientHero,
-                          boxShadow: theme.kpiOrbs[0].shadow,
-                        }}
-                      >
-                        <Palette className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <div
-                          className="text-xs font-extrabold tracking-tight"
-                          style={{ color: theme.textPrimary }}
-                        >
-                          Palet Tema Warna 3D Modern
-                        </div>
-                        <div className="text-[11px]" style={{ color: theme.textMuted }}>
-                          Pilih suasana warna favorit Anda secara instan
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {DASHBOARD_THEMES.map((preset) => {
-                        const selected = preset.id === theme.id;
-                        return (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            onClick={() => onChangeTheme(preset.id)}
-                            className="btn-3d inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer border whitespace-nowrap"
-                            style={{
-                              background: selected ? theme.primarySoftBg : theme.surfaceSubtle,
-                              borderColor: selected ? theme.primary : theme.cardBorder,
-                              color: selected ? theme.primarySoftText : theme.textSecondary,
-                              boxShadow: selected
-                                ? `0 6px 14px -6px ${preset.primary}55, inset 0 1px 0 rgba(255,255,255,0.4)`
-                                : 'none',
-                            }}
-                          >
-                            <span className="flex items-center -space-x-1">
-                              {preset.swatches.slice(0, 3).map((hex, i) => (
-                                <span
-                                  key={i}
-                                  className="w-3.5 h-3.5 rounded-full border"
-                                  style={{
-                                    background: `radial-gradient(circle at 30% 30%, #ffffff99, ${hex} 65%)`,
-                                    borderColor: isDark ? '#0F172A' : '#FFFFFF',
-                                  }}
-                                />
-                              ))}
-                            </span>
-                            <span>{preset.name.replace(' 3D', '')}</span>
-                            {selected && (
-                              <Check className="w-3.5 h-3.5" style={{ color: theme.primary }} />
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
 
                 {/* ROW 1: 4 TACTILE 3D KPI CARDS WITH GLOSSY CIRCULAR ICON ORBS */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">

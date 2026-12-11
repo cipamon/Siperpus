@@ -18,6 +18,10 @@ import {
   ShieldCheck,
   ShieldAlert,
   Image as ImageIcon,
+  ChevronDown,
+  ChevronUp,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { DatabaseState, db } from '../services/db';
@@ -92,6 +96,10 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
   const [previewMode, setPreviewMode] = useState<'SINGLE' | 'BATCH'>('SINGLE');
   const [isGeneratingDoc, setIsGeneratingDoc] = useState(false);
   const [allowOverrideIneligible, setAllowOverrideIneligible] = useState(false);
+  const [isMemberPanelCollapsed, setIsMemberPanelCollapsed] = useState(false);
+  const [isToolbarPanelCollapsed, setIsToolbarPanelCollapsed] = useState(false);
+  const [isSignatoryPanelCollapsed, setIsSignatoryPanelCollapsed] = useState(false);
+  const [isLetterMetaCollapsed, setIsLetterMetaCollapsed] = useState(false);
 
   // Sync signatory toggles with settings
   const defaultPetugasList: PejabatPenandatangan[] = useMemo(() => {
@@ -683,24 +691,30 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
               Demikian Surat Keterangan Bebas Pustaka ini diterbitkan dengan sebenarnya untuk dapat dipergunakan sebagaimana mestinya.
             </p>
 
-            <!-- QR VALIDASI DIGITAL -->
-            <table cellpadding="5" cellspacing="0" style="border: 1px solid #cbd5e1; border-radius: 8px; margin-bottom: 16px;">
-              <tr>
-                ${qrDataUrl ? `<td><img src="${qrDataUrl}" width="64" height="64" /></td>` : ''}
-                <td style="font-family: Arial, sans-serif; font-size: 8pt; color: #334155;">
-                  <strong>TERVERIFIKASI DIGITAL SIPERPUS</strong><br/>
-                  ID: ${m.nomorAnggota} • NIS/NIP: ${m.nisNip || '-'}<br/>
-                  Status: <strong>${item.isEligible ? 'BEBAS PUSTAKA' : 'BELUM BEBAS'}</strong> • Tanggal: ${todayFormatted}
-                </td>
-              </tr>
-            </table>
-
             <!-- KOLOM TANDA TANGAN & STEMPEL PEJABAT / PETUGAS TERPILIH -->
-            <table width="100%" cellpadding="0" cellspacing="0" style="margin-top: 8px; font-size: 10.5pt;">
+            <table width="100%" cellpadding="0" cellspacing="0" style="margin-top: 18px; font-size: 10.5pt;">
               <tr>
                 ${sigCellsHtml}
               </tr>
             </table>
+
+            <!-- FOOTER QR VALIDASI DIGITAL -->
+            <div style="margin-top: 36px; padding-top: 10px; border-top: 1px solid #cbd5e1;">
+              <table width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  ${qrDataUrl ? `<td width="60" valign="middle"><img src="${qrDataUrl}" width="52" height="52" /></td>` : ''}
+                  <td valign="middle" style="font-family: Arial, sans-serif; font-size: 8pt; color: #475569; line-height: 1.45;">
+                    <strong style="color: #0f172a;">TERVERIFIKASI DIGITAL</strong><br/>
+                    ID: ${m.nomorAnggota} &bull; NIS/NIP: ${m.nisNip || '-'} &bull; Status: <strong style="color: ${item.isEligible ? '#047857' : '#be123c'};">${item.isEligible ? 'BEBAS PUSTAKA' : 'BELUM BEBAS'}</strong><br/>
+                    <span style="color: #64748b; font-size: 7.5pt;">Dokumen resmi ini diterbitkan secara elektronik oleh ${settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}</span>
+                  </td>
+                  <td align="right" valign="bottom" style="font-family: Arial, sans-serif; font-size: 7.5pt; color: #64748b; white-space: nowrap;">
+                    Diterbitkan: ${todayFormatted}<br/>
+                    Pindai QR untuk validasi keaslian
+                  </td>
+                </tr>
+              </table>
+            </div>
           </div>
         `);
       }
@@ -853,23 +867,58 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left Column: Member List & Multi-Select Checkboxes */}
-        <div className="lg:col-span-5 space-y-4">
-          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
-                <UserCheck className="w-4 h-4 text-blue-600" />
-                <span>Pilih Siswa / Pemustaka (Bisa Lebih dari Satu)</span>
-              </h3>
+        {/* Left Column: Member List & Multi-Select Checkboxes (Collapsible) */}
+        <div className={`${isMemberPanelCollapsed ? 'lg:col-span-12' : 'lg:col-span-5'} space-y-4`}>
+          <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
-                onClick={handleExportRekap}
-                className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                onClick={() => setIsMemberPanelCollapsed((prev) => !prev)}
+                className="font-bold text-sm text-slate-900 flex items-center gap-2 text-left cursor-pointer hover:text-blue-700 transition-colors min-w-0 flex-1"
+                title={isMemberPanelCollapsed ? 'Buka daftar pilih siswa' : 'Ciutkan daftar pilih siswa'}
               >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>Export Excel</span>
+                <UserCheck className="w-4 h-4 text-blue-600 shrink-0" />
+                <span className="truncate">Pilih Siswa / Pemustaka (Bisa Lebih dari Satu)</span>
+                {isMemberPanelCollapsed && (
+                  <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-extrabold shrink-0">
+                    {checkedMemberIds.length > 0
+                      ? `${checkedMemberIds.length} Tercentang`
+                      : selectedStatus?.member.nama || `${filteredList.length} Data`}
+                  </span>
+                )}
               </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleExportRekap}
+                  className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Export Excel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsMemberPanelCollapsed((prev) => !prev)}
+                  className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                  title={isMemberPanelCollapsed ? 'Buka panel pilih siswa' : 'Ciutkan panel agar pratinjau surat lebih luas'}
+                >
+                  {isMemberPanelCollapsed ? (
+                    <>
+                      <PanelLeftOpen className="w-3.5 h-3.5" />
+                      <span>Buka</span>
+                    </>
+                  ) : (
+                    <>
+                      <PanelLeftClose className="w-3.5 h-3.5" />
+                      <span>Ciutkan</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
+
+            {!isMemberPanelCollapsed && (
+              <>
 
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1036,53 +1085,120 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                 </div>
               )}
             </div>
+              </>
+            )}
           </div>
         </div>
 
         {/* Right Column: Official Certificate Preview, Print, Word (.doc), & PDF (.pdf) */}
-        <div className="lg:col-span-7 space-y-4">
+        <div className={`${isMemberPanelCollapsed ? 'lg:col-span-12' : 'lg:col-span-7'} space-y-4`}>
           {targetClearanceItems.length > 0 ? (
             <>
-              {/* Options & Action Toolbar (Cetak, Unduh Word, Unduh PDF) */}
-              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="font-bold text-sm text-slate-900">
+              {/* Options & Action Toolbar (Cetak, Unduh Word, Unduh PDF — Collapsible) */}
+              <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsToolbarPanelCollapsed((prev) => !prev)}
+                    className="text-left min-w-0 flex-1 cursor-pointer group"
+                    title={isToolbarPanelCollapsed ? 'Buka panel pengaturan & unduh surat' : 'Ciutkan panel pengaturan & unduh surat'}
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-bold text-sm text-slate-900 group-hover:text-blue-700 transition-colors">
                         Pratinjau & Unduh Surat Keterangan Bebas Pustaka
                       </h3>
                       <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-black">
                         {targetClearanceItems.length} Dokumen
                       </span>
+                      {isToolbarPanelCollapsed && (
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                            hasIneligibleTarget
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-emerald-100 text-emerald-700'
+                          }`}
+                        >
+                          {hasIneligibleTarget ? 'TERTAHAN' : 'LAYAK'}
+                        </span>
+                      )}
                     </div>
-                    <p className="text-xs text-slate-500">
-                      Kop Surat, TTD & Stempel Digital otomatis mengikuti <strong>Pengaturan Perpustakaan</strong>
-                    </p>
-                  </div>
+                    {!isToolbarPanelCollapsed && (
+                      <p className="text-xs text-slate-500">
+                        Kop Surat, TTD & Stempel Digital otomatis mengikuti <strong>Pengaturan Perpustakaan</strong>
+                      </p>
+                    )}
+                  </button>
 
-                  {checkedMemberIds.length > 1 && (
-                    <div className="flex items-center bg-slate-100 p-1 rounded-lg text-[11px] font-bold shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewMode('BATCH')}
-                        className={`px-2.5 py-1 rounded-md cursor-pointer ${
-                          previewMode === 'BATCH' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
-                        }`}
-                      >
-                        Semua Tercentang ({checkedMemberIds.length})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPreviewMode('SINGLE')}
-                        className={`px-2.5 py-1 rounded-md cursor-pointer ${
-                          previewMode === 'SINGLE' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
-                        }`}
-                      >
-                        1 Siswa Aktif
-                      </button>
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {isToolbarPanelCollapsed && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isGeneratingDoc || isOutputLocked}
+                          onClick={handlePrintIdentical}
+                          className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>Cetak</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isGeneratingDoc || isOutputLocked}
+                          onClick={handleDownloadPdf}
+                          className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>PDF</span>
+                        </button>
+                      </>
+                    )}
+
+                    {!isToolbarPanelCollapsed && checkedMemberIds.length > 1 && (
+                      <div className="flex items-center bg-slate-100 p-1 rounded-lg text-[11px] font-bold shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewMode('BATCH')}
+                          className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                            previewMode === 'BATCH' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                          }`}
+                        >
+                          Semua Tercentang ({checkedMemberIds.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewMode('SINGLE')}
+                          className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                            previewMode === 'SINGLE' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                          }`}
+                        >
+                          1 Siswa Aktif
+                        </button>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setIsToolbarPanelCollapsed((prev) => !prev)}
+                      className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                      title={isToolbarPanelCollapsed ? 'Buka panel pengaturan surat' : 'Ciutkan panel pengaturan surat'}
+                    >
+                      {isToolbarPanelCollapsed ? (
+                        <>
+                          <ChevronDown className="w-3.5 h-3.5" />
+                          <span>Buka</span>
+                        </>
+                      ) : (
+                        <>
+                          <ChevronUp className="w-3.5 h-3.5" />
+                          <span>Ciutkan</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
+
+                {!isToolbarPanelCollapsed && (
+                  <>
 
                 {/* Automatic Validation Status Banner: LAYAK vs TERTAHAN */}
                 {!hasIneligibleTarget ? (
@@ -1226,34 +1342,65 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                   </button>
                 </div>
 
-                {/* PILIHAN PENANDATANGAN, TTD & STEMPEL DALAM SURAT */}
+                {/* PILIHAN PENANDATANGAN, TTD & STEMPEL DALAM SURAT (Collapsible) */}
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
-                    <span className="font-bold text-slate-800 flex items-center gap-1.5 text-[11px] uppercase tracking-wider">
-                      <Sliders className="w-3.5 h-3.5 text-blue-600" />
-                      <span>Pilih Pejabat &amp; Petugas yang Dimasukkan dalam Surat:</span>
-                    </span>
-                    <div className="flex items-center gap-3">
-                      <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-blue-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={globalShowTtd}
-                          onChange={(e) => handleToggleSignatorySetting('ttd_global', e.target.checked)}
-                          className="rounded text-blue-600 cursor-pointer"
-                        />
-                        <span>Tampilkan TTD Digital</span>
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={globalShowStempel}
-                          onChange={(e) => handleToggleSignatorySetting('stempel_global', e.target.checked)}
-                          className="rounded text-indigo-600 cursor-pointer"
-                        />
-                        <span>Tampilkan Stempel</span>
-                      </label>
+                  <div className={`flex flex-wrap items-center justify-between gap-2 ${isSignatoryPanelCollapsed ? '' : 'border-b border-slate-200 pb-2'}`}>
+                    <button
+                      type="button"
+                      onClick={() => setIsSignatoryPanelCollapsed((prev) => !prev)}
+                      className="font-bold text-slate-800 hover:text-blue-700 flex items-center gap-1.5 text-[11px] uppercase tracking-wider cursor-pointer text-left"
+                    >
+                      <Sliders className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                      <span>Pilih Pejabat &amp; Petugas yang Dimasukkan dalam Surat</span>
+                      <span className="px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[10px] font-extrabold normal-case">
+                        {activeSignatories.length} Aktif
+                      </span>
+                    </button>
+                    <div className="flex flex-wrap items-center gap-3">
+                      {!isSignatoryPanelCollapsed && (
+                        <>
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-blue-800 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={globalShowTtd}
+                              onChange={(e) => handleToggleSignatorySetting('ttd_global', e.target.checked)}
+                              className="rounded text-blue-600 cursor-pointer"
+                            />
+                            <span>Tampilkan TTD Digital</span>
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-800 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={globalShowStempel}
+                              onChange={(e) => handleToggleSignatorySetting('stempel_global', e.target.checked)}
+                              className="rounded text-indigo-600 cursor-pointer"
+                            />
+                            <span>Tampilkan Stempel</span>
+                          </label>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setIsSignatoryPanelCollapsed((prev) => !prev)}
+                        className="px-2 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {isSignatoryPanelCollapsed ? (
+                          <>
+                            <ChevronDown className="w-3.5 h-3.5" />
+                            <span>Buka</span>
+                          </>
+                        ) : (
+                          <>
+                            <ChevronUp className="w-3.5 h-3.5" />
+                            <span>Ciutkan</span>
+                          </>
+                        )}
+                      </button>
                     </div>
                   </div>
+
+                  {!isSignatoryPanelCollapsed && (
+                  <>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <label
@@ -1481,40 +1628,81 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                       </div>
                     </div>
                   )}
+                  </>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100 text-xs">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Kode Nomor Surat</label>
-                    <input
-                      type="text"
-                      value={nomorSuratPrefix}
-                      onChange={(e) => setNomorSuratPrefix(e.target.value)}
-                      className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Keperluan Surat</label>
-                    <select
-                      value={keperluanSurat}
-                      onChange={(e) => setKeperluanSurat(e.target.value)}
-                      className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-medium"
+                {/* KODE NOMOR SURAT & KEPERLUAN SURAT (Collapsible) */}
+                <div className="pt-2 border-t border-slate-100 text-xs space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsLetterMetaCollapsed((prev) => !prev)}
+                      className="font-bold text-slate-700 hover:text-blue-700 flex items-center gap-1.5 text-[11px] uppercase tracking-wider cursor-pointer text-left min-w-0"
                     >
-                      <option value="Persyaratan Kelulusan / Pengambilan Ijazah & Rapor">
-                        Persyaratan Kelulusan / Pengambilan Ijazah
-                      </option>
-                      <option value="Persyaratan Kenaikan Kelas / Akhir Tahun Ajaran">
-                        Persyaratan Kenaikan Kelas / Akhir Tahun Ajaran
-                      </option>
-                      <option value="Persyaratan Mutasi / Pindah Sekolah">
-                        Persyaratan Mutasi / Pindah Sekolah
-                      </option>
-                      <option value="Persyaratan Purna Tugas / Mutasi Pegawai">
-                        Persyaratan Purna Tugas / Mutasi Pegawai
-                      </option>
-                    </select>
+                      <span>Nomor &amp; Keperluan Surat</span>
+                      {isLetterMetaCollapsed && (
+                        <span className="font-mono text-[10px] font-semibold text-slate-500 normal-case truncate max-w-[240px]">
+                          ({nomorSuratPrefix} • {keperluanSurat})
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsLetterMetaCollapsed((prev) => !prev)}
+                      className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-600 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      {isLetterMetaCollapsed ? (
+                        <>
+                          <ChevronDown className="w-3.5 h-3.5" />
+                          <span>Buka</span>
+                        </>
+                      ) : (
+                        <>
+                          <ChevronUp className="w-3.5 h-3.5" />
+                          <span>Ciutkan</span>
+                        </>
+                      )}
+                    </button>
                   </div>
+
+                  {!isLetterMetaCollapsed && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Kode Nomor Surat</label>
+                        <input
+                          type="text"
+                          value={nomorSuratPrefix}
+                          onChange={(e) => setNomorSuratPrefix(e.target.value)}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Keperluan Surat</label>
+                        <select
+                          value={keperluanSurat}
+                          onChange={(e) => setKeperluanSurat(e.target.value)}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-medium"
+                        >
+                          <option value="Persyaratan Kelulusan / Pengambilan Ijazah & Rapor">
+                            Persyaratan Kelulusan / Pengambilan Ijazah
+                          </option>
+                          <option value="Persyaratan Kenaikan Kelas / Akhir Tahun Ajaran">
+                            Persyaratan Kenaikan Kelas / Akhir Tahun Ajaran
+                          </option>
+                          <option value="Persyaratan Mutasi / Pindah Sekolah">
+                            Persyaratan Mutasi / Pindah Sekolah
+                          </option>
+                          <option value="Persyaratan Purna Tugas / Mutasi Pegawai">
+                            Persyaratan Purna Tugas / Mutasi Pegawai
+                          </option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
                 </div>
+                  </>
+                )}
               </div>
 
               {/* Official Letter Document Sheet(s) */}
@@ -1534,121 +1722,134 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                         style={{
                           pageBreakAfter: index < arr.length - 1 ? 'always' : 'auto',
                         }}
-                        className={index < arr.length - 1 ? 'pb-10 border-b-2 border-dashed border-slate-300 print:border-none' : ''}
+                        className={`min-h-[255mm] flex flex-col ${
+                          index < arr.length - 1 ? 'pb-10 border-b-2 border-dashed border-slate-300 print:border-none' : ''
+                        }`}
                       >
-                        {/* KOP SURAT RESMI MENGIKUTI PENGATURAN PERPUSTAKAAN (settings) */}
-                        <KopSurat settings={settings} />
+                        <div>
+                          {/* KOP SURAT RESMI MENGIKUTI PENGATURAN PERPUSTAKAAN (settings) */}
+                          <KopSurat settings={settings} />
 
-                        <div className="text-center mt-5 mb-6">
-                          <h2 className="text-base sm:text-lg font-black underline uppercase tracking-wide">
-                            SURAT KETERANGAN BEBAS PUSTAKA
-                          </h2>
-                          <p className="text-xs font-mono mt-1">
-                            Nomor: {nomorSuratPrefix} / {statusItem.member.nomorAnggota.replace('AGT-', '')} / {currentYear}
-                          </p>
+                          <div className="text-center mt-5 mb-6">
+                            <h2 className="text-base sm:text-lg font-black underline uppercase tracking-wide">
+                              SURAT KETERANGAN BEBAS PUSTAKA
+                            </h2>
+                            <p className="text-xs font-mono mt-1">
+                              Nomor: {nomorSuratPrefix} / {statusItem.member.nomorAnggota.replace('AGT-', '')} / {currentYear}
+                            </p>
+                          </div>
+
+                          <div className="text-xs sm:text-sm space-y-4 text-justify">
+                            <p>
+                              Yang bertanda tangan di bawah ini, Pengelola Perpustakaan{' '}
+                              <strong>{kopNamaSekolah}</strong>, menerangkan dengan sesungguhnya bahwa:
+                            </p>
+
+                            <table className="w-full text-xs sm:text-sm my-3 border-collapse">
+                              <tbody>
+                                <tr>
+                                  <td className="py-1.5 w-44 font-semibold">Nama Lengkap</td>
+                                  <td className="py-1.5 w-4">:</td>
+                                  <td className="py-1.5 font-bold uppercase">{statusItem.member.nama}</td>
+                                </tr>
+                                <tr>
+                                  <td className="py-1.5 font-semibold">Nomor Anggota</td>
+                                  <td className="py-1.5">:</td>
+                                  <td className="py-1.5 font-mono font-semibold">{statusItem.member.nomorAnggota}</td>
+                                </tr>
+                                <tr>
+                                  <td className="py-1.5 font-semibold">NIS / NIP</td>
+                                  <td className="py-1.5">:</td>
+                                  <td className="py-1.5 font-mono">{statusItem.member.nisNip || '-'}</td>
+                                </tr>
+                                <tr>
+                                  <td className="py-1.5 font-semibold">Kategori / Kelas</td>
+                                  <td className="py-1.5">:</td>
+                                  <td className="py-1.5">
+                                    {statusItem.member.jenisAnggota} — {statusItem.member.kelas || '-'}
+                                  </td>
+                                </tr>
+                                <tr>
+                                  <td className="py-1.5 font-semibold">Keperluan</td>
+                                  <td className="py-1.5">:</td>
+                                  <td className="py-1.5 font-semibold">{keperluanSurat}</td>
+                                </tr>
+                              </tbody>
+                            </table>
+
+                            <p>
+                              Berdasarkan data sirkulasi pada Sistem Informasi Perpustakaan{' '}
+                              <strong>{kopNamaSekolah}</strong>, nama tersebut di atas dinyatakan{' '}
+                              <strong className="underline">
+                                {statusItem.isEligible
+                                  ? 'BEBAS DARI TANGGUNGAN PINJAMAN BUKU DAN DENDA PERPUSTAKAAN'
+                                  : 'MASIH MEMILIKI TANGGUNGAN PINJAMAN BUKU / DENDA'}
+                              </strong>
+                              .
+                            </p>
+
+                            <p>
+                              Demikian Surat Keterangan Bebas Pustaka ini diterbitkan dengan sebenarnya untuk dapat dipergunakan sebagaimana mestinya.
+                            </p>
+                          </div>
+
+                          {/* Dynamic Interactive Signatories Block (Left/Center/Right/Justify, Geser Bebas, Tarik Besar-Kecilkan TTD & Stempel) */}
+                          <InteractiveSignatureBlock
+                            settings={settings}
+                            signatories={activeSignatories}
+                            onUpdateTransform={handleUpdateSignatoryPatch}
+                            onUpdateLayout={(layoutPatch) =>
+                              db.updateSettings({ ...settings, ...layoutPatch })
+                            }
+                            onResetAll={() =>
+                              db.updateSettings({
+                                ...settings,
+                                ...buildResetAllSignatoriesPatch(defaultPetugasList),
+                              })
+                            }
+                            interactive={true}
+                            showToolbar={true}
+                            className="mt-8 pt-3"
+                            textSizeClass="text-xs sm:text-sm"
+                            jabatanSuffix=","
+                          />
                         </div>
 
-                        <div className="text-xs sm:text-sm space-y-4 text-justify">
-                          <p>
-                            Yang bertanda tangan di bawah ini, Pengelola Perpustakaan{' '}
-                            <strong>{kopNamaSekolah}</strong>, menerangkan dengan sesungguhnya bahwa:
-                          </p>
-
-                          <table className="w-full text-xs sm:text-sm my-3 border-collapse">
-                            <tbody>
-                              <tr>
-                                <td className="py-1.5 w-44 font-semibold">Nama Lengkap</td>
-                                <td className="py-1.5 w-4">:</td>
-                                <td className="py-1.5 font-bold uppercase">{statusItem.member.nama}</td>
-                              </tr>
-                              <tr>
-                                <td className="py-1.5 font-semibold">Nomor Anggota</td>
-                                <td className="py-1.5">:</td>
-                                <td className="py-1.5 font-mono font-semibold">{statusItem.member.nomorAnggota}</td>
-                              </tr>
-                              <tr>
-                                <td className="py-1.5 font-semibold">NIS / NIP</td>
-                                <td className="py-1.5">:</td>
-                                <td className="py-1.5 font-mono">{statusItem.member.nisNip || '-'}</td>
-                              </tr>
-                              <tr>
-                                <td className="py-1.5 font-semibold">Kategori / Kelas</td>
-                                <td className="py-1.5">:</td>
-                                <td className="py-1.5">
-                                  {statusItem.member.jenisAnggota} — {statusItem.member.kelas || '-'}
-                                </td>
-                              </tr>
-                              <tr>
-                                <td className="py-1.5 font-semibold">Keperluan</td>
-                                <td className="py-1.5">:</td>
-                                <td className="py-1.5 font-semibold">{keperluanSurat}</td>
-                              </tr>
-                            </tbody>
-                          </table>
-
-                          <p>
-                            Berdasarkan data sirkulasi pada Sistem Informasi Perpustakaan{' '}
-                            <strong>{kopNamaSekolah}</strong>, nama tersebut di atas dinyatakan{' '}
-                            <strong className="underline">
-                              {statusItem.isEligible
-                                ? 'BEBAS DARI TANGGUNGAN PINJAMAN BUKU DAN DENDA PERPUSTAKAAN'
-                                : 'MASIH MEMILIKI TANGGUNGAN PINJAMAN BUKU / DENDA'}
-                            </strong>
-                            .
-                          </p>
-
-                          <p>
-                            Demikian Surat Keterangan Bebas Pustaka ini diterbitkan dengan sebenarnya untuk dapat dipergunakan sebagaimana mestinya.
-                          </p>
-                        </div>
-
-                        {/* QR Verification Badge */}
-                        <div className="mt-6 flex items-center justify-between">
-                          <div className="inline-flex items-center gap-3 p-2.5 border border-slate-300 rounded-xl bg-slate-50/60">
-                            <QrCodeRenderer
-                              value={`SMASA-BEBAS-PUSTAKA|${statusItem.member.nomorAnggota}|${statusItem.member.nisNip}|${
-                                statusItem.isEligible ? 'VALID' : 'PENDING'
-                              }|${new Date().toISOString().split('T')[0]}`}
-                              size={64}
-                            />
-                            <div className="text-[10px] font-sans text-slate-600 space-y-0.5">
-                              <div className="font-bold text-slate-900 uppercase">Terverifikasi Digital</div>
-                              <div>
-                                ID: {statusItem.member.nomorAnggota} • NIS/NIP: {statusItem.member.nisNip || '-'}
+                        {/* Footer QR Verification Badge */}
+                        <footer className="mt-auto pt-6">
+                          <div className="pt-3 border-t border-slate-300 flex flex-wrap items-center justify-between gap-3">
+                            <div className="inline-flex items-center gap-3">
+                              <div className="p-1 bg-white border border-slate-200 rounded-lg shrink-0">
+                                <QrCodeRenderer
+                                  value={`SMASA-BEBAS-PUSTAKA|${statusItem.member.nomorAnggota}|${statusItem.member.nisNip}|${
+                                    statusItem.isEligible ? 'VALID' : 'PENDING'
+                                  }|${new Date().toISOString().split('T')[0]}`}
+                                  size={52}
+                                />
                               </div>
-                              <div>
-                                Status:{' '}
-                                <strong className={statusItem.isEligible ? 'text-emerald-700' : 'text-rose-700'}>
-                                  {statusItem.isEligible ? 'BEBAS PUSTAKA' : 'BELUM BEBAS'}
-                                </strong>
-                              </div>
-                              <div className="text-[9px] text-slate-400">
-                                {settings.namaPerpustakaan || 'SIPERPUS SMAN 1 Kudus'}
+                              <div className="text-[10px] font-sans text-slate-600 leading-snug space-y-0.5">
+                                <div className="font-bold text-slate-900 uppercase tracking-wide">
+                                  Terverifikasi Digital
+                                </div>
+                                <div>
+                                  ID: <span className="font-mono">{statusItem.member.nomorAnggota}</span> • NIS/NIP:{' '}
+                                  <span className="font-mono">{statusItem.member.nisNip || '-'}</span> • Status:{' '}
+                                  <strong className={statusItem.isEligible ? 'text-emerald-700' : 'text-rose-700'}>
+                                    {statusItem.isEligible ? 'BEBAS PUSTAKA' : 'BELUM BEBAS'}
+                                  </strong>
+                                </div>
+                                <div className="text-[9px] text-slate-500">
+                                  {settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        </div>
 
-                        {/* Dynamic Interactive Signatories Block (Left/Center/Right/Justify, Geser Bebas, Tarik Besar-Kecilkan TTD & Stempel) */}
-                        <InteractiveSignatureBlock
-                          settings={settings}
-                          signatories={activeSignatories}
-                          onUpdateTransform={handleUpdateSignatoryPatch}
-                          onUpdateLayout={(layoutPatch) =>
-                            db.updateSettings({ ...settings, ...layoutPatch })
-                          }
-                          onResetAll={() =>
-                            db.updateSettings({
-                              ...settings,
-                              ...buildResetAllSignatoriesPatch(defaultPetugasList),
-                            })
-                          }
-                          interactive={true}
-                          showToolbar={true}
-                          className="mt-6 pt-3"
-                          textSizeClass="text-xs sm:text-sm"
-                          jabatanSuffix=","
-                        />
+                            <div className="text-[9px] font-sans text-slate-400 text-right leading-snug ml-auto">
+                              <div>Diterbitkan: {todayFormatted}</div>
+                              <div>Pindai QR untuk validasi keaslian</div>
+                            </div>
+                          </div>
+                        </footer>
                       </div>
                     )
                   )}

@@ -23,6 +23,10 @@ import {
   FileCheck2,
   ClipboardCheck,
   X,
+  ChevronDown,
+  ChevronRight,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import { UserRole, Settings } from '../types';
 import { LogoSmasaKudus } from './KopSurat';
@@ -37,7 +41,6 @@ export type NavItemKey =
   | 'sirkulasi'
   | 'chat-admin'
   | 'kunjungan'
-  | 'katalog'
   | 'ruang-baca'
   | 'request-buku'
   | 'stock-opname'
@@ -49,7 +52,6 @@ export type NavItemKey =
   | 'pengaturan'
   | 'pengguna'
   | 'logs'
-  | 'test-runner'
   | 'gas-code';
 
 interface SidebarProps {
@@ -76,6 +78,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
   theme = DASHBOARD_THEMES[0],
 }) => {
   const [unreadAdminChat, setUnreadAdminChat] = useState<number>(0);
+  const [isDesktopCollapsed, setIsDesktopCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('siperpus_sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+
+  const toggleDesktopCollapse = () => {
+    setIsDesktopCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('siperpus_sidebar_collapsed', next ? '1' : '0');
+      } catch {}
+      return next;
+    });
+  };
+
+  const toggleGroupCollapse = (groupName: string) => {
+    setCollapsedGroups((prev) => ({ ...prev, [groupName]: !prev[groupName] }));
+  };
 
   useEffect(() => {
     const updateUnread = () => {
@@ -107,12 +131,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       case 'pengguna':
       case 'logs':
       case 'import-export':
-      case 'test-runner':
       case 'gas-code':
         return hasPermission(userRole, 'settings');
       case 'kunjungan':
         return hasPermission(userRole, 'manage_visits');
-      case 'katalog':
       case 'ruang-baca':
       case 'request-buku':
         return hasPermission(userRole, 'view_catalog');
@@ -154,11 +176,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       gradient: 'linear-gradient(135deg, #F97316 0%, #EA580C 55%, #C2410C 100%)',
       shadow: '0 10px 20px -8px rgba(234, 88, 12, 0.58), inset 0 1px 0 rgba(255,255,255,0.35)',
       accent: '#EA580C',
-    },
-    katalog: {
-      gradient: 'linear-gradient(135deg, #0EA5E9 0%, #0284C7 55%, #0369A1 100%)',
-      shadow: '0 10px 20px -8px rgba(2, 132, 199, 0.58), inset 0 1px 0 rgba(255,255,255,0.35)',
-      accent: '#0284C7',
     },
     'ruang-baca': {
       gradient: 'linear-gradient(135deg, #D946EF 0%, #C026D3 55%, #A21CAF 100%)',
@@ -215,11 +232,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       shadow: '0 10px 20px -8px rgba(71, 85, 105, 0.55), inset 0 1px 0 rgba(255,255,255,0.32)',
       accent: '#475569',
     },
-    'test-runner': {
-      gradient: 'linear-gradient(135deg, #16A34A 0%, #15803D 55%, #166534 100%)',
-      shadow: '0 10px 20px -8px rgba(21, 128, 61, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
-      accent: '#15803D',
-    },
     'gas-code': {
       gradient: 'linear-gradient(135deg, #7C3AED 0%, #6366F1 55%, #4338CA 100%)',
       shadow: '0 10px 20px -8px rgba(99, 102, 241, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
@@ -234,7 +246,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { key: 'sirkulasi', label: 'Sirkulasi (Pinjam/Kembali)', icon: <ArrowLeftRight className="w-[18px] h-[18px]" /> },
     { key: 'chat-admin', label: 'Chat & Bantuan Pemustaka', icon: <MessageSquare className="w-[18px] h-[18px]" /> },
     { key: 'kunjungan', label: 'Kunjungan Presensi', icon: <UserCheck className="w-[18px] h-[18px]" /> },
-    { key: 'katalog', label: 'Katalog / OPAC', icon: <Search className="w-[18px] h-[18px]" /> },
     { key: 'ruang-baca', label: 'Ruang Baca Virtual', icon: <BookOpen className="w-[18px] h-[18px]" /> },
     { key: 'request-buku', label: 'Request / Usulan Buku', icon: <MessageSquarePlus className="w-[18px] h-[18px]" /> },
     { key: 'stock-opname', label: 'Stock Opname Barcode', icon: <ClipboardCheck className="w-[18px] h-[18px]" /> },
@@ -246,9 +257,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { key: 'pengaturan', label: 'Pengaturan Perpus', icon: <SettingsIcon className="w-[18px] h-[18px]" /> },
     { key: 'pengguna', label: 'Kelola Pengguna', icon: <ShieldCheck className="w-[18px] h-[18px]" /> },
     { key: 'logs', label: 'Log Aktivitas', icon: <FileText className="w-[18px] h-[18px]" /> },
-    { key: 'test-runner', label: 'Pengujian Skenario (20 Test)', icon: <CheckCircle2 className="w-[18px] h-[18px]" />, group: 'Database Google & Deploy' },
-    { key: 'gas-code', label: 'Cek Database Google & Cloud', icon: <Code2 className="w-[18px] h-[18px]" /> },
+    { key: 'gas-code', label: 'Cek Database Google & Cloud', icon: <Code2 className="w-[18px] h-[18px]" />, group: 'Database Google & Deploy' },
   ];
+
+  const groupedNav = (() => {
+    const sections: { group: string | null; items: typeof navItems }[] = [];
+    for (const item of navItems) {
+      if (item.group) {
+        sections.push({ group: item.group, items: [item] });
+      } else if (sections.length === 0) {
+        sections.push({ group: null, items: [item] });
+      } else {
+        sections[sections.length - 1].items.push(item);
+      }
+    }
+    return sections;
+  })();
 
   return (
     <>
@@ -266,16 +290,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
           borderColor: theme.sidebarBorder,
           color: theme.sidebarText,
         }}
-        className={`fixed lg:sticky top-0 left-0 z-50 w-[276px] h-[100dvh] max-h-[100dvh] self-start shrink-0 overflow-hidden backdrop-blur-xl flex flex-col transition-transform duration-300 ease-in-out no-print border-r shadow-xl lg:shadow-none ${
+        className={`fixed lg:sticky top-0 left-0 z-50 h-[100dvh] max-h-[100dvh] self-start shrink-0 overflow-hidden backdrop-blur-xl flex flex-col transition-all duration-300 ease-in-out no-print border-r shadow-xl lg:shadow-none ${
+          isDesktopCollapsed ? 'w-[276px] lg:w-[76px]' : 'w-[276px]'
+        } ${
           isMobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
         {/* Brand header (stuck at top) */}
         <div
           style={{ borderColor: theme.sidebarBorder }}
-          className="shrink-0 px-4 py-3.5 border-b flex items-center justify-between"
+          className={`shrink-0 py-3.5 border-b flex items-center ${
+            isDesktopCollapsed ? 'px-4 lg:px-2.5 lg:justify-center' : 'px-4 justify-between'
+          } gap-2`}
         >
-          <div className="flex items-center gap-3 min-w-0">
+          <div className={`flex items-center gap-3 min-w-0 ${isDesktopCollapsed ? 'lg:hidden' : ''}`}>
             <div
               className="orb-3d w-10 h-10 rounded-xl flex items-center justify-center shrink-0 p-1"
               style={{
@@ -296,7 +324,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="min-w-0">
               <h1
                 style={{ color: theme.textPrimary }}
-                className="text-[15px] font-extrabold tracking-tight truncate max-w-[164px]"
+                className="text-[15px] font-extrabold tracking-tight truncate max-w-[145px]"
               >
                 {settings?.namaPerpustakaan
                   ? settings.namaPerpustakaan.split(' ')[0] +
@@ -306,7 +334,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </h1>
               <p
                 style={{ color: theme.primary }}
-                className="text-xs font-semibold truncate max-w-[164px]"
+                className="text-xs font-semibold truncate max-w-[145px]"
               >
                 {settings?.namaSekolah || 'SMA Negeri 1 Kudus'}
               </p>
@@ -314,88 +342,142 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
           <button
             type="button"
+            onClick={toggleDesktopCollapse}
+            style={{ color: theme.textMuted }}
+            className="hidden lg:flex w-8 h-8 items-center justify-center rounded-xl hover:bg-slate-500/10 cursor-pointer shrink-0 transition-colors"
+            title={isDesktopCollapsed ? 'Buka sidebar menu' : 'Ciutkan sidebar menu'}
+            aria-label={isDesktopCollapsed ? 'Buka sidebar menu' : 'Ciutkan sidebar menu'}
+          >
+            {isDesktopCollapsed ? (
+              <PanelLeftOpen className="w-[18px] h-[18px]" />
+            ) : (
+              <PanelLeftClose className="w-[18px] h-[18px]" />
+            )}
+          </button>
+          <button
+            type="button"
             onClick={onCloseMobile}
             style={{ color: theme.textMuted }}
-            className="lg:hidden min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl hover:bg-slate-500/10 cursor-pointer shrink-0"
+            className="lg:hidden min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl hover:bg-slate-500/10 cursor-pointer shrink-0 ml-auto"
             aria-label="Tutup menu navigasi"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Scrollable Submenu List Only */}
-        <nav className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 space-y-1 text-sm">
-          {navItems.map((item) => {
-            const allowed = isAllowed(item.key);
-            const active = currentTab === item.key;
-            const activePalette = activeMenuStyles[item.key];
+        {/* Scrollable Submenu List Only (Collapsible Groups + Desktop Rail) */}
+        <nav className={`flex-1 min-h-0 overflow-y-auto overscroll-contain py-3 space-y-1 text-sm ${isDesktopCollapsed ? 'px-3 lg:px-2' : 'px-3'}`}>
+          {groupedNav.map((section, sIdx) => {
+            const groupName = section.group;
+            const isGroupCollapsed = Boolean(groupName && collapsedGroups[groupName]);
+            const hasActiveInGroup = section.items.some((it) => it.key === currentTab);
 
             return (
-              <React.Fragment key={item.key}>
-                {item.group && (
-                  <div
+              <div key={groupName || `root-${sIdx}`} className="space-y-1">
+                {groupName && (
+                  <button
+                    type="button"
+                    onClick={() => toggleGroupCollapse(groupName)}
                     style={{ color: theme.sidebarMuted }}
-                    className="pt-4 pb-1.5 px-3 text-[11px] font-extrabold tracking-wider uppercase opacity-80"
+                    className={`w-full pt-3.5 pb-1.5 px-3 text-[11px] font-extrabold tracking-wider uppercase flex items-center justify-between gap-2 cursor-pointer hover:opacity-100 transition-opacity ${
+                      isDesktopCollapsed ? 'flex lg:hidden' : 'flex'
+                    } ${hasActiveInGroup && isGroupCollapsed ? 'opacity-100' : 'opacity-80'}`}
+                    title={isGroupCollapsed ? `Buka grup ${groupName}` : `Ciutkan grup ${groupName}`}
                   >
-                    {item.group}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (allowed) {
-                      onSelectTab(item.key);
-                      onCloseMobile();
-                    }
-                  }}
-                  disabled={!allowed}
-                  style={
-                    active
-                      ? {
-                          background: activePalette.gradient,
-                          color: '#FFFFFF',
-                          boxShadow: activePalette.shadow,
-                        }
-                      : undefined
-                  }
-                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[14px] leading-snug transition-all text-left ${
-                    active
-                      ? 'font-bold translate-x-0.5'
-                      : allowed
-                      ? theme.isDark
-                        ? 'font-medium text-slate-200 hover:bg-slate-800/80 hover:text-white cursor-pointer'
-                        : 'font-medium text-slate-700 hover:bg-slate-100/90 hover:text-slate-950 cursor-pointer'
-                      : 'text-slate-400 cursor-not-allowed opacity-50'
-                  }`}
-                  title={!allowed ? `Akses dibatasi untuk role ${userRole}` : item.label}
-                >
-                  <span
-                    style={
-                      active
-                        ? { color: '#FFFFFF' }
-                        : allowed
-                        ? { color: activePalette.accent }
-                        : undefined
-                    }
-                    className="shrink-0 transition-transform"
-                  >
-                    {item.icon}
-                  </span>
-                  <span className="truncate flex-1">{item.label}</span>
-                  {item.key === 'chat-admin' && unreadAdminChat > 0 && (
-                    <span
-                      className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold ${
-                        active ? 'bg-white text-violet-700' : 'bg-rose-500 text-white'
-                      }`}
-                    >
-                      {unreadAdminChat}
+                    <span className="truncate">{groupName}</span>
+                    <span className="flex items-center gap-1 shrink-0">
+                      {isGroupCollapsed && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-slate-500/15">
+                          {section.items.length}
+                        </span>
+                      )}
+                      {isGroupCollapsed ? (
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
                     </span>
-                  )}
-                  {!allowed && (
-                    <span className="text-[10px] font-mono opacity-70">Kunci</span>
-                  )}
-                </button>
-              </React.Fragment>
+                  </button>
+                )}
+
+                {(!isGroupCollapsed || isDesktopCollapsed) &&
+                  section.items.map((item) => {
+                    const allowed = isAllowed(item.key);
+                    const active = currentTab === item.key;
+                    const activePalette = activeMenuStyles[item.key];
+
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => {
+                          if (allowed) {
+                            onSelectTab(item.key);
+                            onCloseMobile();
+                          }
+                        }}
+                        disabled={!allowed}
+                        style={
+                          active
+                            ? {
+                                background: activePalette.gradient,
+                                color: '#FFFFFF',
+                                boxShadow: activePalette.shadow,
+                              }
+                            : undefined
+                        }
+                        className={`w-full flex items-center gap-3 rounded-xl text-[14px] leading-snug transition-all text-left relative ${
+                          isDesktopCollapsed
+                            ? 'px-3.5 py-2.5 lg:px-0 lg:py-2.5 lg:justify-center'
+                            : 'px-3.5 py-2.5'
+                        } ${
+                          isGroupCollapsed ? 'hidden lg:flex' : 'flex'
+                        } ${
+                          active
+                            ? 'font-bold translate-x-0.5 lg:translate-x-0'
+                            : allowed
+                            ? theme.isDark
+                              ? 'font-medium text-slate-200 hover:bg-slate-800/80 hover:text-white cursor-pointer'
+                              : 'font-medium text-slate-700 hover:bg-slate-100/90 hover:text-slate-950 cursor-pointer'
+                            : 'text-slate-400 cursor-not-allowed opacity-50'
+                        }`}
+                        title={!allowed ? `Akses dibatasi untuk role ${userRole}` : item.label}
+                      >
+                        <span
+                          style={
+                            active
+                              ? { color: '#FFFFFF' }
+                              : allowed
+                              ? { color: activePalette.accent }
+                              : undefined
+                          }
+                          className="shrink-0 transition-transform"
+                        >
+                          {item.icon}
+                        </span>
+                        <span className={`truncate flex-1 ${isDesktopCollapsed ? 'lg:hidden' : ''}`}>
+                          {item.label}
+                        </span>
+                        {item.key === 'chat-admin' && unreadAdminChat > 0 && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold ${
+                              isDesktopCollapsed ? 'lg:absolute lg:top-1 lg:right-1 lg:px-1 lg:text-[9px]' : ''
+                            } ${
+                              active ? 'bg-white text-violet-700' : 'bg-rose-500 text-white'
+                            }`}
+                          >
+                            {unreadAdminChat}
+                          </span>
+                        )}
+                        {!allowed && (
+                          <span className={`text-[10px] font-mono opacity-70 ${isDesktopCollapsed ? 'lg:hidden' : ''}`}>
+                            Kunci
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+              </div>
             );
           })}
         </nav>
@@ -403,11 +485,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Bottom 3D Gradient Card & Session Controls (stuck at bottom) */}
         <div
           style={{ borderColor: theme.sidebarBorder }}
-          className="shrink-0 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] border-t space-y-2"
+          className={`shrink-0 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] border-t space-y-2 ${
+            isDesktopCollapsed ? 'lg:px-2' : ''
+          }`}
         >
           {onGoToPublic && (
             <div
-              className="rounded-2xl p-3 text-white relative overflow-hidden"
+              className={`rounded-2xl p-3 text-white relative overflow-hidden ${
+                isDesktopCollapsed ? 'lg:hidden' : ''
+              }`}
               style={{
                 background: theme.gradientHero,
                 boxShadow: theme.kpiOrbs[0].shadow,
@@ -433,13 +519,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           )}
 
-          <div className="flex items-center gap-2">
+          {onGoToPublic && isDesktopCollapsed && (
+            <button
+              type="button"
+              onClick={onGoToPublic}
+              className="hidden lg:flex w-full h-10 items-center justify-center rounded-xl text-white cursor-pointer"
+              style={{ background: theme.gradientHero }}
+              title="Buka Portal Publik OPAC"
+            >
+              <ExternalLink className="w-4 h-4" />
+            </button>
+          )}
+
+          <div className={`flex items-center gap-2 ${isDesktopCollapsed ? 'lg:justify-center' : ''}`}>
             <div
               style={{
                 background: theme.surfaceSubtle,
                 borderColor: theme.cardBorder,
               }}
-              className="flex-1 px-2.5 py-1.5 rounded-xl border flex items-center justify-between text-xs"
+              className={`flex-1 px-2.5 py-1.5 rounded-xl border flex items-center justify-between text-xs ${
+                isDesktopCollapsed ? 'lg:hidden' : ''
+              }`}
             >
               <span style={{ color: theme.textMuted }}>Role</span>
               <span style={{ color: theme.primary }} className="font-bold uppercase text-[11px]">
@@ -450,7 +550,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={onLogout}
-              className={`px-3 py-1.5 rounded-xl transition-colors text-xs font-bold flex items-center gap-1.5 cursor-pointer border ${
+              className={`px-3 py-1.5 rounded-xl transition-colors text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer border ${
+                isDesktopCollapsed ? 'lg:w-full lg:px-0 lg:py-2' : ''
+              } ${
                 theme.isDark
                   ? 'text-rose-300 border-rose-900/60 hover:bg-rose-950/50'
                   : 'text-rose-600 border-rose-200 hover:bg-rose-50'
@@ -458,7 +560,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               title="Keluar Sesi"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span>Keluar</span>
+              <span className={isDesktopCollapsed ? 'lg:hidden' : ''}>Keluar</span>
             </button>
           </div>
         </div>

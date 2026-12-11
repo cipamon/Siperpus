@@ -32,23 +32,8 @@ import {
   ChatPesan,
   ChatSession,
 } from '../types';
-import {
-  auth,
-  signInWithGoogle,
-  signOutGoogle,
-  subscribeFirebaseAuth,
-  syncUserProfileToFirestore,
-  saveLibraryShardToFirestore,
-  loadLibraryShardFromFirestore,
-  subscribeLibraryShard,
-  isFirestoreQuotaExhausted,
-  ALL_LIBRARY_SHARD_IDS,
-  LibraryShardId,
-} from './firebaseClient';
-import { PRESET_EBOOK_SUNNAH_ALL } from '../data/ebookSunnahPresets';
+import type { LibraryShardId } from './firebaseClient';
 import { voiceNotifier } from '../utils/voiceNotifier';
-import { RAW_SMASA_BOOKS_CSV } from '../data/smasaBooksData';
-import { PRESET_BOOK_COLLECTIONS } from '../data/presetKoleksiBuku';
 import { parseRawSmasaLine, formatDriveCoverUrl } from './smasaCatalogSync';
 import { generateDummyCoverDataUrl, hasRealBookCover } from '../components/BookCover';
 import { getCuratedNonDriveCover } from '../data/curatedBookCovers';
@@ -553,7 +538,7 @@ const DEFAULT_SETTINGS: Settings = {
   ruangBacaIzinkanUnduh: true,
   ruangBacaTampilkanLinkSibi: true,
   ruangBacaDefaultViewer: 'gview',
-  ruangBacaCustomBooks: PRESET_EBOOK_SUNNAH_ALL,
+  ruangBacaCustomBooks: [],
   ruangBacaExternalSources: [],
   // Pengaturan Tampilan Buku Tamu Publik (Bawaan Web vs Sematan Eksternal)
   bukuTamuMode: 'bawaan',
@@ -1155,7 +1140,22 @@ class DatabaseService {
   private lastLocalMutationTime: number = 0;
   private stateRevision: number = 0;
   private isSendingToServer: boolean = false;
+  private isFullDatabaseLoaded: boolean = false;
+  private fullDatabaseLoadPromise: Promise<boolean> | null = null;
   private syncChannel: BroadcastChannel | null = null;
+  private firebaseClientMod: typeof import('./firebaseClient') | null = null;
+  private firebaseClientPromise: Promise<typeof import('./firebaseClient')> | null = null;
+
+  private async loadFirebaseClient(): Promise<typeof import('./firebaseClient')> {
+    if (this.firebaseClientMod) return this.firebaseClientMod;
+    if (!this.firebaseClientPromise) {
+      this.firebaseClientPromise = import('./firebaseClient').then((mod) => {
+        this.firebaseClientMod = mod;
+        return mod;
+      });
+    }
+    return this.firebaseClientPromise;
+  }
 
   constructor() {
     this.state = this.loadFromStorage();
@@ -1172,10 +1172,19 @@ class DatabaseService {
       } catch {}
 
       this.initBroadcastChannel();
-      this.initFirebaseSync();
+
+      // Defer 523KB Firebase SDK load until after First Paint so initial UI opens immediately
+      const scheduleFirebaseInit = () => {
+        this.initFirebaseSync().catch(() => {});
+      };
+      if (typeof (window as any).requestIdleCallback === 'function') {
+        (window as any).requestIdleCallback(scheduleFirebaseInit, { timeout: 1500 });
+      } else {
+        setTimeout(scheduleFirebaseInit, 500);
+      }
 
       // Hydrate from local IndexedDB first (~10-20ms) with a 250ms ceiling,
-      // then revalidate with /api/db?rev=... (returns instant 304 Not Modified when up to date!)
+      // then revalidate with /api/db?rev=... (or lightweight ?mode=public for new public visitors!)
       Promise.race([
         this.initIndexedDbBackup().catch(() => {}),
         new Promise<void>((resolve) => setTimeout(resolve, 250)),
@@ -1185,7 +1194,7 @@ class DatabaseService {
 
       // Guarantee pending uploads & Firestore mutations are flushed immediately when user closes or switches tab
       const flushAllPending = () => {
-        if (this.hasPendingPush) {
+        if (this.hasPendingPush && this.isFullDatabaseLoaded && !(this.state as any)._partialPublicMode) {
           try {
             const payload = JSON.stringify({
               ...this.state,
@@ -1373,11 +1382,11 @@ class DatabaseService {
         }
       }
     }
-    // Cap at 5000 most recent tombstones per collection to keep payloads fast
+    // Cap at 300 most recent tombstones per collection to keep database lightweight & fast
     const entries = Object.entries(out);
-    if (entries.length > 5000) {
+    if (entries.length > 300) {
       entries.sort((x, y) => y[1] - x[1]);
-      return Object.fromEntries(entries.slice(0, 5000));
+      return Object.fromEntries(entries.slice(0, 300));
     }
     return out;
   }
@@ -1413,9 +1422,9 @@ class DatabaseService {
       }
     }
     const entries = Object.entries(dr[collection]);
-    if (entries.length > 5000) {
+    if (entries.length > 300) {
       entries.sort((x, y) => y[1] - x[1]);
-      dr[collection] = Object.fromEntries(entries.slice(0, 5000));
+      dr[collection] = Object.fromEntries(entries.slice(0, 300));
     }
   }
 
@@ -1798,6 +1807,9 @@ class DatabaseService {
       if (isIdbNewer || nextSig !== prevSig) {
         this.stateRevision = Math.max(this.stateRevision, idbRevision);
         this.state = nextSanitized;
+        if (!(idbSaved.state as any)._partialPublicMode && Array.isArray(idbSaved.state.users) && idbSaved.state.users.length > 5) {
+          this.isFullDatabaseLoaded = true;
+        }
         this.saveLightweightLocalMeta();
         this.notifyListeners();
       }
@@ -2189,8 +2201,8 @@ class DatabaseService {
           }
         }
         merged.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
-        if (merged.length !== this.state.logs.length) {
-          this.state.logs = merged.slice(0, 1000);
+        if (merged.length !== this.state.logs.length || this.state.logs.length > 150) {
+          this.state.logs = merged.slice(0, 150);
           changed = true;
         }
       }
@@ -2266,15 +2278,16 @@ class DatabaseService {
     }
   }
 
-  private initFirebaseSync() {
+  private async initFirebaseSync() {
+    const fb = await this.loadFirebaseClient();
     if (typeof window !== 'undefined') {
       // Automatic online & tab-focus reconciliation: only push pending authenticated mutations (zero read bursts)
       const triggerOnlineReconcile = () => {
         const now = Date.now();
         if (now - this.lastVisibilitySyncTime < 30000) return;
         this.lastVisibilitySyncTime = now;
-        if (navigator.onLine === false || isFirestoreQuotaExhausted) return;
-        if (this.hasPendingCloudPush && auth.currentUser?.emailVerified) {
+        if (navigator.onLine === false || fb.isFirestoreQuotaExhausted) return;
+        if (this.hasPendingCloudPush && fb.auth.currentUser?.emailVerified) {
           this.pushToFirestore().catch(() => {});
         }
       };
@@ -2288,7 +2301,7 @@ class DatabaseService {
     }
 
     // When Google Auth connects: only push if local changes are actually pending (avoid auto-reading all 8 huge shards on every page refresh)
-    subscribeFirebaseAuth((fbUser) => {
+    fb.subscribeFirebaseAuth((fbUser) => {
       if (fbUser) {
         this.firebaseAuthUser = {
           uid: fbUser.uid,
@@ -2296,9 +2309,9 @@ class DatabaseService {
           displayName: fbUser.displayName,
           photoURL: fbUser.photoURL,
         };
-        this.isFirestoreConnected = !isFirestoreQuotaExhausted;
+        this.isFirestoreConnected = !fb.isFirestoreQuotaExhausted;
         this.notifyListeners();
-        if (this.hasPendingCloudPush && !isFirestoreQuotaExhausted) {
+        if (this.hasPendingCloudPush && !fb.isFirestoreQuotaExhausted) {
           this.pushToFirestore().catch(() => {});
         }
       } else {
@@ -2309,7 +2322,8 @@ class DatabaseService {
   }
 
   public async pushToFirestore(forceAll: boolean = false): Promise<boolean> {
-    if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    const fb = await this.loadFirebaseClient();
+    if (!fb.auth.currentUser || !fb.auth.currentUser.emailVerified) {
       this.hasPendingCloudPush = true;
       return false;
     }
@@ -2487,7 +2501,7 @@ class DatabaseService {
 
       const results = await Promise.all(
         shardsToWrite.map(async (s) => {
-          const res = await saveLibraryShardToFirestore(s.id, s.count, s.payload);
+          const res = await fb.saveLibraryShardToFirestore(s.id, s.count, s.payload);
           if (res.success) {
             this.lastSyncedShardFingerprints[s.id] = this.computeShardFingerprint(s.payload);
           }
@@ -2521,7 +2535,8 @@ class DatabaseService {
       clearTimeout(this.firestoreTimeout);
       this.firestoreTimeout = null;
     }
-    if (auth.currentUser && auth.currentUser.emailVerified && !isFirestoreQuotaExhausted) {
+    const fb = this.firebaseClientMod;
+    if (fb?.auth?.currentUser && fb.auth.currentUser.emailVerified && !fb.isFirestoreQuotaExhausted) {
       this.pushToFirestore().catch(() => {});
     }
   }
@@ -2533,26 +2548,28 @@ class DatabaseService {
     error: string | null;
     authUser: { uid: string; email: string | null; displayName: string | null } | null;
   } {
+    const currentFbUser = this.firebaseClientMod?.auth?.currentUser || null;
     return {
-      isConnected: Boolean(auth.currentUser?.emailVerified),
+      isConnected: Boolean(currentFbUser?.emailVerified),
       isSyncing: this.isFirestoreSyncing,
       lastSyncTime: this.lastFirestoreSync,
       error: this.lastFirestoreSyncError,
-      authUser: auth.currentUser
+      authUser: currentFbUser
         ? {
-            uid: auth.currentUser.uid,
-            email: auth.currentUser.email,
-            displayName: auth.currentUser.displayName,
+            uid: currentFbUser.uid,
+            email: currentFbUser.email,
+            displayName: currentFbUser.displayName,
           }
         : null,
     };
   }
 
   public async triggerManualFirestoreAutosave(): Promise<{ success: boolean; message: string; timestamp: string }> {
+    const fb = await this.loadFirebaseClient();
     // Selalu tarik & gabungkan data terbaru dari Cloud (Draft <-> Deploy) terlebih dahulu
     await this.pullFromFirestore().catch(() => false);
 
-    if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    if (!fb.auth.currentUser || !fb.auth.currentUser.emailVerified) {
       return {
         success: true,
         message: `Data terbaru dari Cloud berhasil dimuat (${this.state.buku.length} buku, ${this.state.anggota.length} anggota). Hubungkan akun Google untuk mengirim perubahan lokal ke Cloud.`,
@@ -2570,7 +2587,8 @@ class DatabaseService {
   }
 
   public async pullFromFirestore(): Promise<boolean> {
-    if (isFirestoreQuotaExhausted) {
+    const fb = await this.loadFirebaseClient();
+    if (fb.isFirestoreQuotaExhausted) {
       return false;
     }
     try {
@@ -2584,14 +2602,14 @@ class DatabaseService {
         settingsShard,
         settingsAssetsShard,
       ] = await Promise.all([
-        loadLibraryShardFromFirestore('catalog'),
-        loadLibraryShardFromFirestore('exemplars'),
-        loadLibraryShardFromFirestore('members'),
-        loadLibraryShardFromFirestore('users_data'),
-        loadLibraryShardFromFirestore('circulation'),
-        loadLibraryShardFromFirestore('visits'),
-        loadLibraryShardFromFirestore('settings'),
-        loadLibraryShardFromFirestore('settings_assets'),
+        fb.loadLibraryShardFromFirestore('catalog'),
+        fb.loadLibraryShardFromFirestore('exemplars'),
+        fb.loadLibraryShardFromFirestore('members'),
+        fb.loadLibraryShardFromFirestore('users_data'),
+        fb.loadLibraryShardFromFirestore('circulation'),
+        fb.loadLibraryShardFromFirestore('visits'),
+        fb.loadLibraryShardFromFirestore('settings'),
+        fb.loadLibraryShardFromFirestore('settings_assets'),
       ]);
 
       let updated = false;
@@ -2668,7 +2686,8 @@ class DatabaseService {
       }
 
       // 3. If authenticated with Google, push merged state back so both Draft & Deployed stay identical!
-      if (auth.currentUser && auth.currentUser.emailVerified && !isFirestoreQuotaExhausted) {
+      const fb = this.firebaseClientMod;
+      if (fb?.auth?.currentUser && fb.auth.currentUser.emailVerified && !fb.isFirestoreQuotaExhausted) {
         await this.pushToFirestore().catch(() => false);
       }
 
@@ -2777,17 +2796,151 @@ class DatabaseService {
     }
   }
 
+  /**
+   * Ensure the complete authoritative database (users, full members, print settings, logs)
+   * is loaded from /api/db. Called automatically on Login, Admin access, or before any server push.
+   */
+  public async ensureFullDatabaseLoaded(): Promise<boolean> {
+    if (this.isFullDatabaseLoaded) return true;
+    if (this.fullDatabaseLoadPromise) return this.fullDatabaseLoadPromise;
+
+    this.fullDatabaseLoadPromise = (async () => {
+      try {
+        const res = await fetch('/api/db');
+        if (!res.ok) return false;
+        const json = await res.json();
+        if (!json?.success || !json?.data) return false;
+
+        const serverRevision = Number(json.data._revision || 0);
+        const currentLoggedIn = this.state.currentUser;
+        const wasPartialPublic = Boolean((this.state as any)._partialPublicMode);
+        const mergedDeletedRecords = this.mergeTombstoneMaps(
+          wasPartialPublic ? undefined : this.state.deletedRecords,
+          json.data.deletedRecords
+        );
+
+        // Preserve any new records created during lightweight public mode (e.g. Buku Tamu, Request Buku, Ulasan, Daftar Mandiri)
+        const preferServerOnTie = true;
+        const mergedBuku = this.mergeBooksCollection(
+          this.state.buku,
+          Array.isArray(json.data.buku) ? json.data.buku : [],
+          mergedDeletedRecords.buku,
+          preferServerOnTie
+        );
+        const mergedEksemplar = this.mergeExemplarsCollection(
+          wasPartialPublic ? [] : this.state.eksemplar,
+          Array.isArray(json.data.eksemplar) ? json.data.eksemplar : [],
+          mergedDeletedRecords.eksemplar,
+          preferServerOnTie
+        );
+        const serverMemberIds = new Set(
+          (Array.isArray(json.data.anggota) ? json.data.anggota : []).map((a: any) => String(a?.id || ''))
+        );
+        const newlyRegisteredPublicMembers = wasPartialPublic
+          ? (this.state.anggota || []).filter((a) => a?.id && !serverMemberIds.has(String(a.id)))
+          : this.state.anggota;
+        const mergedAnggota = this.mergeMembersCollection(
+          newlyRegisteredPublicMembers,
+          Array.isArray(json.data.anggota) ? json.data.anggota : [],
+          mergedDeletedRecords.anggota,
+          preferServerOnTie
+        );
+
+        const resolvedSettings: Settings = {
+          ...DEFAULT_SETTINGS,
+          ...(json.data.settings || {}),
+          ...(wasPartialPublic && this.state.settings?.ruangBacaReadStats
+            ? {
+                ruangBacaReadStats: {
+                  ...(json.data.settings?.ruangBacaReadStats || {}),
+                  ...(this.state.settings.ruangBacaReadStats || {}),
+                },
+              }
+            : {}),
+          ...(wasPartialPublic && Array.isArray(this.state.settings?.ruangBacaReadLogs) && this.state.settings.ruangBacaReadLogs.length > 0
+            ? {
+                ruangBacaReadLogs: this.mergeCollectionsById(
+                  this.state.settings.ruangBacaReadLogs as any[],
+                  (json.data.settings?.ruangBacaReadLogs || []) as any[],
+                  undefined,
+                  false
+                ).slice(0, 150),
+              }
+            : {}),
+          _settingsUpdatedAt: Math.max(
+            Number(this.state.settings?._settingsUpdatedAt || 0),
+            Number(json.data.settings?._settingsUpdatedAt || 0)
+          ),
+        };
+
+        const fullCandidate: any = {
+          ...json.data,
+          deletedRecords: mergedDeletedRecords,
+          buku: mergedBuku,
+          eksemplar: mergedEksemplar,
+          anggota: mergedAnggota,
+          settings: resolvedSettings,
+          kunjungan: this.mergeCollectionsById(this.state.kunjungan, json.data.kunjungan || [], mergedDeletedRecords.kunjungan, preferServerOnTie),
+          peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman || [], mergedDeletedRecords.peminjaman, preferServerOnTie),
+          pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian || [], mergedDeletedRecords.pengembalian, preferServerOnTie),
+          denda: this.mergeCollectionsById(this.state.denda, json.data.denda || [], mergedDeletedRecords.denda, preferServerOnTie),
+          requestBuku: this.mergeCollectionsById(this.state.requestBuku || [], json.data.requestBuku || [], mergedDeletedRecords.requestBuku, preferServerOnTie),
+          reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku || [], json.data.reservasiBuku || [], mergedDeletedRecords.reservasiBuku, preferServerOnTie),
+          ulasanBuku: this.mergeCollectionsById(this.state.ulasanBuku || [], json.data.ulasanBuku || [], mergedDeletedRecords.ulasanBuku, preferServerOnTie),
+          logs: this.mergeCollectionsById(this.state.logs, json.data.logs || [], undefined, preferServerOnTie),
+          users: this.mergeCollectionsById(
+            wasPartialPublic ? (this.state.users || []).filter((u) => !['USR-001', 'USR-002', 'USR-003'].includes(u.id)) : this.state.users,
+            json.data.users || [],
+            mergedDeletedRecords.users,
+            preferServerOnTie,
+            (u) => this.getUserTombstoneKeys(u)
+          ),
+          currentUser: currentLoggedIn || null,
+        };
+        delete fullCandidate._partialPublicMode;
+
+        this.state = this.sanitizeState(fullCandidate);
+        this.isFullDatabaseLoaded = true;
+        this.stateRevision = Math.max(this.stateRevision, serverRevision);
+        (this.state as any)._revision = this.stateRevision;
+        const etag = res.headers.get('ETag');
+        if (etag) this.lastServerEtag = etag;
+        this.scheduleIndexedDbSave(this.state, this.stateRevision);
+        this.saveLightweightLocalMeta();
+        this.isServerConnected = true;
+        this.lastServerSync = new Date().toISOString();
+        this.notifyListeners();
+        return true;
+      } catch (err) {
+        console.warn('Full database hydration warning:', err);
+        return false;
+      } finally {
+        this.fullDatabaseLoadPromise = null;
+      }
+    })();
+
+    return this.fullDatabaseLoadPromise;
+  }
+
   private async initServerSync() {
     try {
-      const hasCachedState =
+      const hasCachedFullState =
+        this.isFullDatabaseLoaded &&
         Array.isArray(this.state.buku) &&
         this.state.buku.length > 0 &&
         this.stateRevision > 0;
-      const syncUrl = hasCachedState
+
+      // For first-time public visitors without an active login session, fetch the lightweight
+      // ?mode=public payload (~65% smaller: skips 1,310 user accounts, 1,000 logs, tombstones, and print TTD/stempel)
+      const useLightweightPublicBoot = !this.state.currentUser && !hasCachedFullState;
+
+      const syncUrl = useLightweightPublicBoot
+        ? '/api/db?mode=public'
+        : hasCachedFullState
         ? `/api/db?rev=${encodeURIComponent(String(this.stateRevision))}`
         : '/api/db';
       const reqHeaders: HeadersInit =
-        hasCachedState && this.lastServerEtag
+        !useLightweightPublicBoot && hasCachedFullState && this.lastServerEtag
           ? { 'If-None-Match': this.lastServerEtag }
           : {};
       const res = await fetch(syncUrl, { headers: reqHeaders });
@@ -2797,127 +2950,156 @@ class DatabaseService {
       } else if (res.ok) {
         const json = await res.json();
         if (json.success && json.data) {
-          // If user already started uploading/editing before initial GET completed, push local state!
-          const serverRevision = Number(json.data._revision || 0);
-          if (this.hasPendingPush && (Date.now() - this.lastLocalMutationTime < 5000)) {
-            await this.pushToServer();
-            return;
-          }
-
-          const currentLoggedIn = this.state.currentUser;
-          const serverBooks = Array.isArray(json.data.buku) ? json.data.buku : [];
-          const serverEx = Array.isArray(json.data.eksemplar) ? json.data.eksemplar : [];
-          const serverMembers = Array.isArray(json.data.anggota) ? json.data.anggota : [];
-          const serverExplicitlyClearedAt = Number(json.data._clearedAt || 0);
-          const localClearedAt = Number((this.state as any)._clearedAt || 0);
-          const preferServerOnTie = serverRevision >= this.stateRevision;
-
-          const mergedDeletedRecords = this.mergeTombstoneMaps(
-            this.state.deletedRecords,
-            json.data.deletedRecords
-          );
-
-          const mergedBuku =
-            serverExplicitlyClearedAt > localClearedAt && serverBooks.length === 0
-              ? []
-              : localClearedAt > serverExplicitlyClearedAt && this.state.buku.length === 0
-              ? []
-              : this.mergeBooksCollection(this.state.buku, serverBooks, mergedDeletedRecords.buku, preferServerOnTie);
-
-          const mergedEksemplar =
-            serverExplicitlyClearedAt > localClearedAt && serverEx.length === 0
-              ? []
-              : localClearedAt > serverExplicitlyClearedAt && this.state.eksemplar.length === 0
-              ? []
-              : this.mergeExemplarsCollection(this.state.eksemplar, serverEx, mergedDeletedRecords.eksemplar, preferServerOnTie);
-
-          const mergedAnggota = this.mergeMembersCollection(
-            this.state.anggota,
-            serverMembers,
-            mergedDeletedRecords.anggota,
-            preferServerOnTie
-          );
-
-          const localSettingsTime = Number(this.state.settings?._settingsUpdatedAt || 0);
-          const serverSettingsTime = Number(json.data.settings?._settingsUpdatedAt || 0);
-          let needPushBackToServer = false;
-
-          // Sinkronisasi Pengaturan Dua Arah: Selalu ambil yang paling mutakhir
-          let resolvedInitSettings: Settings;
-          if (localSettingsTime > serverSettingsTime && this.state.settings) {
-            resolvedInitSettings = {
+          if (useLightweightPublicBoot && json.data._partialPublicMode) {
+            const serverRevision = Number(json.data._revision || 0);
+            const currentLoggedIn = this.state.currentUser;
+            const resolvedPublicSettings: Settings = {
               ...DEFAULT_SETTINGS,
-              ...(json.data.settings || {}),
               ...this.state.settings,
-              _settingsUpdatedAt: localSettingsTime,
+              ...(json.data.settings || {}),
             };
-            needPushBackToServer = true;
+            const partialState: any = this.sanitizeState({
+              ...this.state,
+              ...json.data,
+              settings: resolvedPublicSettings,
+              users: this.state.users,
+              currentUser: currentLoggedIn || null,
+            });
+            partialState._partialPublicMode = true;
+            this.state = partialState;
+            this.stateRevision = Math.max(this.stateRevision, serverRevision);
+            (this.state as any)._revision = this.stateRevision;
+            this.isFullDatabaseLoaded = false;
+            this.isServerConnected = true;
+            this.lastServerSync = new Date().toISOString();
+            this.notifyListeners();
           } else {
-            resolvedInitSettings = {
-              ...DEFAULT_SETTINGS,
-              ...this.state.settings,
-              ...(json.data.settings || {}),
-              _settingsUpdatedAt: Math.max(localSettingsTime, serverSettingsTime),
-            };
+            // If user already started uploading/editing before initial GET completed, push local state!
+            const serverRevision = Number(json.data._revision || 0);
+            if (this.hasPendingPush && (Date.now() - this.lastLocalMutationTime < 5000)) {
+              this.isFullDatabaseLoaded = true;
+              await this.pushToServer();
+              return;
+            }
+
+            const currentLoggedIn = this.state.currentUser;
+            const serverBooks = Array.isArray(json.data.buku) ? json.data.buku : [];
+            const serverEx = Array.isArray(json.data.eksemplar) ? json.data.eksemplar : [];
+            const serverMembers = Array.isArray(json.data.anggota) ? json.data.anggota : [];
+            const serverExplicitlyClearedAt = Number(json.data._clearedAt || 0);
+            const localClearedAt = Number((this.state as any)._clearedAt || 0);
+            const preferServerOnTie = serverRevision >= this.stateRevision;
+
+            const mergedDeletedRecords = this.mergeTombstoneMaps(
+              this.state.deletedRecords,
+              json.data.deletedRecords
+            );
+
+            const mergedBuku =
+              serverExplicitlyClearedAt > localClearedAt && serverBooks.length === 0
+                ? []
+                : localClearedAt > serverExplicitlyClearedAt && this.state.buku.length === 0
+                ? []
+                : this.mergeBooksCollection(this.state.buku, serverBooks, mergedDeletedRecords.buku, preferServerOnTie);
+
+            const mergedEksemplar =
+              serverExplicitlyClearedAt > localClearedAt && serverEx.length === 0
+                ? []
+                : localClearedAt > serverExplicitlyClearedAt && this.state.eksemplar.length === 0
+                ? []
+                : this.mergeExemplarsCollection(this.state.eksemplar, serverEx, mergedDeletedRecords.eksemplar, preferServerOnTie);
+
+            const mergedAnggota = this.mergeMembersCollection(
+              this.state.anggota,
+              serverMembers,
+              mergedDeletedRecords.anggota,
+              preferServerOnTie
+            );
+
+            const localSettingsTime = Number(this.state.settings?._settingsUpdatedAt || 0);
+            const serverSettingsTime = Number(json.data.settings?._settingsUpdatedAt || 0);
+            let needPushBackToServer = false;
+
+            // Sinkronisasi Pengaturan Dua Arah: Selalu ambil yang paling mutakhir
+            let resolvedInitSettings: Settings;
+            if (localSettingsTime > serverSettingsTime && this.state.settings) {
+              resolvedInitSettings = {
+                ...DEFAULT_SETTINGS,
+                ...(json.data.settings || {}),
+                ...this.state.settings,
+                _settingsUpdatedAt: localSettingsTime,
+              };
+              needPushBackToServer = true;
+            } else {
+              resolvedInitSettings = {
+                ...DEFAULT_SETTINGS,
+                ...this.state.settings,
+                ...(json.data.settings || {}),
+                _settingsUpdatedAt: Math.max(localSettingsTime, serverSettingsTime),
+              };
+            }
+
+            // Jika lokal punya catatan penghapusan (tombstone) yang belum ada di server, dorong balik ke server
+            if (
+              JSON.stringify(mergedDeletedRecords) !==
+              JSON.stringify(this.mergeTombstoneMaps(json.data.deletedRecords, undefined))
+            ) {
+              needPushBackToServer = true;
+            }
+
+            this.state = this.sanitizeState({
+              ...json.data,
+              deletedRecords: mergedDeletedRecords,
+              buku: mergedBuku,
+              eksemplar: mergedEksemplar,
+              anggota: mergedAnggota,
+              pengarang:
+                this.state.pengarang.length > (json.data.pengarang?.length || 0)
+                  ? this.state.pengarang
+                  : json.data.pengarang || INITIAL_PENGARANG,
+              penerbit:
+                this.state.penerbit.length > (json.data.penerbit?.length || 0)
+                  ? this.state.penerbit
+                  : json.data.penerbit || INITIAL_PENERBIT,
+              rak:
+                this.state.rak.length > (json.data.rak?.length || 0)
+                  ? this.state.rak
+                  : json.data.rak || INITIAL_RAK,
+              settings: resolvedInitSettings,
+              kunjungan: this.mergeCollectionsById(this.state.kunjungan, json.data.kunjungan || [], mergedDeletedRecords.kunjungan, preferServerOnTie),
+              peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman || [], mergedDeletedRecords.peminjaman, preferServerOnTie),
+              pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian || [], mergedDeletedRecords.pengembalian, preferServerOnTie),
+              denda: this.mergeCollectionsById(this.state.denda, json.data.denda || [], mergedDeletedRecords.denda, preferServerOnTie),
+              requestBuku: this.mergeCollectionsById(this.state.requestBuku || [], json.data.requestBuku || [], mergedDeletedRecords.requestBuku, preferServerOnTie),
+              reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku || [], json.data.reservasiBuku || [], mergedDeletedRecords.reservasiBuku, preferServerOnTie),
+              ulasanBuku: this.mergeCollectionsById(this.state.ulasanBuku || [], json.data.ulasanBuku || [], mergedDeletedRecords.ulasanBuku, preferServerOnTie),
+              logs: this.mergeCollectionsById(this.state.logs, json.data.logs || [], undefined, preferServerOnTie),
+              users: this.mergeCollectionsById(this.state.users, json.data.users || [], mergedDeletedRecords.users, preferServerOnTie, (u) => this.getUserTombstoneKeys(u)),
+              currentUser: currentLoggedIn || null,
+            });
+            delete (this.state as any)._partialPublicMode;
+            this.isFullDatabaseLoaded = true;
+
+            if (needPushBackToServer) {
+              setTimeout(() => {
+                this.pushToServer(true).catch(() => {});
+              }, 300);
+            }
+
+            this.stateRevision = Math.max(this.stateRevision, serverRevision);
+            (this.state as any)._revision = this.stateRevision;
+            this.hasPendingPush = false;
+            const etag = res.headers.get('ETag');
+            if (etag) this.lastServerEtag = etag;
+
+            this.scheduleIndexedDbSave(this.state, this.stateRevision);
+            this.saveLightweightLocalMeta();
+            this.isServerConnected = true;
+            this.lastServerSync = new Date().toISOString();
+            this.notifyListeners();
           }
-
-          // Jika lokal punya catatan penghapusan (tombstone) yang belum ada di server, dorong balik ke server
-          if (
-            JSON.stringify(mergedDeletedRecords) !==
-            JSON.stringify(this.mergeTombstoneMaps(json.data.deletedRecords, undefined))
-          ) {
-            needPushBackToServer = true;
-          }
-
-          this.state = this.sanitizeState({
-            ...json.data,
-            deletedRecords: mergedDeletedRecords,
-            buku: mergedBuku,
-            eksemplar: mergedEksemplar,
-            anggota: mergedAnggota,
-            pengarang:
-              this.state.pengarang.length > (json.data.pengarang?.length || 0)
-                ? this.state.pengarang
-                : json.data.pengarang || INITIAL_PENGARANG,
-            penerbit:
-              this.state.penerbit.length > (json.data.penerbit?.length || 0)
-                ? this.state.penerbit
-                : json.data.penerbit || INITIAL_PENERBIT,
-            rak:
-              this.state.rak.length > (json.data.rak?.length || 0)
-                ? this.state.rak
-                : json.data.rak || INITIAL_RAK,
-            settings: resolvedInitSettings,
-            kunjungan: this.mergeCollectionsById(this.state.kunjungan, json.data.kunjungan || [], mergedDeletedRecords.kunjungan, preferServerOnTie),
-            peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman || [], mergedDeletedRecords.peminjaman, preferServerOnTie),
-            pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian || [], mergedDeletedRecords.pengembalian, preferServerOnTie),
-            denda: this.mergeCollectionsById(this.state.denda, json.data.denda || [], mergedDeletedRecords.denda, preferServerOnTie),
-            requestBuku: this.mergeCollectionsById(this.state.requestBuku || [], json.data.requestBuku || [], mergedDeletedRecords.requestBuku, preferServerOnTie),
-            reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku || [], json.data.reservasiBuku || [], mergedDeletedRecords.reservasiBuku, preferServerOnTie),
-            ulasanBuku: this.mergeCollectionsById(this.state.ulasanBuku || [], json.data.ulasanBuku || [], mergedDeletedRecords.ulasanBuku, preferServerOnTie),
-            logs: this.mergeCollectionsById(this.state.logs, json.data.logs || [], undefined, preferServerOnTie),
-            users: this.mergeCollectionsById(this.state.users, json.data.users || [], mergedDeletedRecords.users, preferServerOnTie, (u) => this.getUserTombstoneKeys(u)),
-            currentUser: currentLoggedIn || null,
-          });
-
-          if (needPushBackToServer) {
-            setTimeout(() => {
-              this.pushToServer(true).catch(() => {});
-            }, 300);
-          }
-
-          this.stateRevision = Math.max(this.stateRevision, serverRevision);
-          (this.state as any)._revision = this.stateRevision;
-          this.hasPendingPush = false;
-          const etag = res.headers.get('ETag');
-          if (etag) this.lastServerEtag = etag;
-
-          this.scheduleIndexedDbSave(this.state, this.stateRevision);
-          this.saveLightweightLocalMeta();
-          this.isServerConnected = true;
-          this.lastServerSync = new Date().toISOString();
-          this.notifyListeners();
         } else {
+          this.isFullDatabaseLoaded = true;
           await this.pushToServer();
           this.isServerConnected = true;
           this.lastServerSync = new Date().toISOString();
@@ -3021,20 +3203,42 @@ class DatabaseService {
     }
 
     try {
+      const stayLightweightPublic = !this.isFullDatabaseLoaded && !this.state.currentUser;
       const headers: Record<string, string> = {};
-      if (this.lastServerEtag) {
+      if (!stayLightweightPublic && this.lastServerEtag) {
         headers['If-None-Match'] = this.lastServerEtag;
       }
-      const res = await fetch(`/api/db?rev=${this.stateRevision}`, { headers });
+      const pullUrl = stayLightweightPublic
+        ? `/api/db?mode=public&rev=${this.stateRevision}`
+        : `/api/db?rev=${this.stateRevision}`;
+      const res = await fetch(pullUrl, { headers });
       if (res.status === 304) {
         this.isServerConnected = true;
         return;
       }
       if (res.ok) {
         const etag = res.headers.get('ETag');
-        if (etag) this.lastServerEtag = etag;
+        if (!stayLightweightPublic && etag) this.lastServerEtag = etag;
         const json = await res.json();
         if (json.success && json.data) {
+          if (stayLightweightPublic && json.data._partialPublicMode) {
+            const serverRevision = Number(json.data._revision || 0);
+            const partialState: any = this.sanitizeState({
+              ...this.state,
+              ...json.data,
+              settings: { ...DEFAULT_SETTINGS, ...this.state.settings, ...(json.data.settings || {}) },
+              users: this.state.users,
+              currentUser: this.state.currentUser,
+            });
+            partialState._partialPublicMode = true;
+            this.state = partialState;
+            this.stateRevision = Math.max(this.stateRevision, serverRevision);
+            (this.state as any)._revision = this.stateRevision;
+            this.isServerConnected = true;
+            this.lastServerSync = new Date().toISOString();
+            this.notifyListeners();
+            return;
+          }
           // Double check guard after async fetch
           if (
             this.hasPendingPush ||
@@ -3159,16 +3363,23 @@ class DatabaseService {
       this.pendingServerPushAgain = true;
       return true;
     }
+    // SAFETY: Never push a lightweight partial public state to overwrite full server DB.
+    // First hydrate full DB & merge any new public mutations (Buku Tamu / Request / Ulasan / Daftar Mandiri).
+    if (!this.isFullDatabaseLoaded || (this.state as any)._partialPublicMode) {
+      const hydrated = await this.ensureFullDatabaseLoaded();
+      if (!hydrated) return false;
+    }
     this.isSendingToServer = true;
     const pushedRevision = this.stateRevision;
     try {
-      const payload = {
+      const payload: any = {
         ...this.state,
         currentUser: null,
         _revision: pushedRevision,
         ...(explicitAdminSettingsSave ? { _explicitAdminSettingsSave: true } : {}),
         ...(isCloudSyncOverride ? { _cloudSyncOverride: true } : {}),
       };
+      delete payload._partialPublicMode;
       const res = await fetch('/api/db', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3863,34 +4074,6 @@ class DatabaseService {
       if (!Array.isArray(raw.buku)) {
         raw.buku = [];
       } else {
-        // Build lookup map of known official SMASA & Preset covers by normalized title and ISBN
-        const knownCoverByTitle = new Map<string, string>();
-        const knownCoverByIsbn = new Map<string, string>();
-
-        const rawLines = RAW_SMASA_BOOKS_CSV.split(/\r?\n/).filter((l) => l.trim().length > 0);
-        rawLines.forEach((line) => {
-          const parsed = parseRawSmasaLine(line);
-          if (parsed && parsed.coverUrl && parsed.coverUrl.trim()) {
-            const formatted = formatDriveCoverUrl(parsed.coverUrl.trim());
-            knownCoverByTitle.set(parsed.judul.trim().toLowerCase(), formatted);
-            if (parsed.isbn && !parsed.isbn.startsWith('SMASA-') && parsed.isbn !== '-') {
-              knownCoverByIsbn.set(parsed.isbn.replace(/[^0-9xX]/g, '').toLowerCase(), formatted);
-            }
-          }
-        });
-
-        PRESET_BOOK_COLLECTIONS.forEach((pkg) => {
-          pkg.books.forEach((pb) => {
-            if (pb.coverUrl && pb.coverUrl.trim()) {
-              const formatted = formatDriveCoverUrl(pb.coverUrl.trim());
-              knownCoverByTitle.set(pb.judul.trim().toLowerCase(), formatted);
-              if (pb.isbn) {
-                knownCoverByIsbn.set(pb.isbn.replace(/[^0-9xX]/g, '').toLowerCase(), formatted);
-              }
-            }
-          });
-        });
-
         raw.buku = raw.buku.map((b) => {
           if (!b) return b;
           const currentCover = (b.coverUrl || '').trim();
@@ -3915,21 +4098,12 @@ class DatabaseService {
             return { ...b, coverUrl: curatedCover, kategoriId: effectiveKatId, subjekId: effectiveSubjId };
           }
 
-          // 3. Fallback: Check matched non-Drive preset/csv cover
-          const normTitle = (b.judul || '').trim().toLowerCase();
-          const normIsbn = (b.isbn || '').replace(/[^0-9xX]/g, '').toLowerCase();
-          const matchedCover =
-            knownCoverByTitle.get(normTitle) ||
-            (normIsbn && normIsbn.length >= 9 ? knownCoverByIsbn.get(normIsbn) : '') ||
-            '';
-          if (matchedCover && hasRealBookCover(matchedCover)) {
-            return { ...b, coverUrl: matchedCover, kategoriId: effectiveKatId, subjekId: effectiveSubjId };
-          }
-
-          // 4. Leave coverUrl empty when no real photo exists so BookCover renders its fast native themed cover
-          //    (avoids storing 2.6MB+ of redundant inline data:image/svg+xml strings in JSON & IndexedDB)
+          // 3. Leave coverUrl empty when no real photo exists so BookCover renders its fast native themed cover
           return { ...b, coverUrl: '', kategoriId: effectiveKatId, subjekId: effectiveSubjId };
         });
+      }
+      if (Array.isArray(raw.logs) && raw.logs.length > 150) {
+        raw.logs = raw.logs.slice(0, 150);
       }
       if (!Array.isArray(raw.eksemplar)) {
         raw.eksemplar = [];
@@ -4028,21 +4202,12 @@ class DatabaseService {
           );
         };
 
-        const hiddenIdSet = new Set<string>(
-          Array.isArray(raw.settings.ruangBacaHiddenBookIds) ? raw.settings.ruangBacaHiddenBookIds : []
-        );
-        if (!Array.isArray(raw.settings.ruangBacaCustomBooks) || raw.settings.ruangBacaCustomBooks.length === 0) {
-          raw.settings.ruangBacaCustomBooks = PRESET_EBOOK_SUNNAH_ALL.filter((eb) => !hiddenIdSet.has(eb.id));
+        if (!Array.isArray(raw.settings.ruangBacaCustomBooks)) {
+          raw.settings.ruangBacaCustomBooks = [];
         } else {
           raw.settings.ruangBacaCustomBooks = raw.settings.ruangBacaCustomBooks.filter(
             (b: any) => !isRemovedEbookSource(b)
           );
-          const existingIds = new Set(raw.settings.ruangBacaCustomBooks.map((b: any) => b.id));
-          for (const eb of PRESET_EBOOK_SUNNAH_ALL) {
-            if (!existingIds.has(eb.id) && !hiddenIdSet.has(eb.id)) {
-              raw.settings.ruangBacaCustomBooks.push(eb);
-            }
-          }
         }
         if (
           (raw.settings.ruangBacaJenjangDefault as string) === 'CBT_UGM' ||
@@ -4058,7 +4223,11 @@ class DatabaseService {
       return raw;
     }
 
-  public populateMasterBooksAndExemplarsIntoState(target: DatabaseState): { booksAdded: number; exemplarsAdded: number } {
+  public async populateMasterBooksAndExemplarsIntoState(target: DatabaseState): Promise<{ booksAdded: number; exemplarsAdded: number }> {
+    const [{ RAW_SMASA_BOOKS_CSV }, { PRESET_BOOK_COLLECTIONS }] = await Promise.all([
+      import('../data/smasaBooksData'),
+      import('../data/presetKoleksiBuku'),
+    ]);
     if (!Array.isArray(target.buku)) target.buku = [];
     if (!Array.isArray(target.eksemplar)) target.eksemplar = [];
     if (!Array.isArray(target.pengarang)) target.pengarang = [...INITIAL_PENGARANG];
@@ -4319,8 +4488,8 @@ class DatabaseService {
     return { booksAdded, exemplarsAdded };
   }
 
-  public seedMasterCatalogAndExemplars(): { booksAdded: number; exemplarsAdded: number } {
-    const res = this.populateMasterBooksAndExemplarsIntoState(this.state);
+  public async seedMasterCatalogAndExemplars(): Promise<{ booksAdded: number; exemplarsAdded: number }> {
+    const res = await this.populateMasterBooksAndExemplarsIntoState(this.state);
     this.log(
       'ISI_DAFTAR_BUKU_EKSEMPLAR',
       'KOLEKSI',
@@ -4451,21 +4620,25 @@ class DatabaseService {
     (this.state as any)._revision = this.stateRevision;
     this.hasPendingPush = true;
 
-    // 1. Debounced async persist to unlimited IndexedDB (never blocks main thread or hammers IDB in bulk loops)
-    this.scheduleIndexedDbSave(this.state, this.stateRevision);
+    // 1. Debounced async persist to unlimited IndexedDB (only persist full authoritative state)
+    if (this.isFullDatabaseLoaded && !(this.state as any)._partialPublicMode) {
+      this.scheduleIndexedDbSave(this.state, this.stateRevision);
+    }
 
     // 2. Instant coalesced UI re-render + lightweight localStorage meta (never freezes tab with 7MB JSON.stringify!)
     if (this.uiDebounceTimeout) clearTimeout(this.uiDebounceTimeout);
     this.uiDebounceTimeout = setTimeout(() => {
       this.notifyListeners();
 
-      if (this.syncChannel) {
+      if (this.syncChannel && this.isFullDatabaseLoaded) {
         try {
           this.syncChannel.postMessage({ type: 'DB_MUTATED', timestamp: Date.now(), revision: this.stateRevision });
         } catch (err) {}
       }
 
-      this.saveLightweightLocalMeta();
+      if (this.isFullDatabaseLoaded && !(this.state as any)._partialPublicMode) {
+        this.saveLightweightLocalMeta();
+      }
     }, 25);
 
     // 3. Coalesced asynchronous write to central server database (250ms debounce, single-flight queued)
@@ -4478,11 +4651,13 @@ class DatabaseService {
     if (!this.isApplyingRemoteFirestoreUpdate) {
       this.hasPendingCloudPush = true;
       if (this.firestoreTimeout) clearTimeout(this.firestoreTimeout);
-      if (auth.currentUser && auth.currentUser.emailVerified && !isFirestoreQuotaExhausted) {
+      const fb = this.firebaseClientMod;
+      if (fb?.auth?.currentUser && fb.auth.currentUser.emailVerified && !fb.isFirestoreQuotaExhausted) {
         this.isFirestoreSyncing = true;
       }
       this.firestoreTimeout = setTimeout(() => {
-        if (auth.currentUser && auth.currentUser.emailVerified && !isFirestoreQuotaExhausted) {
+        const fbNow = this.firebaseClientMod;
+        if (fbNow?.auth?.currentUser && fbNow.auth.currentUser.emailVerified && !fbNow.isFirestoreQuotaExhausted) {
           this.pushToFirestore().catch(() => {});
         }
       }, 1200);
@@ -4535,7 +4710,7 @@ class DatabaseService {
       ...(idData ? { idData } : {}),
       keterangan,
     };
-    this.state.logs = [newLog, ...this.state.logs.slice(0, 999)];
+    this.state.logs = [newLog, ...this.state.logs.slice(0, 149)];
     this.saveToStorage();
 
     // Trigger written & voice notification for saves, self-service activities, and visitor check-ins
@@ -4704,7 +4879,8 @@ class DatabaseService {
   }
 
   public async loginWithGoogle(): Promise<User> {
-    const fbUser = await signInWithGoogle();
+    const fb = await this.loadFirebaseClient();
+    const fbUser = await fb.signInWithGoogle();
     const email = (fbUser.email || '').trim().toLowerCase();
     const displayName = fbUser.displayName || email.split('@')[0] || 'Pemustaka Google';
     const isBootstrappedAdmin = email === 'cipamon@gmail.com';
@@ -4769,7 +4945,7 @@ class DatabaseService {
       }
     }
 
-    await syncUserProfileToFirestore({
+    await fb.syncUserProfileToFirestore({
       firebaseUser: fbUser,
       role: existingUser.role,
       nomorAnggota: matchedMember?.nomorAnggota || existingUser.id,
@@ -4794,7 +4970,7 @@ class DatabaseService {
         sessionStorage.removeItem('siperpus_active_session_user_v1');
       }
     } catch {}
-    signOutGoogle().catch(() => {});
+    this.firebaseClientMod?.signOutGoogle().catch(() => {});
     this.notifyListeners();
   }
 
@@ -6910,7 +7086,7 @@ class DatabaseService {
         body: JSON.stringify(this.state.settings),
       }),
     ]);
-    if (auth.currentUser && auth.currentUser.emailVerified) {
+    if (this.firebaseClientMod?.auth?.currentUser && this.firebaseClientMod.auth.currentUser.emailVerified) {
       await this.pushToFirestore();
     }
     return this.state.settings;

@@ -541,7 +541,7 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
       }
     }
     mergedLogs.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
-    currentDb.logs = mergedLogs.slice(0, 1000);
+    currentDb.logs = mergedLogs.slice(0, 150);
 
     // 6. Exact Timestamp-Aware Settings + Settings Assets Sync between Draft & Deployed (NEVER stamp Date.now()!)
     const localSettingsTime = Number(currentDb.settings?._settingsUpdatedAt || 0);
@@ -1006,6 +1006,88 @@ let inMemorySettings: any = null;
 let cachedDbEtag = '';
 let cachedDbResponseJson: string | null = null;
 let cachedDbResponseGzip: Buffer | null = null;
+let cachedPublicDbEtag = '';
+let cachedPublicDbResponseJson: string | null = null;
+let cachedPublicDbResponseGzip: Buffer | null = null;
+
+const PUBLIC_OMIT_SETTINGS_MEDIA_KEYS = [
+  'ttdKepalaSekolahUrl',
+  'stempelKepalaSekolahUrl',
+  'ttdKepalaPerpustakaanUrl',
+  'stempelKepalaPerpustakaanUrl',
+  'kopLogoKiriUrl',
+  'kopLogoKananUrl',
+  'ktaLogoUrl',
+  'ktaLogoPemprovUrl',
+  'ktaLogoOsisUrl',
+  'ktaBgImageUrl',
+  'ktaPerpusTtdUrl',
+  'ktaPerpusStempelUrl',
+  'ktaOsisTtdUrl',
+  'ktaOsisStempelUrl',
+  'ktaIdCardTtdUrl',
+  'ktaIdCardStempelUrl',
+] as const;
+
+function buildPublicDatabaseSnapshot(parsed: any): any {
+  if (!parsed || typeof parsed !== 'object') return parsed;
+  const rawSettings = parsed.settings && typeof parsed.settings === 'object' ? { ...parsed.settings } : {};
+  for (const k of PUBLIC_OMIT_SETTINGS_MEDIA_KEYS) {
+    if (typeof rawSettings[k] === 'string' && rawSettings[k].startsWith('data:image/')) {
+      rawSettings[k] = '';
+    }
+  }
+  if (Array.isArray(rawSettings.petugasPenandatangan)) {
+    rawSettings.petugasPenandatangan = rawSettings.petugasPenandatangan.map((p: any) => ({
+      ...p,
+      ttdUrl: typeof p?.ttdUrl === 'string' && p.ttdUrl.startsWith('data:image/') ? '' : p?.ttdUrl,
+      stempelUrl: typeof p?.stempelUrl === 'string' && p.stempelUrl.startsWith('data:image/') ? '' : p?.stempelUrl,
+    }));
+  }
+
+  const compactAnggota = Array.isArray(parsed.anggota)
+    ? parsed.anggota.map((a: any) => ({
+        id: a.id,
+        nomorAnggota: a.nomorAnggota,
+        nisNip: a.nisNip,
+        ...(a.nisn ? { nisn: a.nisn } : {}),
+        nama: a.nama,
+        jenisAnggota: a.jenisAnggota,
+        kelas: a.kelas,
+        jenisKelamin: a.jenisKelamin,
+        foto: a.foto || '',
+        status: a.status,
+        masaBerlaku: a.masaBerlaku,
+        alamat: '',
+        noHp: '',
+        email: '',
+        tanggalLahir: '',
+        tanggalDaftar: '',
+      }))
+    : [];
+
+  const compactEksemplar = Array.isArray(parsed.eksemplar)
+    ? parsed.eksemplar.map((e: any) => ({
+        id: e.id,
+        bukuId: e.bukuId,
+        barcode: e.barcode,
+        status: e.status,
+        kondisi: e.kondisi,
+        rakId: e.rakId,
+      }))
+    : [];
+
+  return {
+    ...parsed,
+    _partialPublicMode: true,
+    settings: rawSettings,
+    users: [],
+    logs: [],
+    deletedRecords: {},
+    anggota: compactAnggota,
+    eksemplar: compactEksemplar,
+  };
+}
 
 let pendingSettingsJson: string | null = null;
 let isSettingsWriteInFlight = false;
@@ -1016,8 +1098,11 @@ let isDbWriteInFlight = false;
 function invalidateDbResponseCache(revision?: number) {
   cachedDbResponseJson = null;
   cachedDbResponseGzip = null;
+  cachedPublicDbResponseJson = null;
+  cachedPublicDbResponseGzip = null;
   const rev = Number(revision || inMemoryDb?._revision || Date.now());
   cachedDbEtag = `W/"siperpus-rev-${rev}"`;
+  cachedPublicDbEtag = `W/"siperpus-pub-rev-${rev}"`;
 }
 
 function flushSettingsWriteQueue() {
@@ -1281,15 +1366,18 @@ app.post('/api/settings', (req, res) => {
   }
 });
 
-// GET /api/db - Read current authoritative shared database (ETag + cached Gzip for ultra-fast sync)
+// GET /api/db - Read current authoritative shared database (ETag + cached Gzip; ?mode=public for lightweight portal boot)
 app.get('/api/db', (req, res) => {
   try {
     const parsed = readDatabase();
-    if (!cachedDbEtag) {
+    if (!cachedDbEtag || !cachedPublicDbEtag) {
       invalidateDbResponseCache(parsed?._revision);
     }
 
-    res.setHeader('ETag', cachedDbEtag);
+    const isPublicMode = req.query.mode === 'public';
+    const activeEtag = isPublicMode ? cachedPublicDbEtag : cachedDbEtag;
+
+    res.setHeader('ETag', activeEtag);
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Vary', 'Accept-Encoding');
 
@@ -1297,8 +1385,33 @@ app.get('/api/db', (req, res) => {
     const clientEtag = req.headers['if-none-match'];
     const clientRev = req.query.rev ? Number(req.query.rev) : 0;
     const serverRev = Number(parsed?._revision || 0);
-    if ((clientEtag && clientEtag === cachedDbEtag) || (clientRev > 0 && serverRev > 0 && clientRev === serverRev)) {
+    if ((clientEtag && clientEtag === activeEtag) || (clientRev > 0 && serverRev > 0 && clientRev === serverRev)) {
       return res.status(304).end();
+    }
+
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+
+    if (isPublicMode) {
+      if (cachedPublicDbResponseJson === null) {
+        const publicData = buildPublicDatabaseSnapshot(parsed);
+        cachedPublicDbResponseJson = JSON.stringify({
+          success: true,
+          data: publicData,
+          connectedClients: sseClients.size,
+          timestamp: new Date().toISOString(),
+        });
+        cachedPublicDbResponseGzip = null;
+      }
+      if (acceptEncoding.includes('gzip')) {
+        if (!cachedPublicDbResponseGzip) {
+          cachedPublicDbResponseGzip = zlib.gzipSync(Buffer.from(cachedPublicDbResponseJson, 'utf-8'), { level: 5 });
+        }
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Encoding', 'gzip');
+        return res.status(200).send(cachedPublicDbResponseGzip);
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return res.status(200).send(cachedPublicDbResponseJson);
     }
 
     if (cachedDbResponseJson === null) {
@@ -1311,7 +1424,6 @@ app.get('/api/db', (req, res) => {
       cachedDbResponseGzip = null;
     }
 
-    const acceptEncoding = String(req.headers['accept-encoding'] || '');
     if (acceptEncoding.includes('gzip')) {
       if (!cachedDbResponseGzip) {
         cachedDbResponseGzip = zlib.gzipSync(Buffer.from(cachedDbResponseJson, 'utf-8'), { level: 5 });
@@ -1338,6 +1450,13 @@ app.post('/api/db', (req, res) => {
     const payload = req.body;
     if (!payload || typeof payload !== 'object') {
       return res.status(400).json({ success: false, error: 'Data database tidak valid' });
+    }
+    if (payload._partialPublicMode === true) {
+      return res.status(409).json({
+        success: false,
+        code: 'PARTIAL_PUBLIC_STATE',
+        error: 'Muatan parsial publik tidak boleh menimpa database penuh',
+      });
     }
 
     const existing = readDatabase();
@@ -1548,7 +1667,7 @@ app.post('/api/db', (req, res) => {
       if (Array.isArray(existing.logs) && existing.logs.length > 0) {
         payload.logs = mergeCollectionWithTombstonesServer(existing.logs, payload.logs || [], undefined, true);
         payload.logs.sort((a: any, b: any) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
-        payload.logs = payload.logs.slice(0, 1000);
+        payload.logs = payload.logs.slice(0, 150);
       }
       if (Array.isArray(existing.users) || Array.isArray(payload.users)) {
         payload.users = mergeCollectionWithTombstonesServer(
@@ -1773,9 +1892,9 @@ function mergeSingleTombstoneMapServer(
   absorb(a);
   absorb(b);
   const entries = Object.entries(out);
-  if (entries.length > 5000) {
+  if (entries.length > 300) {
     entries.sort((x, y) => y[1] - x[1]);
-    return Object.fromEntries(entries.slice(0, 5000));
+    return Object.fromEntries(entries.slice(0, 300));
   }
   return out;
 }

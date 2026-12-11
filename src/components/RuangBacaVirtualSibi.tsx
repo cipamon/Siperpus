@@ -67,8 +67,6 @@ import { resolveBookDdc, DDC_MAIN_CLASSES } from '../utils/ddcHelper';
 import { RuangBacaManualAddModal } from './RuangBacaManualAddModal';
 import { RuangBacaAutoSyncModal } from './RuangBacaAutoSyncModal';
 import { RuangBacaStatsModal } from './RuangBacaStatsModal';
-import { EbookSunnahImportModal } from './EbookSunnahImportModal';
-import { PRESET_EBOOK_SUNNAH_ALL, EBOOK_SUNNAH_CATEGORIES } from '../data/ebookSunnahPresets';
 import {
   PRESET_SEJARAH_INDONESIA,
   SEJARAH_INDONESIA_SERIES,
@@ -501,7 +499,6 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   const [dbukuKelas, setDbukuKelas] = useState<string>('ALL');
   const [dbukuTipe, setDbukuTipe] = useState<'ALL' | 'buku_siswa' | 'buku_guru'>('ALL');
   const [sejarahSubSeries, setSejarahSubSeries] = useState<'ALL' | 'DINAMIKA_KEBANGSAAN' | 'SNI'>('ALL');
-  const [ebookSunnahCategoryFilter, setEbookSunnahCategoryFilter] = useState<string>('ALL');
 
   useEffect(() => {
     if (initialSourceFilter) {
@@ -533,10 +530,9 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   const [showPrintModal, setShowPrintModal] = useState(false);
   const [actionToast, setActionToast] = useState('');
 
-  // New Modals: Manual Add, Auto Sync, Ebook Sunnah Import, and Reading Stats
+  // New Modals: Manual Add, Auto Sync, and Reading Stats
   const [showManualAddModal, setShowManualAddModal] = useState(false);
   const [showAutoSyncModal, setShowAutoSyncModal] = useState(false);
-  const [showEbookSunnahModal, setShowEbookSunnahModal] = useState(false);
   const [showStatsModal, setShowStatsModal] = useState(false);
   const [readerSlowNotice, setReaderSlowNotice] = useState(false);
 
@@ -985,31 +981,6 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     [combinedBooks]
   );
 
-  const getEbookSunnahSubCategoryCount = (catName: string, catSlug: string) => {
-    const fName = catName.toLowerCase();
-    const fSlug = catSlug.toLowerCase();
-    return combinedBooks.filter((b) => {
-      if (!isEbookSunnahBook(b)) return false;
-      const catStr = (b.category || '').toLowerCase();
-      const subjStr = (b.subject || '').toLowerCase();
-      const descStr = (b.description || '').toLowerCase();
-      const urlStr = `${b.sibiUrl || ''} ${b.attachment || ''}`.toLowerCase();
-      return (
-        catStr.includes(fName) ||
-        catStr.includes(fSlug) ||
-        subjStr.includes(fName) ||
-        subjStr.includes(fSlug) ||
-        descStr.includes(fName) ||
-        urlStr.includes(`/${fSlug}/`) ||
-        urlStr.includes(`/${fSlug}`) ||
-        (fSlug.includes('dzikir') && (catStr.includes('dzikir') || descStr.includes('dzikir'))) ||
-        (fSlug.includes('fadhilah') && (catStr.includes('fadhilah') || descStr.includes('fadhilah'))) ||
-        (fSlug.includes('muslimah') && (catStr.includes('muslimah') || descStr.includes('muslimah'))) ||
-        (fSlug.includes('quran') && (catStr.includes('quran') || descStr.includes('quran')))
-      );
-    }).length;
-  };
-
   const sibiCount = useMemo(
     () => combinedBooks.filter((b) => !isExternalSpecialBook(b) && !b.isCustom).length,
     [combinedBooks]
@@ -1221,35 +1192,6 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
           if (sejarahSubSeries === 'SNI' && !b.id.startsWith('SEJARAH-SNI-')) return false;
         }
 
-        if (levelFilter === 'EBOOK_SUNNAH' && ebookSunnahCategoryFilter !== 'ALL') {
-          const filterNorm = ebookSunnahCategoryFilter.toLowerCase().trim();
-          const selectedCatObj = EBOOK_SUNNAH_CATEGORIES.find(
-            (c) => c.name.toLowerCase() === filterNorm || c.slug.toLowerCase() === filterNorm
-          );
-          const filterSlug = (selectedCatObj?.slug || filterNorm).toLowerCase();
-          const filterName = (selectedCatObj?.name || filterNorm).toLowerCase();
-
-          const catStr = (b.category || '').toLowerCase();
-          const subjStr = (b.subject || '').toLowerCase();
-          const descStr = (b.description || '').toLowerCase();
-          const urlStr = `${b.sibiUrl || ''} ${b.attachment || ''}`.toLowerCase();
-
-          const matchCat =
-            catStr.includes(filterName) ||
-            catStr.includes(filterSlug) ||
-            subjStr.includes(filterName) ||
-            subjStr.includes(filterSlug) ||
-            descStr.includes(filterName) ||
-            urlStr.includes(`/${filterSlug}/`) ||
-            urlStr.includes(`/${filterSlug}`) ||
-            (filterSlug.includes('dzikir') && (catStr.includes('dzikir') || descStr.includes('dzikir'))) ||
-            (filterSlug.includes('fadhilah') && (catStr.includes('fadhilah') || descStr.includes('fadhilah'))) ||
-            (filterSlug.includes('muslimah') && (catStr.includes('muslimah') || descStr.includes('muslimah'))) ||
-            (filterSlug.includes('quran') && (catStr.includes('quran') || descStr.includes('quran')));
-
-          if (!matchCat) return false;
-        }
-
         if (levelFilter === 'ROWLAND' && rowlandSubCategory !== 'ALL' && !b.isCustom) {
           const subj = (b.subject || '').toUpperCase();
           if (!subj.includes(rowlandSubCategory)) return false;
@@ -1396,7 +1338,6 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     dbukuKelas,
     dbukuTipe,
     sejarahSubSeries,
-    ebookSunnahCategoryFilter,
     rowlandSubCategory,
     smadaSubCategory,
     uiMedanSubCategory,
@@ -2676,7 +2617,6 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                   type="button"
                   onClick={() => {
                     setLevelFilter('EBOOK_SUNNAH');
-                    setEbookSunnahCategoryFilter('ALL');
                     setTopicCategory('ALL');
                     setDdcFilter('ALL');
                     setCurrentPage(1);
@@ -2923,59 +2863,6 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
               </div>
             )}
 
-            {/* Sub-Filter Khusus Repositori Ebook Sunnah (20 Kategori) */}
-            {levelFilter === 'EBOOK_SUNNAH' && ebookSunnahCount > 0 && (
-              <div className="pt-2 flex flex-wrap items-center gap-1.5 bg-emerald-50/80 p-2.5 rounded-2xl border border-emerald-200">
-                <span className="text-[11px] font-bold text-emerald-950 flex items-center gap-1 mr-1">
-                  <Tag className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>Kategori Ebook Sunnah:</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEbookSunnahCategoryFilter('ALL');
-                    setCurrentPage(1);
-                  }}
-                  className={`px-2.5 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                    ebookSunnahCategoryFilter === 'ALL'
-                      ? 'bg-emerald-700 text-white shadow-xs'
-                      : 'bg-white text-emerald-800 hover:bg-emerald-100 border border-emerald-300'
-                  }`}
-                >
-                  Semua 20 Kategori ({ebookSunnahCount})
-                </button>
-                {EBOOK_SUNNAH_CATEGORIES.map((cat) => {
-                  const subCount = getEbookSunnahSubCategoryCount(cat.name, cat.slug);
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => {
-                        setEbookSunnahCategoryFilter(cat.name);
-                        setCurrentPage(1);
-                      }}
-                      className={`px-2.5 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-                        ebookSunnahCategoryFilter === cat.name
-                          ? 'bg-emerald-700 text-white shadow-xs'
-                          : 'bg-white text-emerald-800 hover:bg-emerald-100 border border-emerald-300'
-                      }`}
-                    >
-                      <span>{cat.icon}</span>
-                      <span>{cat.name}</span>
-                      <span
-                        className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-                          ebookSunnahCategoryFilter === cat.name
-                            ? 'bg-white/20 text-white'
-                            : 'bg-emerald-100 text-emerald-900'
-                        }`}
-                      >
-                        {subCount}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
           </div>
           )}
         </div>
@@ -4844,15 +4731,6 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
         />
       )}
 
-      {/* Modal Impor Koleksi E-Book Ebook Sunnah (20 Kategori) */}
-      {isAdmin && showEbookSunnahModal && (
-        <EbookSunnahImportModal
-          isOpen={showEbookSunnahModal}
-          onClose={() => setShowEbookSunnahModal(false)}
-          existingCustomBooks={localCustomBooks}
-          onImportBatch={handleImportPresetBatch}
-        />
-      )}
         </>,
         document.body
       )}

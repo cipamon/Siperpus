@@ -3,6 +3,7 @@ import JsBarcode from 'jsbarcode';
 import { jsPDF } from 'jspdf';
 import { Anggota, Settings } from '../types';
 import { triggerDataUrlDownload } from './printAndDownload';
+import { getPaperPresetById, resolvePaperLayout } from './printPaperPresets';
 
 export interface ParitySignatory {
   key?: string;
@@ -93,7 +94,12 @@ function generateBarcodeCanvas(value: string, width = 2.2, height = 56, fontSize
  * Shared A4 multi-page image printer via hidden iframe.
  * Guarantees 100% pixel-identical output between Download PNG, Download PDF, and Print.
  */
-export function printA4PagesIdentical(pageDataUrls: string[], title: string) {
+export function printPagesIdentical(
+  pageDataUrls: string[],
+  title: string,
+  paperWidthMm = 210,
+  paperHeightMm = 297
+) {
   if (!pageDataUrls.length) return;
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
@@ -114,7 +120,7 @@ export function printA4PagesIdentical(pageDataUrls: string[], title: string) {
   const pagesMarkup = pageDataUrls
     .map(
       (url, idx) =>
-        `<div class="a4-page" style="${
+        `<div class="print-sheet-page" style="${
           idx < pageDataUrls.length - 1 ? 'page-break-after: always; break-after: page;' : ''
         }"><img src="${url}" alt="Halaman ${idx + 1}" /></div>`
     )
@@ -127,11 +133,11 @@ export function printA4PagesIdentical(pageDataUrls: string[], title: string) {
   <meta charset="utf-8" />
   <title>${title}</title>
   <style>
-    @page { size: A4 portrait; margin: 0; }
+    @page { size: ${paperWidthMm}mm ${paperHeightMm}mm; margin: 0; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     html, body { margin: 0; padding: 0; background: #ffffff; }
-    .a4-page { width: 210mm; height: 297mm; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #ffffff; }
-    .a4-page img { width: 210mm; height: 297mm; object-fit: contain; display: block; }
+    .print-sheet-page { width: ${paperWidthMm}mm; height: ${paperHeightMm}mm; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #ffffff; }
+    .print-sheet-page img { width: ${paperWidthMm}mm; height: ${paperHeightMm}mm; object-fit: contain; display: block; }
   </style>
 </head>
 <body>
@@ -156,14 +162,32 @@ export function printA4PagesIdentical(pageDataUrls: string[], title: string) {
   }, 420);
 }
 
-export function downloadA4PagesAsPdf(pageDataUrls: string[], filename: string) {
+export function printA4PagesIdentical(pageDataUrls: string[], title: string) {
+  printPagesIdentical(pageDataUrls, title, 210, 297);
+}
+
+export function downloadPagesAsPdf(
+  pageDataUrls: string[],
+  filename: string,
+  paperWidthMm = 210,
+  paperHeightMm = 297
+) {
   if (!pageDataUrls.length) return;
-  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const orientation = paperWidthMm > paperHeightMm ? 'landscape' : 'portrait';
+  const pdf = new jsPDF({
+    orientation,
+    unit: 'mm',
+    format: [paperWidthMm, paperHeightMm],
+  });
   pageDataUrls.forEach((dataUrl, idx) => {
-    if (idx > 0) pdf.addPage();
-    pdf.addImage(dataUrl, 'PNG', 0, 0, 210, 297, undefined, 'FAST');
+    if (idx > 0) pdf.addPage([paperWidthMm, paperHeightMm], orientation);
+    pdf.addImage(dataUrl, 'PNG', 0, 0, paperWidthMm, paperHeightMm, undefined, 'FAST');
   });
   pdf.save(filename.endsWith('.pdf') ? filename : `${filename}.pdf`);
+}
+
+export function downloadA4PagesAsPdf(pageDataUrls: string[], filename: string) {
+  downloadPagesAsPdf(pageDataUrls, filename, 210, 297);
 }
 
 // ============================================================================
@@ -418,45 +442,12 @@ export async function renderBebasPustakaPages(params: BebasPustakaRenderParams):
       y += 46;
     }
 
-    // 4. QR CODE VERIFIKASI DIGITAL
-    y += 28;
-    const qrPayload = `SMASA-BEBAS-PUSTAKA|${m.nomorAnggota}|${m.nisNip}|${
-      item.isEligible ? 'VALID' : 'PENDING'
-    }|${new Date().toISOString().split('T')[0]}`;
-    try {
-      const qrDataUrl = await QRCode.toDataURL(qrPayload, { width: 160, margin: 1 });
-      const qrImg = await loadImageSafe(qrDataUrl);
-      ctx.fillStyle = '#f8fafc';
-      ctx.strokeStyle = '#cbd5e1';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(marginX, y, 640, 152, 16);
-      ctx.fill();
-      ctx.stroke();
-
-      if (qrImg) {
-        ctx.drawImage(qrImg, marginX + 16, y + 16, 120, 120);
-      }
-
-      ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 22px "Plus Jakarta Sans", Arial, sans-serif';
-      ctx.fillText('TERVERIFIKASI DIGITAL SIPERPUS', marginX + 154, y + 44);
-      ctx.fillStyle = '#475569';
-      ctx.font = 'normal 20px "Plus Jakarta Sans", Arial, sans-serif';
-      ctx.fillText(`ID: ${m.nomorAnggota} • NIS/NIP: ${m.nisNip || '-'}`, marginX + 154, y + 76);
-      ctx.fillStyle = item.isEligible ? '#047857' : '#be123c';
-      ctx.font = 'bold 20px "Plus Jakarta Sans", Arial, sans-serif';
-      ctx.fillText(`Status: ${item.isEligible ? 'BEBAS PUSTAKA' : 'BELUM BEBAS'}`, marginX + 154, y + 106);
-      ctx.fillStyle = '#64748b';
-      ctx.font = 'normal 18px "Plus Jakarta Sans", Arial, sans-serif';
-      ctx.fillText(`${todayFormatted} • ${settings.namaPerpustakaan || 'SIPERPUS SMASA'}`, marginX + 154, y + 134);
-    } catch {}
-
-    // 5. SIGNATORIES BLOCK
-    y += 220;
+    // 4. SIGNATORIES BLOCK
+    y += 72;
     const pxScale = 2.0; // convert screen px offsets/sizes cleanly to 2x A4 canvas
     const alignMode = settings.suratTtdAlign || (loadedSigs.length === 1 ? 'right' : 'justify');
     const textAlignMode = settings.suratTtdTextAlign || 'center';
+    let maxSigBottomY = y;
 
     loadedSigs.forEach((sig, sIdx) => {
       const rowIdx = Math.floor(sIdx / 3);
@@ -545,7 +536,73 @@ export async function renderBebasPustakaPages(params: BebasPustakaRenderParams):
 
       ctx.font = 'normal 24px Georgia, "Times New Roman", serif';
       ctx.fillText(`NIP. ${sig.nip}`, textX, nameY + 36);
+      maxSigBottomY = Math.max(maxSigBottomY, nameY + 48);
     });
+
+    // 5. FOOTER QR CODE VERIFIKASI DIGITAL
+    const qrPayload = `SMASA-BEBAS-PUSTAKA|${m.nomorAnggota}|${m.nisNip}|${
+      item.isEligible ? 'VALID' : 'PENDING'
+    }|${new Date().toISOString().split('T')[0]}`;
+    try {
+      const qrDataUrl = await QRCode.toDataURL(qrPayload, { width: 160, margin: 1 });
+      const qrImg = await loadImageSafe(qrDataUrl);
+      const footerLineY = Math.min(A4_H - 208, Math.max(maxSigBottomY + 42, A4_H - 224));
+
+      // Thin official footer divider
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(marginX, footerLineY);
+      ctx.lineTo(A4_W - marginX, footerLineY);
+      ctx.stroke();
+
+      const qrBoxY = footerLineY + 18;
+      const qrSize = 104;
+      if (qrImg) {
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(marginX, qrBoxY, qrSize + 12, qrSize + 12, 10);
+        ctx.fill();
+        ctx.stroke();
+        ctx.drawImage(qrImg, marginX + 6, qrBoxY + 6, qrSize, qrSize);
+      }
+
+      const textStartX = marginX + qrSize + 30;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 21px "Plus Jakarta Sans", Arial, sans-serif';
+      ctx.fillText('TERVERIFIKASI DIGITAL', textStartX, qrBoxY + 30);
+
+      ctx.fillStyle = '#475569';
+      ctx.font = 'normal 19px "Plus Jakarta Sans", Arial, sans-serif';
+      const idPrefix = `ID: ${m.nomorAnggota} • NIS/NIP: ${m.nisNip || '-'} • Status: `;
+      ctx.fillText(idPrefix, textStartX, qrBoxY + 62);
+      const idPrefixW = ctx.measureText(idPrefix).width;
+
+      ctx.fillStyle = item.isEligible ? '#047857' : '#be123c';
+      ctx.font = 'bold 19px "Plus Jakarta Sans", Arial, sans-serif';
+      ctx.fillText(
+        item.isEligible ? 'BEBAS PUSTAKA' : 'BELUM BEBAS',
+        textStartX + idPrefixW,
+        qrBoxY + 62
+      );
+
+      ctx.fillStyle = '#64748b';
+      ctx.font = 'normal 18px "Plus Jakarta Sans", Arial, sans-serif';
+      ctx.fillText(
+        settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus',
+        textStartX,
+        qrBoxY + 94
+      );
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#64748b';
+      ctx.font = 'normal 17px "Plus Jakarta Sans", Arial, sans-serif';
+      ctx.fillText(`Diterbitkan: ${todayFormatted}`, A4_W - marginX, qrBoxY + 54);
+      ctx.fillText('Pindai QR untuk validasi keaslian', A4_W - marginX, qrBoxY + 82);
+    } catch {}
 
     pages.push(canvas.toDataURL('image/png'));
   }
@@ -604,6 +661,9 @@ export interface BarcodeLabelSheetParams {
   kartuPaperColor: 'blue' | 'white';
   kartuCardSize: 'standar' | 'besar';
   kartuBlankCount: number;
+  paperPresetId?: string;
+  showCutLines?: boolean;
+  startOffset?: number;
 }
 
 function drawBookLabelCard(
@@ -613,8 +673,14 @@ function drawBookLabelCard(
   w: number,
   h: number,
   item: BarcodeLabelSheetItem,
-  namaSekolah: string
+  namaSekolah: string,
+  drawOuterBorder: boolean
 ) {
+  const baseW = 466;
+  const baseH = 340;
+  const scaleX = w / baseW;
+  const scaleY = h / baseH;
+
   const pengarangCode = (
     item.pengarangNama
       .replace(/^Prof\.|Dr\.|Drs\.|Dra\.|H\.|Hj\./gi, '')
@@ -624,11 +690,14 @@ function drawBookLabelCard(
   const titleCode = ((item.bukuJudul || '').trim().slice(0, 1) || 'b').toLowerCase();
 
   ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scaleX, scaleY);
+
   ctx.fillStyle = '#ffffff';
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 4;
+  ctx.strokeStyle = drawOuterBorder ? '#0f172a' : '#cbd5e1';
+  ctx.lineWidth = drawOuterBorder ? 3.5 : 1.5;
   ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 14);
+  ctx.roundRect(0, 0, baseW, baseH, 12);
   ctx.fill();
   ctx.stroke();
 
@@ -636,16 +705,16 @@ function drawBookLabelCard(
   ctx.fillStyle = '#1e3a8a';
   ctx.font = '900 18px "Plus Jakarta Sans", Arial, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText(`PERPUSTAKAAN ${namaSekolah.toUpperCase()}`.slice(0, 34), x + w / 2, y + 32);
+  ctx.fillText(`PERPUSTAKAAN ${namaSekolah.toUpperCase()}`.slice(0, 34), baseW / 2, 30);
   ctx.fillStyle = '#64748b';
-  ctx.font = '600 15px "Plus Jakarta Sans", Arial, sans-serif';
-  ctx.fillText('Koleksi Terdaftar', x + w / 2, y + 52);
+  ctx.font = '600 14px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.fillText('Koleksi Terdaftar', baseW / 2, 49);
 
   ctx.strokeStyle = '#cbd5e1';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(x + 18, y + 64);
-  ctx.lineTo(x + w - 18, y + 64);
+  ctx.moveTo(18, 60);
+  ctx.lineTo(baseW - 18, 60);
   ctx.stroke();
 
   // Call number box
@@ -654,7 +723,7 @@ function drawBookLabelCard(
   ctx.setLineDash([6, 4]);
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.roundRect(x + 18, y + 76, w - 36, 98, 8);
+  ctx.roundRect(18, 70, baseW - 36, 94, 8);
   ctx.fill();
   ctx.stroke();
   ctx.setLineDash([]);
@@ -662,39 +731,39 @@ function drawBookLabelCard(
   ctx.textAlign = 'left';
   ctx.fillStyle = '#1e40af';
   ctx.font = '900 24px monospace';
-  ctx.fillText(item.ddc || '000', x + 32, y + 106);
+  ctx.fillText(item.ddc || '000', 32, 99);
   ctx.fillStyle = '#334155';
-  ctx.font = 'bold 22px monospace';
-  ctx.fillText(pengarangCode, x + 32, y + 134);
-  ctx.fillText(titleCode, x + 32, y + 160);
+  ctx.font = 'bold 21px monospace';
+  ctx.fillText(pengarangCode, 32, 126);
+  ctx.fillText(titleCode, 32, 151);
 
   ctx.textAlign = 'right';
   ctx.fillStyle = '#1e293b';
   ctx.font = 'bold 17px "Plus Jakarta Sans", Arial, sans-serif';
-  ctx.fillText((item.lokasiRak || 'Rak Utama').slice(0, 20), x + w - 30, y + 114);
+  ctx.fillText((item.lokasiRak || 'Rak Utama').slice(0, 20), baseW - 30, 108);
   ctx.fillStyle = '#065f46';
   ctx.font = 'bold 17px monospace';
-  ctx.fillText(`Inv: ${item.barcode}`, x + w - 30, y + 144);
+  ctx.fillText(`Inv: ${item.barcode}`, baseW - 30, 138);
 
   // Barcode
-  const bcCanvas = generateBarcodeCanvas(item.barcode, 2.0, 56, 17);
-  const bcW = Math.min(w - 40, bcCanvas.width);
-  const bcH = Math.min(96, (bcCanvas.height / bcCanvas.width) * bcW);
-  ctx.drawImage(bcCanvas, x + (w - bcW) / 2, y + 184, bcW, bcH);
+  const bcCanvas = generateBarcodeCanvas(item.barcode, 2.0, 54, 17);
+  const bcW = Math.min(baseW - 40, bcCanvas.width);
+  const bcH = Math.min(92, (bcCanvas.height / bcCanvas.width) * bcW);
+  ctx.drawImage(bcCanvas, (baseW - bcW) / 2, 174, bcW, bcH);
 
   // Footer title
   ctx.strokeStyle = '#e2e8f0';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(x + 18, y + h - 42);
-  ctx.lineTo(x + w - 18, y + h - 42);
+  ctx.moveTo(18, baseH - 40);
+  ctx.lineTo(baseW - 18, baseH - 40);
   ctx.stroke();
 
   ctx.textAlign = 'center';
   ctx.fillStyle = '#334155';
   ctx.font = '600 16px "Plus Jakarta Sans", Arial, sans-serif';
   const shortTitle = item.bukuJudul.length > 36 ? `${item.bukuJudul.slice(0, 35)}…` : item.bukuJudul;
-  ctx.fillText(shortTitle, x + w / 2, y + h - 16);
+  ctx.fillText(shortTitle, baseW / 2, baseH - 15);
 
   ctx.restore();
 }
@@ -706,31 +775,40 @@ function drawBarcodeOnlyCard(
   w: number,
   h: number,
   item: BarcodeLabelSheetItem,
-  namaSekolah: string
+  namaSekolah: string,
+  drawOuterBorder: boolean
 ) {
+  const baseW = 466;
+  const baseH = 220;
+  const scaleX = w / baseW;
+  const scaleY = h / baseH;
+
   ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scaleX, scaleY);
+
   ctx.fillStyle = '#ffffff';
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = drawOuterBorder ? '#0f172a' : '#cbd5e1';
+  ctx.lineWidth = drawOuterBorder ? 3 : 1.5;
   ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 12);
+  ctx.roundRect(0, 0, baseW, baseH, 10);
   ctx.fill();
   ctx.stroke();
 
   ctx.fillStyle = '#1e3a8a';
-  ctx.font = '900 17px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.font = '900 18px "Plus Jakarta Sans", Arial, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText(`PERPUSTAKAAN ${namaSekolah.toUpperCase()}`.slice(0, 32), x + w / 2, y + 32);
+  ctx.fillText(`PERPUSTAKAAN ${namaSekolah.toUpperCase()}`.slice(0, 32), baseW / 2, 30);
 
-  const bcCanvas = generateBarcodeCanvas(item.barcode, 2.2, 64, 18);
-  const bcW = Math.min(w - 32, bcCanvas.width);
-  const bcH = Math.min(115, (bcCanvas.height / bcCanvas.width) * bcW);
-  ctx.drawImage(bcCanvas, x + (w - bcW) / 2, y + 46, bcW, bcH);
+  const bcCanvas = generateBarcodeCanvas(item.barcode, 2.2, 64, 19);
+  const bcW = Math.min(baseW - 34, bcCanvas.width);
+  const bcH = Math.min(118, (bcCanvas.height / bcCanvas.width) * bcW);
+  ctx.drawImage(bcCanvas, (baseW - bcW) / 2, 42, bcW, bcH);
 
   ctx.fillStyle = '#475569';
-  ctx.font = '600 15px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.font = '600 16px "Plus Jakarta Sans", Arial, sans-serif';
   const shortTitle = item.bukuJudul.length > 34 ? `${item.bukuJudul.slice(0, 33)}…` : item.bukuJudul;
-  ctx.fillText(shortTitle, x + w / 2, y + h - 18);
+  ctx.fillText(shortTitle, baseW / 2, baseH - 16);
 
   ctx.restore();
 }
@@ -751,24 +829,32 @@ function drawKartuInventarisCard(
     paperColor: 'blue' | 'white';
   }
 ) {
+  const baseW = 620;
+  const baseH = 960;
+  const scaleX = w / baseW;
+  const scaleY = h / baseH;
+
   ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scaleX, scaleY);
+
   ctx.fillStyle = opts.paperColor === 'blue' ? '#bde6fc' : '#ffffff';
-  ctx.strokeStyle = '#475569';
+  ctx.strokeStyle = '#334155';
   ctx.lineWidth = 3;
-  ctx.fillRect(x, y, w, h);
-  ctx.strokeRect(x, y, w, h);
+  ctx.fillRect(0, 0, baseW, baseH);
+  ctx.strokeRect(0, 0, baseW, baseH);
 
   const pad = 28;
-  const innerW = w - pad * 2;
-  let cy = y + 48;
+  const innerW = baseW - pad * 2;
+  let cy = 48;
 
   ctx.fillStyle = '#020617';
   ctx.textAlign = 'center';
   ctx.font = '900 32px Georgia, "Times New Roman", serif';
-  ctx.fillText(opts.namaSekolah.toUpperCase(), x + w / 2, cy);
+  ctx.fillText(opts.namaSekolah.toUpperCase(), baseW / 2, cy);
   cy += 36;
   ctx.font = '900 30px Georgia, "Times New Roman", serif';
-  ctx.fillText('PERPUSTAKAAN', x + w / 2, cy);
+  ctx.fillText('PERPUSTAKAAN', baseW / 2, cy);
 
   cy += 42;
   ctx.textAlign = 'left';
@@ -806,12 +892,12 @@ function drawKartuInventarisCard(
 
   // Row 1: No. Inv & No. Buku
   const leftPartW = innerW * 0.56;
-  drawDottedField('No. Inv.', opts.noInv, x + pad, cy, leftPartW, 108);
-  drawDottedField('No. Buku', opts.noBuku, x + pad + leftPartW + 10, cy, innerW - leftPartW - 10, 102);
+  drawDottedField('No. Inv.', opts.noInv, pad, cy, leftPartW, 108);
+  drawDottedField('No. Buku', opts.noBuku, pad + leftPartW + 10, cy, innerW - leftPartW - 10, 102);
   cy += 38;
 
   // Row 2: Pengarang
-  drawDottedField('Pengarang', opts.pengarangNama, x + pad, cy, innerW, 120);
+  drawDottedField('Pengarang', opts.pengarangNama, pad, cy, innerW, 120);
   cy += 38;
 
   // Row 3 & 4: Judul buku split across 2 lines
@@ -823,31 +909,31 @@ function drawKartuInventarisCard(
     j2 = j1.slice(idx).trim();
     j1 = j1.slice(0, idx).trim();
   }
-  drawDottedField('Judul buku', j1, x + pad, cy, innerW, 120);
+  drawDottedField('Judul buku', j1, pad, cy, innerW, 120);
   cy += 38;
-  drawDottedField('', j2, x + pad, cy, innerW, 120);
+  drawDottedField('', j2, pad, cy, innerW, 120);
   cy += 22;
 
   // Double horizontal divider
   ctx.strokeStyle = '#020617';
   ctx.lineWidth = 4;
   ctx.beginPath();
-  ctx.moveTo(x + pad, cy);
-  ctx.lineTo(x + w - pad, cy);
+  ctx.moveTo(pad, cy);
+  ctx.lineTo(baseW - pad, cy);
   ctx.stroke();
   cy += 8;
   ctx.beginPath();
-  ctx.moveTo(x + pad, cy);
-  ctx.lineTo(x + w - pad, cy);
+  ctx.moveTo(pad, cy);
+  ctx.lineTo(baseW - pad, cy);
   ctx.stroke();
 
   // Table header (Nama | Tanggal (Pinjam | Kembali) | Paraf)
   const tableTop = cy;
-  const tableBottom = y + h - pad;
+  const tableBottom = baseH - pad;
   const col1 = innerW * 0.43;
   const col2a = innerW * 0.21;
   const col2b = innerW * 0.21;
-  const x0 = x + pad;
+  const x0 = pad;
   const x1 = x0 + col1;
   const x2 = x1 + col2a;
   const x3 = x2 + col2b;
@@ -902,68 +988,89 @@ function drawKartuInventarisCard(
 }
 
 export function renderBarcodeLabelSheetPages(params: BarcodeLabelSheetParams): string[] {
-  const { mode, items, namaSekolah, kartuFillMode, kartuPaperColor, kartuCardSize, kartuBlankCount } = params;
+  const {
+    mode,
+    items,
+    namaSekolah,
+    kartuFillMode,
+    kartuPaperColor,
+    kartuCardSize,
+    kartuBlankCount,
+    paperPresetId,
+    showCutLines,
+    startOffset = 0,
+  } = params;
+
+  const preset = getPaperPresetById(paperPresetId, mode);
+  const layout = resolvePaperLayout(preset, mode, kartuCardSize);
   const isBlankKartu = mode === 'kartu_inventaris' && kartuFillMode === 'blangko';
 
-  const renderQueue: Array<{ blank?: boolean; item?: BarcodeLabelSheetItem }> = isBlankKartu
+  const rawQueue: Array<{ empty?: boolean; blank?: boolean; item?: BarcodeLabelSheetItem }> = isBlankKartu
     ? Array.from({ length: Math.max(1, kartuBlankCount) }).map(() => ({ blank: true }))
     : items.map((item) => ({ item }));
 
-  if (!renderQueue.length) return [];
+  if (!rawQueue.length) return [];
 
-  let cols = 3;
-  let rows = 5;
-  let cardW = 466;
-  let cardH = 360;
-  let gapX = 28;
-  let gapY = 32;
+  const safeOffset = Math.max(0, Math.min(Math.max(0, layout.perPage - 1), Math.floor(startOffset)));
+  const renderQueue: Array<{ empty?: boolean; blank?: boolean; item?: BarcodeLabelSheetItem }> = [
+    ...Array.from({ length: safeOffset }).map(() => ({ empty: true })),
+    ...rawQueue,
+  ];
 
-  if (mode === 'barcode') {
-    cols = 3;
-    rows = 8;
-    cardW = 466;
-    cardH = 225;
-    gapX = 28;
-    gapY = 24;
-  } else if (mode === 'kartu_inventaris') {
-    if (kartuCardSize === 'besar') {
-      cols = 2;
-      rows = 2;
-      cardW = 680;
-      cardH = 960;
-      gapX = 48;
-      gapY = 56;
-    } else {
-      cols = 2;
-      rows = 2;
-      cardW = 620;
-      cardH = 880;
-      gapX = 56;
-      gapY = 64;
-    }
-  }
+  // Higher DPI on small thermal/mini sticker rolls for razor-sharp barcode scanning
+  const pxPerMm = preset.paperWidthMm <= 80 ? 12 : 7.56;
+  const canvasW = Math.round(preset.paperWidthMm * pxPerMm);
+  const canvasH = Math.round(preset.paperHeightMm * pxPerMm);
 
-  const perPage = cols * rows;
+  const cardW = layout.itemWidthMm * pxPerMm;
+  const cardH = layout.itemHeightMm * pxPerMm;
+  const gapX = layout.gapXMm * pxPerMm;
+  const gapY = layout.gapYMm * pxPerMm;
+  const marginTop = layout.marginTopMm * pxPerMm;
+
+  const gridW = layout.cols * cardW + (layout.cols - 1) * gapX;
+  const startX =
+    preset.marginLeftMm !== undefined
+      ? preset.marginLeftMm * pxPerMm
+      : Math.max(4, (canvasW - gridW) / 2);
+  const startY = marginTop;
+
+  const effectiveCutLines = showCutLines !== undefined ? showCutLines : preset.defaultCutLines;
   const pages: string[] = [];
 
-  for (let start = 0; start < renderQueue.length; start += perPage) {
-    const chunk = renderQueue.slice(start, start + perPage);
+  for (let start = 0; start < renderQueue.length; start += layout.perPage) {
+    const chunk = renderQueue.slice(start, start + layout.perPage);
     const canvas = document.createElement('canvas');
-    canvas.width = A4_W;
-    canvas.height = A4_H;
+    canvas.width = canvasW;
+    canvas.height = canvasH;
     const ctx = canvas.getContext('2d');
     if (!ctx) continue;
 
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, A4_W, A4_H);
+    ctx.fillRect(0, 0, canvasW, canvasH);
 
-    const gridW = cols * cardW + (cols - 1) * gapX;
-    const startX = Math.floor((A4_W - gridW) / 2);
-    const startY = 84;
+    // Subtle dashed cut-guides around each slot when printing on uncut sheets (HVS/A4/F4/Stiker Utuh)
+    if (effectiveCutLines && !preset.isDieCut) {
+      ctx.save();
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([6, 5]);
+      for (let i = 0; i < chunk.length; i++) {
+        if (chunk[i].empty) continue;
+        const col = i % layout.cols;
+        const row = Math.floor(i / layout.cols);
+        const x = startX + col * (cardW + gapX);
+        const y = startY + row * (cardH + gapY);
+        const bleed = Math.min(gapX, gapY) > 4 ? 3 : 0;
+        ctx.strokeRect(x - bleed, y - bleed, cardW + bleed * 2, cardH + bleed * 2);
+      }
+      ctx.restore();
+    }
 
     chunk.forEach((entry, idx) => {
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
+      if (entry.empty) return;
+      const col = idx % layout.cols;
+      const row = Math.floor(idx / layout.cols);
       const x = startX + col * (cardW + gapX);
       const y = startY + row * (cardH + gapY);
 
@@ -989,9 +1096,27 @@ export function renderBarcodeLabelSheetPages(params: BarcodeLabelSheetParams): s
           paperColor: kartuPaperColor,
         });
       } else if (mode === 'label' && entry.item) {
-        drawBookLabelCard(ctx, x, y, cardW, cardH, entry.item, namaSekolah || 'SMA NEGERI 1 KUDUS');
+        drawBookLabelCard(
+          ctx,
+          x,
+          y,
+          cardW,
+          cardH,
+          entry.item,
+          namaSekolah || 'SMA NEGERI 1 KUDUS',
+          !preset.isDieCut
+        );
       } else if (entry.item) {
-        drawBarcodeOnlyCard(ctx, x, y, cardW, cardH, entry.item, namaSekolah || 'SMA NEGERI 1 KUDUS');
+        drawBarcodeOnlyCard(
+          ctx,
+          x,
+          y,
+          cardW,
+          cardH,
+          entry.item,
+          namaSekolah || 'SMA NEGERI 1 KUDUS',
+          !preset.isDieCut
+        );
       }
     });
 
@@ -1003,13 +1128,14 @@ export function renderBarcodeLabelSheetPages(params: BarcodeLabelSheetParams): s
 
 export function downloadBarcodeLabelSheetPng(params: BarcodeLabelSheetParams) {
   const pages = renderBarcodeLabelSheetPages(params);
+  const preset = getPaperPresetById(params.paperPresetId, params.mode);
   const dateStr = new Date().toISOString().split('T')[0];
   const baseName =
     params.mode === 'kartu_inventaris'
-      ? 'Kartu_Inventaris_Buku_SMASA'
+      ? `Kartu_Inventaris_${preset.id}`
       : params.mode === 'barcode'
-      ? 'Barcode_Eksemplar_SMASA'
-      : 'Label_Punggung_Buku_SMASA';
+      ? `Barcode_Eksemplar_${preset.id}`
+      : `Label_Punggung_${preset.id}`;
   pages.forEach((url, idx) => {
     const pageSuffix = pages.length > 1 ? `_Hal_${idx + 1}` : '';
     triggerDataUrlDownload(url, `${baseName}${pageSuffix}_${dateStr}.png`);
@@ -1018,23 +1144,30 @@ export function downloadBarcodeLabelSheetPng(params: BarcodeLabelSheetParams) {
 
 export function downloadBarcodeLabelSheetPdf(params: BarcodeLabelSheetParams) {
   const pages = renderBarcodeLabelSheetPages(params);
+  const preset = getPaperPresetById(params.paperPresetId, params.mode);
   const dateStr = new Date().toISOString().split('T')[0];
   const baseName =
     params.mode === 'kartu_inventaris'
-      ? 'Kartu_Inventaris_Buku_SMASA'
+      ? `Kartu_Inventaris_${preset.id}`
       : params.mode === 'barcode'
-      ? 'Barcode_Eksemplar_SMASA'
-      : 'Label_Punggung_Buku_SMASA';
-  downloadA4PagesAsPdf(pages, `${baseName}_${dateStr}.pdf`);
+      ? `Barcode_Eksemplar_${preset.id}`
+      : `Label_Punggung_${preset.id}`;
+  downloadPagesAsPdf(
+    pages,
+    `${baseName}_${dateStr}.pdf`,
+    preset.paperWidthMm,
+    preset.paperHeightMm
+  );
 }
 
 export function printBarcodeLabelSheetIdentical(params: BarcodeLabelSheetParams) {
   const pages = renderBarcodeLabelSheetPages(params);
+  const preset = getPaperPresetById(params.paperPresetId, params.mode);
   const title =
     params.mode === 'kartu_inventaris'
-      ? 'Cetak_Kartu_Inventaris_Buku_SMASA'
+      ? `Cetak_Kartu_Inventaris_${preset.shortName}`
       : params.mode === 'barcode'
-      ? 'Cetak_Barcode_Eksemplar_SMASA'
-      : 'Cetak_Label_Punggung_Buku_SMASA';
-  printA4PagesIdentical(pages, title);
+      ? `Cetak_Barcode_${preset.shortName}`
+      : `Cetak_Label_Buku_${preset.shortName}`;
+  printPagesIdentical(pages, title, preset.paperWidthMm, preset.paperHeightMm);
 }

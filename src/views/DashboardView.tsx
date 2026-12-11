@@ -586,7 +586,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     if (role === 'PIMPINAN') {
       return [
         { label: 'Laporan Resmi', tab: 'laporan' as NavItemKey, icon: BookMarked, primary: true },
-        { label: 'Katalog OPAC', tab: 'katalog' as NavItemKey, icon: Search },
         { label: 'Ruang Baca Virtual', tab: 'ruang-baca' as NavItemKey, icon: BookOpen },
         { label: 'Audit Aktivitas', tab: 'logs' as NavItemKey, icon: Clock },
       ];
@@ -728,73 +727,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           })}
         </div>
       </div>
-
-      {/* INLINE 6-THEME MODERN 3D PALETTE STRIP */}
-      {onChangeTheme && (
-        <div className="surface-3d rounded-2xl p-3 sm:p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 shrink-0">
-            <div
-              className="w-8 h-8 rounded-xl orb-3d flex items-center justify-center text-white shrink-0"
-              style={{
-                background: theme.gradientHero,
-                boxShadow: theme.kpiOrbs[0].shadow,
-              }}
-            >
-              <Palette className="w-4 h-4" />
-            </div>
-            <div>
-              <div
-                className="text-xs font-extrabold tracking-tight"
-                style={{ color: theme.textPrimary }}
-              >
-                Palet Tema Warna 3D Modern
-              </div>
-              <div className="text-[11px]" style={{ color: theme.textMuted }}>
-                Pilih suasana warna favorit Anda secara instan
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {DASHBOARD_THEMES.map((preset) => {
-              const selected = preset.id === theme.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => onChangeTheme(preset.id)}
-                  className="btn-3d inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer border"
-                  style={{
-                    background: selected ? theme.primarySoftBg : theme.surfaceSubtle,
-                    borderColor: selected ? theme.primary : theme.cardBorder,
-                    color: selected ? theme.primarySoftText : theme.textSecondary,
-                    boxShadow: selected
-                      ? `0 6px 14px -6px ${preset.primary}55, inset 0 1px 0 rgba(255,255,255,0.4)`
-                      : 'none',
-                  }}
-                >
-                  <span className="flex items-center -space-x-1">
-                    {preset.swatches.slice(0, 3).map((hex, i) => (
-                      <span
-                        key={i}
-                        className="w-3.5 h-3.5 rounded-full border"
-                        style={{
-                          background: `radial-gradient(circle at 30% 30%, #ffffff99, ${hex} 65%)`,
-                          borderColor: isDark ? '#0F172A' : '#FFFFFF',
-                        }}
-                      />
-                    ))}
-                  </span>
-                  <span>{preset.name.replace(' 3D', '')}</span>
-                  {selected && (
-                    <Check className="w-3.5 h-3.5" style={{ color: theme.primary }} />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
 
       {/* ROW 1: 4 TACTILE 3D KPI CARDS WITH GLOSSY CIRCULAR ICON ORBS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">

@@ -347,8 +347,8 @@ export const ImportBukuModal: React.FC<ImportBukuModalProps> = ({ isOpen, onClos
     onClose();
   };
 
-  const handleSeedAllSmasaCatalog = () => {
-    const res = db.seedMasterCatalogAndExemplars();
+  const handleSeedAllSmasaCatalog = async () => {
+    const res = await db.seedMasterCatalogAndExemplars();
     onSuccess(
       `Berhasil memuat Katalog Lengkap SMASA: +${res.booksAdded} judul buku dan +${res.exemplarsAdded} eksemplar fisik!`
     );

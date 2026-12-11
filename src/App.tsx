@@ -1,19 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { db, DatabaseState } from './services/db';
-import { NavItemKey, Sidebar } from './components/Sidebar';
-import { Topbar } from './components/Topbar';
-import { VoiceNotificationCenter } from './components/VoiceNotificationCenter';
+import type { NavItemKey } from './components/Sidebar';
 import { OfflineIndicator } from './components/PWAInstallButton';
-import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { voiceNotifier } from './utils/voiceNotifier';
 import { applyDynamicFavicon } from './utils/siteIconHelper';
 import { lazyNamed } from './utils/lazyWithRetry';
-import {
-  DashboardThemeId,
-  getDashboardThemeById,
-  getSavedDashboardThemeId,
-  saveDashboardThemeId,
-} from './utils/dashboardTheme';
+import { DASHBOARD_THEMES } from './utils/dashboardTheme';
 import {
   LayoutDashboard,
   ArrowLeftRight,
@@ -26,7 +18,11 @@ import { User, UserRole } from './types';
 // Keep public landing view static for instant First Contentful Paint
 import { PortalPublikView } from './views/PortalPublikView';
 
-// Resilient code-split lazy views (automatic retry on transient chunk errors)
+// Resilient code-split lazy shell & views (automatic retry on transient chunk errors)
+const Sidebar = lazyNamed(() => import('./components/Sidebar'), 'Sidebar');
+const Topbar = lazyNamed(() => import('./components/Topbar'), 'Topbar');
+const ChangePasswordModal = lazyNamed(() => import('./components/ChangePasswordModal'), 'ChangePasswordModal');
+const VoiceNotificationCenter = lazyNamed(() => import('./components/VoiceNotificationCenter'), 'VoiceNotificationCenter');
 const LoginView = lazyNamed(() => import('./views/LoginView'), 'LoginView');
 const LayananMandiriView = lazyNamed(() => import('./views/LayananMandiriView'), 'LayananMandiriView');
 const DashboardView = lazyNamed(() => import('./views/DashboardView'), 'DashboardView');
@@ -34,7 +30,6 @@ const KoleksiView = lazyNamed(() => import('./views/KoleksiView'), 'KoleksiView'
 const AnggotaView = lazyNamed(() => import('./views/AnggotaView'), 'AnggotaView');
 const SirkulasiView = lazyNamed(() => import('./views/SirkulasiView'), 'SirkulasiView');
 const KunjunganView = lazyNamed(() => import('./views/KunjunganView'), 'KunjunganView');
-const KatalogOpacView = lazyNamed(() => import('./views/KatalogOpacView'), 'KatalogOpacView');
 const BarcodeLabelView = lazyNamed(() => import('./views/BarcodeLabelView'), 'BarcodeLabelView');
 const KartuAnggotaView = lazyNamed(() => import('./views/KartuAnggotaView'), 'KartuAnggotaView');
 const LaporanView = lazyNamed(() => import('./views/LaporanView'), 'LaporanView');
@@ -42,7 +37,6 @@ const ImportExportView = lazyNamed(() => import('./views/ImportExportView'), 'Im
 const PengaturanView = lazyNamed(() => import('./views/PengaturanView'), 'PengaturanView');
 const PenggunaView = lazyNamed(() => import('./views/PenggunaView'), 'PenggunaView');
 const LogAktivitasView = lazyNamed(() => import('./views/LogAktivitasView'), 'LogAktivitasView');
-const TestRunnerView = lazyNamed(() => import('./views/TestRunnerView'), 'TestRunnerView');
 const GasCodeView = lazyNamed(() => import('./views/GasCodeView'), 'GasCodeView');
 const RequestBukuView = lazyNamed(() => import('./views/RequestBukuView'), 'RequestBukuView');
 const BebasPustakaView = lazyNamed(() => import('./views/BebasPustakaView'), 'BebasPustakaView');
@@ -125,29 +119,11 @@ export default function App() {
   const [dbState, setDbState] = useState<DatabaseState>(db.getState());
   const [appMode, setAppMode] = useState<AppMode>('public');
   const [currentTab, setCurrentTab] = useState<NavItemKey>('dashboard');
-  const prevTabRef = useRef<NavItemKey>('dashboard');
-  const tabTransitionClass = useMemo(() => {
-    const prev = prevTabRef.current;
-    if (prev === currentTab) return 'catalog-enter-fade';
-    if (prev === 'katalog' && currentTab === 'ruang-baca') return 'catalog-enter-from-right';
-    if (prev === 'ruang-baca' && currentTab === 'katalog') return 'catalog-enter-from-left';
-    return 'catalog-enter-fade';
-  }, [currentTab]);
-
-  useEffect(() => {
-    prevTabRef.current = currentTab;
-  }, [currentTab]);
+  const tabTransitionClass = 'catalog-enter-fade';
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [preSelectedMemberId, setPreSelectedMemberId] = useState<string | null>(null);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
-  const [themeId, setThemeId] = useState<DashboardThemeId>(() => getSavedDashboardThemeId());
-
-  const activeTheme = useMemo(() => getDashboardThemeById(themeId), [themeId]);
-
-  const handleChangeTheme = (nextId: DashboardThemeId) => {
-    setThemeId(nextId);
-    saveDashboardThemeId(nextId);
-  };
+  const activeTheme = DASHBOARD_THEMES[0];
 
   // Subscribe to DB updates & welcome visitor once
   useEffect(() => {
@@ -177,8 +153,8 @@ export default function App() {
   useEffect(() => {
     if (userRole === 'PETUGAS') {
       // Petugas (Librarian) has access to book management, member management, circulation, reporting, and visits.
-      // Settings (pengaturan, pengguna, logs, import-export, test-runner, gas-code) are strictly Admin-only.
-      const settingsTabs: NavItemKey[] = ['pengaturan', 'pengguna', 'logs', 'import-export', 'test-runner', 'gas-code'];
+      // Settings (pengaturan, pengguna, logs, import-export, gas-code) are strictly Admin-only.
+      const settingsTabs: NavItemKey[] = ['pengaturan', 'pengguna', 'logs', 'import-export', 'gas-code'];
       if (settingsTabs.includes(currentTab)) {
         setCurrentTab('dashboard');
       }
@@ -203,7 +179,6 @@ export default function App() {
     sirkulasi: 'Sirkulasi (Peminjaman & Pengembalian)',
     'chat-admin': 'Pusat Layanan Chat & Pesan Pemustaka',
     kunjungan: 'Presensi Kunjungan Pemustaka',
-    katalog: 'Katalog Publik OPAC',
     'ruang-baca': 'Manajemen & Pengaturan Ruang Baca Virtual',
     'request-buku': 'Manajemen Request & Usulan Buku Pemustaka',
     'stock-opname': 'Stock Opname & Inventarisasi Barcode Koleksi',
@@ -215,7 +190,6 @@ export default function App() {
     pengaturan: 'Pengaturan Perpustakaan',
     pengguna: 'Kelola Akun & Hak Akses',
     logs: 'Log Aktivitas Sistem',
-    'test-runner': 'Pengujian Otomatis 20 Skenario',
     'gas-code': 'Cek Database Google Cloud & Penjelajah Tabel Live',
   };
 
@@ -226,14 +200,23 @@ export default function App() {
         <OfflineIndicator />
         <PortalPublikView
           dbState={dbState}
-          onGoToLogin={() => setAppMode('login')}
-          onGoToAdmin={() => setAppMode('admin')}
+          onGoToLogin={() => {
+            db.ensureFullDatabaseLoaded().catch(() => {});
+            setAppMode('login');
+          }}
+          onGoToAdmin={() => {
+            db.ensureFullDatabaseLoaded().catch(() => {});
+            setAppMode('admin');
+          }}
           onGoToPengaturan={() => {
+            db.ensureFullDatabaseLoaded().catch(() => {});
             setAppMode('admin');
             setCurrentTab('pengaturan');
           }}
         />
-        <VoiceNotificationCenter />
+        <Suspense fallback={null}>
+          <VoiceNotificationCenter />
+        </Suspense>
       </>
     );
   }
@@ -258,7 +241,9 @@ export default function App() {
             onBackToPublic={() => setAppMode('public')}
           />
         </Suspense>
-        <VoiceNotificationCenter />
+        <Suspense fallback={null}>
+          <VoiceNotificationCenter />
+        </Suspense>
       </>
     );
   }
@@ -276,10 +261,11 @@ export default function App() {
             onGoToPublic={() => setAppMode('public')}
             onSwitchUser={handleSwitchUserRole}
             theme={activeTheme}
-            onChangeTheme={handleChangeTheme}
           />
         </Suspense>
-        <VoiceNotificationCenter />
+        <Suspense fallback={null}>
+          <VoiceNotificationCenter />
+        </Suspense>
       </>
     );
   }
@@ -305,7 +291,9 @@ export default function App() {
             onBackToPublic={() => setAppMode('public')}
           />
         </Suspense>
-        <VoiceNotificationCenter />
+        <Suspense fallback={null}>
+          <VoiceNotificationCenter />
+        </Suspense>
       </>
     );
   }
@@ -330,39 +318,42 @@ export default function App() {
       <OfflineIndicator />
       <div className="flex-1 flex">
         {/* Sidebar Navigation */}
-        <Sidebar
-          currentTab={currentTab}
-          onSelectTab={(tab) => {
-            setCurrentTab(tab);
-            setPreSelectedMemberId(null);
-          }}
-          userRole={userRole}
-          isMobileOpen={isMobileOpen}
-          onCloseMobile={() => setIsMobileOpen(false)}
-          onLogout={handleLogout}
-          onGoToPublic={() => setAppMode('public')}
-          settings={dbState.settings}
-          theme={activeTheme}
-        />
+        <Suspense fallback={null}>
+          <Sidebar
+            currentTab={currentTab}
+            onSelectTab={(tab) => {
+              setCurrentTab(tab);
+              setPreSelectedMemberId(null);
+            }}
+            userRole={userRole}
+            isMobileOpen={isMobileOpen}
+            onCloseMobile={() => setIsMobileOpen(false)}
+            onLogout={handleLogout}
+            onGoToPublic={() => setAppMode('public')}
+            settings={dbState.settings}
+            theme={activeTheme}
+          />
+        </Suspense>
 
         {/* Main Content Area */}
         <div className="flex-1 flex flex-col min-w-0">
-          <Topbar
-            onToggleMobile={() => setIsMobileOpen(!isMobileOpen)}
-            currentUser={currentUser}
-            settings={dbState.settings}
-            onSwitchUser={handleSwitchUserRole}
-            users={dbState.users}
-            isDemoData={dbState.isDemoData}
-            onResetDemo={() => db.resetToDemo()}
-            onClearDemo={() => db.clearAllDemoData()}
-            pageTitle={pageTitles[currentTab] || 'SIPERPUS SMASA'}
-            onGoToPublic={() => setAppMode('public')}
-            onOpenDatabaseCheck={() => setCurrentTab('gas-code')}
-            onOpenChangePassword={() => setIsChangePasswordOpen(true)}
-            theme={activeTheme}
-            onChangeTheme={handleChangeTheme}
-          />
+          <Suspense fallback={<div className="h-14 border-b border-slate-200/70 bg-white/80" />}>
+            <Topbar
+              onToggleMobile={() => setIsMobileOpen(!isMobileOpen)}
+              currentUser={currentUser}
+              settings={dbState.settings}
+              onSwitchUser={handleSwitchUserRole}
+              users={dbState.users}
+              isDemoData={dbState.isDemoData}
+              onResetDemo={() => db.resetToDemo()}
+              onClearDemo={() => db.clearAllDemoData()}
+              pageTitle={pageTitles[currentTab] || 'SIPERPUS SMASA'}
+              onGoToPublic={() => setAppMode('public')}
+              onOpenDatabaseCheck={() => setCurrentTab('gas-code')}
+              onOpenChangePassword={() => setIsChangePasswordOpen(true)}
+              theme={activeTheme}
+            />
+          </Suspense>
 
           <main className="flex-1 p-3 sm:p-6 lg:p-7 pb-24 lg:pb-7 w-full min-w-0 overflow-x-clip">
             <div key={currentTab} className={`${tabTransitionClass} w-full max-w-[1600px] mx-auto`}>
@@ -373,7 +364,6 @@ export default function App() {
                 dbState={dbState}
                 onNavigate={(tab) => setCurrentTab(tab)}
                 theme={activeTheme}
-                onChangeTheme={handleChangeTheme}
               />
             )}
 
@@ -401,8 +391,6 @@ export default function App() {
             {currentTab === 'chat-admin' && <ChatAdminView currentUser={currentUser} />}
 
             {currentTab === 'kunjungan' && <KunjunganView dbState={dbState} />}
-
-            {currentTab === 'katalog' && <KatalogOpacView dbState={dbState} />}
 
             {currentTab === 'ruang-baca' && <RuangBacaAdminView dbState={dbState} />}
 
@@ -437,8 +425,6 @@ export default function App() {
             {currentTab === 'pengguna' && <PenggunaView dbState={dbState} />}
 
             {currentTab === 'logs' && <LogAktivitasView dbState={dbState} />}
-
-            {currentTab === 'test-runner' && <TestRunnerView />}
 
             {currentTab === 'gas-code' && <GasCodeView dbState={dbState} />}
             </Suspense>
@@ -518,13 +504,19 @@ export default function App() {
         </div>
       </nav>
 
-      <ChangePasswordModal
-        isOpen={isChangePasswordOpen}
-        onClose={() => setIsChangePasswordOpen(false)}
-        user={currentUser}
-      />
+      {isChangePasswordOpen && (
+        <Suspense fallback={null}>
+          <ChangePasswordModal
+            isOpen={isChangePasswordOpen}
+            onClose={() => setIsChangePasswordOpen(false)}
+            user={currentUser}
+          />
+        </Suspense>
+      )}
 
-      <VoiceNotificationCenter />
+      <Suspense fallback={null}>
+        <VoiceNotificationCenter />
+      </Suspense>
     </div>
   );
 }

@@ -31,7 +31,6 @@ import {
 import * as XLSX from 'xlsx';
 import { DatabaseState, db } from '../services/db';
 import { Settings, CustomEbookRuangBaca } from '../types';
-import { PRESET_EBOOK_SUNNAH_ALL } from '../data/ebookSunnahPresets';
 import { RuangBacaVirtualSibi } from '../components/RuangBacaVirtualSibi';
 import { RuangBacaBulkImportSection } from '../components/RuangBacaBulkImportSection';
 import { RuangBacaExportImportSection } from '../components/RuangBacaExportImportSection';
@@ -97,17 +96,9 @@ export const RuangBacaAdminView: React.FC<RuangBacaAdminViewProps> = ({ dbState 
     const hiddenSet = new Set<string>(
       Array.isArray(settings.ruangBacaHiddenBookIds) ? settings.ruangBacaHiddenBookIds : []
     );
-    const list = Array.isArray(settings.ruangBacaCustomBooks)
+    return Array.isArray(settings.ruangBacaCustomBooks)
       ? settings.ruangBacaCustomBooks.filter((b) => !hiddenSet.has(b.id))
       : [];
-    const seen = new Set(list.map((b) => b.id));
-    for (const b of PRESET_EBOOK_SUNNAH_ALL) {
-      if (!seen.has(b.id) && !hiddenSet.has(b.id)) {
-        list.push(b);
-        seen.add(b.id);
-      }
-    }
-    return list;
   });
 
   // Add Custom E-Book Form State
@@ -143,13 +134,6 @@ export const RuangBacaAdminView: React.FC<RuangBacaAdminViewProps> = ({ dbState 
     const list = Array.isArray(settings.ruangBacaCustomBooks)
       ? settings.ruangBacaCustomBooks.filter((b) => !hiddenSet.has(b.id))
       : [];
-    const seen = new Set(list.map((b) => b.id));
-    for (const b of PRESET_EBOOK_SUNNAH_ALL) {
-      if (!seen.has(b.id) && !hiddenSet.has(b.id)) {
-        list.push(b);
-        seen.add(b.id);
-      }
-    }
     setCustomBooks(list);
   }, [settings._settingsUpdatedAt]);
 

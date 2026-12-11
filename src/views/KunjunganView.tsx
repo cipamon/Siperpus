@@ -40,7 +40,6 @@ import { JenisAnggota, Kunjungan, Settings } from '../types';
 import { exportToExcel, exportToCSV, parseUploadedFile } from '../utils/exportImport';
 import { ImportKunjunganModal } from '../components/ImportKunjunganModal';
 import { BukuTamuKiosk } from '../components/BukuTamuKiosk';
-import { BukuTamuModeConfigCard } from '../components/BukuTamuModeConfigCard';
 import { CameraBarcodeScannerModal } from '../components/CameraBarcodeScannerModal';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { KopSurat } from '../components/KopSurat';
@@ -63,7 +62,7 @@ interface KunjunganViewProps {
   dbState: DatabaseState;
 }
 
-type SubTabKunjungan = 'kiosk' | 'presensi' | 'riwayat' | 'export-import' | 'statistik' | 'tampilan-publik';
+type SubTabKunjungan = 'kiosk' | 'presensi' | 'riwayat' | 'export-import' | 'statistik';
 
 export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
   const { kunjungan, anggota, settings, currentUser } = dbState;
@@ -72,17 +71,8 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
   // Sub Tab Navigation matching Ruang Baca Admin
   const [activeSubTab, setActiveSubTab] = useState<SubTabKunjungan>('kiosk');
 
-  // Pengaturan Mode Tampilan Publik Buku Tamu (Bawaan Web vs Sematan Eksternal)
-  const [bukuTamuDraft, setBukuTamuDraft] = useState<Settings>(settings);
-  const [isSavingBukuTamuMode, setIsSavingBukuTamuMode] = useState(false);
-  const [bukuTamuSaveMsg, setBukuTamuSaveMsg] = useState('');
-
   const [isSyncingGas, setIsSyncingGas] = useState(false);
   const [gasSyncBanner, setGasSyncBanner] = useState<{ ok: boolean; text: string } | null>(null);
-
-  React.useEffect(() => {
-    setBukuTamuDraft(settings);
-  }, [settings]);
 
   // Otomatis tarik data kunjungan terbaru dari Google Apps Script saat membuka menu Buku Tamu
   React.useEffect(() => {
@@ -100,27 +90,6 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
       setTimeout(() => setGasSyncBanner(null), 9000);
     } finally {
       setIsSyncingGas(false);
-    }
-  };
-
-  const handleSaveBukuTamuMode = async () => {
-    if (!isAdmin) return;
-    setIsSavingBukuTamuMode(true);
-    try {
-      await db.updateSettings({
-        bukuTamuMode: bukuTamuDraft.bukuTamuMode || 'bawaan',
-        bukuTamuEmbedUrl: bukuTamuDraft.bukuTamuEmbedUrl || '',
-        bukuTamuEmbedDataUrl: bukuTamuDraft.bukuTamuEmbedDataUrl || '',
-        bukuTamuEmbedJudul: bukuTamuDraft.bukuTamuEmbedJudul || 'Buku Tamu Digital Perpustakaan',
-        bukuTamuEmbedDeskripsi: bukuTamuDraft.bukuTamuEmbedDeskripsi || '',
-        bukuTamuEmbedTinggi: bukuTamuDraft.bukuTamuEmbedTinggi || 780,
-        bukuTamuGasUrl: (bukuTamuDraft.bukuTamuGasUrl ?? '').trim(),
-        bukuTamuGasAutoSync: bukuTamuDraft.bukuTamuGasAutoSync !== false,
-      });
-      setBukuTamuSaveMsg('Pengaturan tampilan & sinkronisasi 2 arah Buku Tamu berhasil disimpan.');
-      setTimeout(() => setBukuTamuSaveMsg(''), 4500);
-    } finally {
-      setIsSavingBukuTamuMode(false);
     }
   };
 
@@ -721,32 +690,6 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
               GRAFIK
             </span>
           </button>
-
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => setActiveSubTab('tampilan-publik')}
-              className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeSubTab === 'tampilan-publik'
-                  ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <Globe className="w-3.5 h-3.5" />
-              <span>Tampilan Publik</span>
-              <span
-                className={`px-1.5 py-0.2 rounded-full text-[9px] font-black uppercase ${
-                  activeSubTab === 'tampilan-publik' ? 'bg-white/25 text-white' : 'bg-sky-100 text-sky-900'
-                }`}
-              >
-                {settings.bukuTamuMode === 'embed'
-                  ? 'EMBED'
-                  : settings.bukuTamuMode === 'keduanya'
-                  ? '2 MODE'
-                  : 'WEB'}
-              </span>
-            </button>
-          )}
         </HorizontalSubmenuBar>
 
         {/* Dynamic Context Info */}
@@ -758,23 +701,9 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
             {activeSubTab === 'riwayat' && `Menampilkan ${filteredKunjungan.length} dari ${kunjungan.length} catatan`}
             {activeSubTab === 'export-import' && 'Export/Import Data Kunjungan (.xlsx & .csv)'}
             {activeSubTab === 'statistik' && 'Ringkasan kehadiran harian & analitik perpustakaan'}
-            {activeSubTab === 'tampilan-publik' && 'Atur mode Buku Tamu publik: Bawaan Web atau Sematan Eksternal'}
           </span>
         </div>
       </div>
-
-      {/* SUB-TAB 6: PENGATURAN TAMPILAN BUKU TAMU PUBLIK (ADMIN ONLY) */}
-      {activeSubTab === 'tampilan-publik' && isAdmin && (
-        <div className="animate-in fade-in duration-200">
-          <BukuTamuModeConfigCard
-            settings={bukuTamuDraft}
-            onChange={(patch) => setBukuTamuDraft((prev) => ({ ...prev, ...patch }))}
-            onSaveDirect={handleSaveBukuTamuMode}
-            isSaving={isSavingBukuTamuMode}
-            saveMessage={bukuTamuSaveMsg}
-          />
-        </div>
-      )}
 
       {/* SUB-TAB 1: KIOSK INTERAKTIF MANDIRI & ROMBEL */}
       {activeSubTab === 'kiosk' && (
@@ -1060,13 +989,9 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
                     </button>
                   </>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setActiveSubTab('tampilan-publik')}
-                    className="text-[11px] text-amber-900 font-bold underline hover:text-amber-700 cursor-pointer"
-                  >
-                    Atur tautan sumber data sematan di tab Pengaturan Tampilan Publik →
-                  </button>
+                  <span className="text-[11px] text-amber-900 font-semibold">
+                    Atur tautan sumber data sematan di menu Pengaturan Perpus
+                  </span>
                 )}
               </div>
             </div>

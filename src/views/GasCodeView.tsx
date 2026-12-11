@@ -1,14 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import {
-  Code2,
-  Copy,
-  Check,
-  FileCode,
   Download,
   ExternalLink,
-  Sparkles,
   Database,
-  Rocket,
   Cloud,
   RefreshCw,
   UploadCloud,
@@ -21,7 +15,6 @@ import {
   Table,
   ShieldCheck,
 } from 'lucide-react';
-import { GAS_FILES, GasFile } from '../services/gasCode';
 import { DatabaseState, db } from '../services/db';
 import {
   FIREBASE_PROJECT_INFO,
@@ -84,12 +77,6 @@ export const GasCodeView: React.FC<GasCodeViewProps> = ({ dbState }) => {
     settings,
   } = state;
 
-  const [selectedFile, setSelectedFile] = useState<GasFile>(GAS_FILES[0]);
-  const [copiedFile, setCopiedFile] = useState<string | null>(null);
-  const [activeGuideTab, setActiveGuideTab] = useState<
-    'explorer' | 'files' | 'architecture' | 'deployment'
-  >('explorer');
-
   // Cloud Firestore & Shard Inspection State
   const [isSyncing, setIsSyncing] = useState(false);
   const [isGasSyncing, setIsGasSyncing] = useState(false);
@@ -128,27 +115,6 @@ export const GasCodeView: React.FC<GasCodeViewProps> = ({ dbState }) => {
   // Live Table Explorer State
   const [selectedTable, setSelectedTable] = useState<TableKey>('BUKU');
   const [tableSearch, setTableSearch] = useState('');
-
-  const handleCopyCode = (filename: string, code: string) => {
-    navigator.clipboard.writeText(code);
-    setCopiedFile(filename);
-    setTimeout(() => setCopiedFile(null), 3000);
-  };
-
-  const handleDownloadAllFiles = () => {
-    const combined = GAS_FILES.map(
-      (f) =>
-        `// ==========================================\n// FILE: ${f.name}\n// ${f.description}\n// ==========================================\n\n${f.code}\n\n`
-    ).join('\n');
-
-    const blob = new Blob([combined], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'SIPERPUS_SMASA_APPS_SCRIPT_BUNDLE.txt';
-    link.click();
-    URL.revokeObjectURL(url);
-  };
 
   const handleConnectGoogle = async () => {
     setIsSyncing(true);
@@ -878,54 +844,6 @@ export const GasCodeView: React.FC<GasCodeViewProps> = ({ dbState }) => {
             </button>
           </div>
         </div>
-
-        {/* Tab selector */}
-        <div className="mt-6 flex flex-wrap gap-2 text-xs font-semibold">
-          <button
-            onClick={() => setActiveGuideTab('explorer')}
-            className={`px-3.5 py-2 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer ${
-              activeGuideTab === 'explorer'
-                ? 'bg-white text-slate-900 font-bold shadow-xs'
-                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            <Database className="w-3.5 h-3.5 text-blue-600" />
-            <span>1. Cek Database Google Cloud & Tabel Live</span>
-          </button>
-              <button
-                onClick={() => setActiveGuideTab('files')}
-                className={`px-3.5 py-2 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer ${
-                  activeGuideTab === 'files'
-                    ? 'bg-white text-slate-900 font-bold shadow-xs'
-                    : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
-                }`}
-              >
-                <Code2 className="w-3.5 h-3.5 text-amber-500" />
-                <span>2. Kode Apps Script (.gs & .html)</span>
-              </button>
-          <button
-            onClick={() => setActiveGuideTab('architecture')}
-            className={`px-3.5 py-2 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer ${
-              activeGuideTab === 'architecture'
-                ? 'bg-white text-slate-900 font-bold shadow-xs'
-                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            <Table className="w-3.5 h-3.5 text-emerald-500" />
-            <span>3. Struktur 17 Sheet Google</span>
-          </button>
-          <button
-            onClick={() => setActiveGuideTab('deployment')}
-            className={`px-3.5 py-2 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer ${
-              activeGuideTab === 'deployment'
-                ? 'bg-white text-slate-900 font-bold shadow-xs'
-                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            <Rocket className="w-3.5 h-3.5 text-indigo-500" />
-            <span>4. Panduan Deploy Google Sheets</span>
-          </button>
-        </div>
       </div>
 
       {/* Notification Banner */}
@@ -954,9 +872,8 @@ export const GasCodeView: React.FC<GasCodeViewProps> = ({ dbState }) => {
         </div>
       )}
 
-      {/* TAB 0: GOOGLE CLOUD DATABASE EXPLORER & LIVE CHECKER */}
-      {activeGuideTab === 'explorer' && (
-        <div className="space-y-6">
+      {/* GOOGLE CLOUD DATABASE EXPLORER & LIVE CHECKER */}
+      <div className="space-y-6">
           {/* Automatic Google Apps Script / Google Sheets Webhook Sync Banner */}
           <div className="bg-gradient-to-r from-emerald-900 via-teal-900 to-slate-900 text-white p-5 rounded-2xl border border-emerald-700/60 shadow-sm space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1346,209 +1263,6 @@ export const GasCodeView: React.FC<GasCodeViewProps> = ({ dbState }) => {
             </div>
           </div>
         </div>
-      )}
-
-      {/* TAB 1: CODE VIEWER */}
-      {activeGuideTab === 'files' && (
-        <div className="space-y-4">
-          <div className="flex justify-end">
-            <button
-              onClick={handleDownloadAllFiles}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs shadow-xs transition-all flex items-center gap-2 cursor-pointer"
-            >
-              <Download className="w-4 h-4" />
-              <span>Download Bundle Kode Apps Script (.txt)</span>
-            </button>
-          </div>
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            {/* File sidebar list */}
-            <div className="lg:col-span-4 bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-2">
-              <h3 className="font-bold text-xs uppercase tracking-wider text-slate-500 mb-2">
-                Daftar File Apps Script
-              </h3>
-              <div className="space-y-1">
-                {GAS_FILES.map((file) => {
-                  const isActive = selectedFile.name === file.name;
-                  return (
-                    <button
-                      key={file.name}
-                      onClick={() => setSelectedFile(file)}
-                      className={`w-full text-left p-2.5 rounded-lg text-xs transition-all flex items-start justify-between gap-2 ${
-                        isActive
-                          ? 'bg-blue-50 text-blue-900 font-bold border border-blue-200'
-                          : 'text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2">
-                        <FileCode
-                          className={`w-4 h-4 ${
-                            isActive
-                              ? file.type === 'html'
-                                ? 'text-emerald-600'
-                                : 'text-blue-600'
-                              : file.type === 'html'
-                              ? 'text-emerald-500'
-                              : 'text-slate-400'
-                          }`}
-                        />
-                        <span>{file.name}</span>
-                      </div>
-                      <span
-                        className={`text-[10px] px-1.5 py-0.5 rounded font-mono font-bold ${
-                          file.type === 'html'
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-slate-100 text-slate-500'
-                        }`}
-                      >
-                        {file.type === 'html' ? '.html' : '.gs'}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Code viewer pane */}
-            <div className="lg:col-span-8 bg-slate-950 rounded-xl border border-slate-800 shadow-md overflow-hidden flex flex-col">
-              <div className="px-4 py-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="font-mono font-bold text-amber-300">{selectedFile.name}</span>
-                  <span className="text-slate-400 text-[11px] truncate max-w-[280px]">
-                    — {selectedFile.description}
-                  </span>
-                </div>
-                <button
-                  onClick={() => handleCopyCode(selectedFile.name, selectedFile.code)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-semibold transition-colors"
-                >
-                  {copiedFile === selectedFile.name ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      <span className="text-emerald-300">Tersalin!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Salin Kode</span>
-                    </>
-                  )}
-                </button>
-              </div>
-
-              <pre className="p-4 text-slate-300 font-mono text-xs overflow-x-auto leading-relaxed max-h-[500px] overflow-y-auto selection:bg-blue-900 selection:text-white">
-                <code>{selectedFile.code}</code>
-              </pre>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 2: ARCHITECTURE & SHEETS */}
-      {activeGuideTab === 'architecture' && (
-        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-xs space-y-4 text-xs">
-          <h3 className="font-bold text-sm text-slate-900">
-            Arsitektur Skema Database 17 Sheet Google Spreadsheet
-          </h3>
-          <p className="text-slate-600 leading-relaxed">
-            Aplikasi menggunakan Google Spreadsheet tunggal sebagai backend database relasional. Fungsi{' '}
-            <code className="bg-slate-100 px-1 py-0.5 rounded font-mono font-bold text-blue-700">
-              setupDatabase()
-            </code>{' '}
-            secara otomatis membuat seluruh sheet dengan header dan pewarnaan tabel resmi.
-          </p>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-3">
-            {[
-              { name: 'SETTINGS', desc: 'Konfigurasi perpustakaan, durasi pinjam, tarif denda, toleransi hari.' },
-              { name: 'USERS', desc: 'Akun petugas perpustakaan, administrator, dan pimpinan dengan role permission.' },
-              { name: 'ANGGOTA', desc: 'Data siswa, guru, tendik, nomor anggota unik, NIS/NIP, dan masa berlaku KTA.' },
-              { name: 'KELAS', desc: 'Daftar kelas X, XI, XII, rombel, dan wali kelas SMASA.' },
-              { name: 'BUKU', desc: 'Bibliografi induk: Judul, ISBN, Pengarang, Penerbit, Klasifikasi DDC, Cover.' },
-              { name: 'EKSEMPLAR', desc: 'Fisik buku: ID_EKSEMPLAR, Nomor Induk, Barcode, Lokasi Rak, Kondisi, Status.' },
-              { name: 'PENGARANG & PENERBIT', desc: 'Master data direktori pengarang buku dan penerbit nasional.' },
-              { name: 'KATEGORI & SUBJEK', desc: 'Pengelompokan subjek perpustakaan berdasarkan skema DDC.' },
-              { name: 'RAK', desc: 'Lokasi rak penempatan fisik buku di lantai 1 & lantai 2 perpustakaan.' },
-              { name: 'PEMINJAMAN', desc: 'Header transaksi peminjaman (No. PJ-YYYYMMDD-XXXX, tanggal tempo).' },
-              { name: 'DETAIL_PEMINJAMAN', desc: 'Rincian eksemplar per transaksi pinjam, status perpanjangan.' },
-              { name: 'PENGEMBALIAN', desc: 'Histori pengembalian buku, tanggal kembali, hari terlambat, kondisi.' },
-              { name: 'DENDA', desc: 'Pencatatan tagihan denda keterlambatan / kerusakan dan bukti pembayaran.' },
-              { name: 'KUNJUNGAN', desc: 'Buku tamu digital presensi harian siswa, guru, dan tamu umum.' },
-              { name: 'LOG_AKTIVITAS', desc: 'Audit trail seluruh aksi pengguna untuk keamanan data transaksi.' },
-            ].map((s) => (
-              <div key={s.name} className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-                <div className="font-mono font-bold text-blue-900">{s.name}</div>
-                <div className="text-slate-600 mt-0.5">{s.desc}</div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 3: DEPLOYMENT GUIDE */}
-      {activeGuideTab === 'deployment' && (
-        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-xs space-y-4 text-xs">
-          <h3 className="font-bold text-sm text-slate-900">
-            Langkah Demi Langkah Deploy ke Google Apps Script Web App
-          </h3>
-
-          <ol className="list-decimal list-inside space-y-3 text-slate-700 leading-relaxed">
-            <li>
-              <strong>Buka Google Drive:</strong> Buat satu Google Spreadsheet baru bernama{' '}
-              <span className="font-mono bg-slate-100 px-1 py-0.5 rounded text-blue-700 font-bold">
-                DATABASE_SIPERPUS_SMASA
-              </span>
-              .
-            </li>
-            <li>
-              <strong>Buka Apps Script Editor:</strong> Di menu Google Sheets, klik{' '}
-              <span className="font-bold">Extensions &rarr; Apps Script</span>.
-            </li>
-            <li>
-              <strong>Salin File Kode Backend (.gs) &amp; Frontend (.html):</strong>
-              <ul className="list-disc list-inside ml-4 mt-1 space-y-1 text-slate-600">
-                <li>
-                  Klik tanda <strong>+ &rarr; Script</strong> untuk membuat file backend:{' '}
-                  <span className="font-mono font-semibold text-slate-800">
-                    Config.gs, Database.gs, Code.gs, Circulation.gs, Returns.gs, Utils.gs
-                  </span>
-                  .
-                </li>
-                <li>
-                  Klik tanda <strong>+ &rarr; HTML</strong> untuk membuat file frontend:{' '}
-                  <span className="font-mono font-semibold text-emerald-700">
-                    Index.html, Stylesheet.html, JavaScript.html
-                  </span>{' '}
-                  (di Apps Script cukup ketik namanya tanpa menulis akhiran <code className="font-mono">.html</code>).
-                </li>
-              </ul>
-            </li>
-            <li>
-              <strong>Jalankan Setup Database:</strong> Pada toolbar atas Apps Script, pilih fungsi{' '}
-              <span className="font-mono font-bold text-emerald-700 bg-emerald-50 px-1 py-0.5 rounded">
-                setupDatabase
-              </span>{' '}
-              lalu klik <strong>Run</strong>. Berikan izin otorisasi spreadsheet saat pertama kali diminta.
-            </li>
-            <li>
-              <strong>Deploy Web App:</strong> Klik tombol biru <strong>Deploy &rarr; New deployment</strong> di pojok kanan atas.
-              <ul className="list-disc list-inside ml-4 mt-1 space-y-1 text-slate-600">
-                <li>
-                  Select type: <strong>Web app</strong>
-                </li>
-                <li>
-                  Execute as: <strong>Me (email Anda)</strong>
-                </li>
-                <li>
-                  Who has access: <strong>Anyone with Google account</strong> atau <strong>Anyone</strong>
-                </li>
-              </ul>
-            </li>
-            <li>
-              <strong>Selesai!</strong> Anda akan memperoleh URL Web App SIPERPUS SMASA yang dapat langsung diakses oleh pustakawan sekolah dari browser laptop atau smartphone.
-            </li>
-          </ol>
-        </div>
-      )}
     </div>
   );
 };

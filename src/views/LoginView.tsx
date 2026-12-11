@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Lock,
   User as UserIcon,
@@ -38,6 +38,11 @@ export const LoginView: React.FC<LoginViewProps> = ({ dbState, onLoginSuccess, o
   const [isDaftarModalOpen, setIsDaftarModalOpen] = useState(false);
   const [showHelpAccounts, setShowHelpAccounts] = useState(false);
 
+  // Hydrate full user & member records immediately when user opens Login page
+  useEffect(() => {
+    db.ensureFullDatabaseLoaded().catch(() => {});
+  }, []);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
@@ -56,11 +61,16 @@ export const LoginView: React.FC<LoginViewProps> = ({ dbState, onLoginSuccess, o
 
     setIsLoading(true);
 
-    setTimeout(() => {
+    setTimeout(async () => {
+      await db.ensureFullDatabaseLoaded().catch(() => false);
+      const latestState = db.getState();
+      const activeUsers = latestState.users?.length ? latestState.users : users;
+      const activeAnggota = latestState.anggota?.length ? latestState.anggota : anggota;
+
       const cleanInput = inputVal.replace(/\s+/g, '');
 
       // 1. Try to match registered User account
-      let matchedUser = users.find(
+      let matchedUser = activeUsers.find(
         (u) =>
           u.username.toLowerCase() === inputVal ||
           u.username.toLowerCase() === cleanInput ||
@@ -113,7 +123,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ dbState, onLoginSuccess, o
 
       // 2. If not found in users table, check Anggota database (Siswa, Guru, Tendik, Tamu)
       if (!matchedUser) {
-        const matchedMember: Anggota | undefined = anggota.find(
+        const matchedMember: Anggota | undefined = activeAnggota.find(
           (a) =>
             a.nomorAnggota.toLowerCase() === inputVal ||
             a.nisNip.toLowerCase() === inputVal ||
