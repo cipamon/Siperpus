@@ -229,6 +229,7 @@ export interface Kunjungan {
   jenisPengunjung: JenisAnggota;
   keperluan: string;
   createdAt: string;
+  sumberData?: 'web' | 'embed';
 }
 
 export interface LogAktivitas {

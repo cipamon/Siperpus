@@ -1,11 +1,19 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Anggota, JenisAnggota, Kunjungan, Settings } from '../types';
 import { ExternalGuestVisit, validateExternalDataFeedUrl } from '../utils/embedUrlHelper';
+import { db } from '../services/db';
 
 export type VisitSourceMode = 'semua' | 'web' | 'embed';
 
 export interface KunjunganWithSource extends Kunjungan {
   sumberData: 'web' | 'embed';
+}
+
+export function isEmbedVisitRecord(v: Partial<Kunjungan>): boolean {
+  if (v.sumberData === 'embed') return true;
+  const id = String(v.id || '').toUpperCase();
+  const no = String(v.nomorKunjungan || '').toUpperCase();
+  return id.startsWith('EMB-') || id.startsWith('EMBED-VISIT-') || no.startsWith('EMB-');
 }
 
 function normalizeToJenisAnggota(raw?: string, fallbackMemberType?: JenisAnggota): JenisAnggota {
@@ -21,7 +29,7 @@ function normalizeToJenisAnggota(raw?: string, fallbackMemberType?: JenisAnggota
       lower.includes('staf') ||
       lower.includes('karyawan') ||
       lower.includes('pegawai') ||
-      lower.includes('tu')
+      lower === 'tu'
     ) {
       return 'Tenaga Kependidikan';
     }
@@ -53,7 +61,6 @@ export function getVisitSourceLabel(mode: VisitSourceMode): string {
 export function getDefaultVisitSourceMode(settings: Settings): VisitSourceMode {
   const feed = validateExternalDataFeedUrl(settings.bukuTamuEmbedDataUrl);
   if (!feed.valid) return 'web';
-  if (settings.bukuTamuMode === 'embed') return 'embed';
   return 'semua';
 }
 
@@ -83,52 +90,24 @@ export function useEmbeddedGuestVisits(settings: Settings, anggota: Anggota[]) {
       return;
     }
 
-    const cacheKey = `siperpus_embed_visits_v3:${parsedFeed.url}`;
-    if (refreshNonce === 0) {
-      try {
-        const cachedRaw = sessionStorage.getItem(cacheKey);
-        if (cachedRaw) {
-          const cached = JSON.parse(cachedRaw);
-          if (Array.isArray(cached?.items)) {
-            setRawItems(cached.items);
-            if (typeof cached.ts === 'number') setLastSyncedAt(cached.ts);
-            if (typeof cached.sourceHost === 'string') setSourceHost(cached.sourceHost);
-          }
-        }
-      } catch {
-        // Ignore storage errors
-      }
-    }
-
     let aborted = false;
     setIsLoading(true);
     setError(null);
 
-    const forceFlag = refreshNonce > 0 ? '&refresh=1' : '';
-    fetch(`/api/buku-tamu-embed-visits?url=${encodeURIComponent(parsedFeed.url)}${forceFlag}`)
-      .then(async (res) => {
-        const data = await res.json().catch(() => null);
-        if (!res.ok || !data?.ok) {
-          throw new Error(data?.error || 'Gagal memuat data kunjungan dari sumber sematan.');
-        }
-        return data;
-      })
-      .then((data) => {
+    // Sync directly into the authoritative server & web database so all views share identical visit records
+    db.syncEmbedVisitsToWeb({
+      customUrl: parsedFeed.url,
+      force: refreshNonce > 0,
+    })
+      .then((res) => {
         if (aborted) return;
-        const items: ExternalGuestVisit[] = Array.isArray(data.items) ? data.items : [];
-        const now = Date.now();
-        setRawItems(items);
-        setSourceHost(data.sourceHost || parsedFeed.hostname || '');
-        setLastSyncedAt(now);
-        setError(null);
-        try {
-          sessionStorage.setItem(
-            cacheKey,
-            JSON.stringify({ ts: now, sourceHost: data.sourceHost || parsedFeed.hostname || '', items })
-          );
-        } catch {
-          // Ignore quota errors
+        if (!res.ok) {
+          throw new Error(res.message || 'Gagal menyinkronkan data kunjungan dari sumber sematan.');
         }
+        setRawItems([]);
+        setSourceHost(res.sourceHost || parsedFeed.hostname || '');
+        setLastSyncedAt(res.syncedAt ? new Date(res.syncedAt).getTime() : Date.now());
+        setError(null);
       })
       .catch((err: any) => {
         if (aborted) return;
@@ -156,7 +135,15 @@ export function useEmbeddedGuestVisits(settings: Settings, anggota: Anggota[]) {
     return { byId, byName };
   }, [anggota]);
 
-  const embedVisits: KunjunganWithSource[] = useMemo(() => {
+  // Reflect persisted embed visits from db.kunjungan (plus any unmerged fallback rawItems)
+  const dbEmbedVisits: KunjunganWithSource[] = useMemo(() => {
+    const allDb = db.getState().kunjungan || [];
+    return allDb
+      .filter((k) => isEmbedVisitRecord(k))
+      .map((k) => ({ ...k, sumberData: 'embed' as const }));
+  }, [lastSyncedAt, rawItems.length, db.getState().kunjungan.length]);
+
+  const fallbackRawVisits: KunjunganWithSource[] = useMemo(() => {
     return rawItems.map((item, idx) => {
       const cleanNo = (item.nomorAnggota || '').trim();
       const matchedMember =
@@ -189,6 +176,8 @@ export function useEmbeddedGuestVisits(settings: Settings, anggota: Anggota[]) {
     });
   }, [rawItems, memberLookup]);
 
+  const embedVisits = dbEmbedVisits.length > 0 ? dbEmbedVisits : fallbackRawVisits;
+
   return {
     hasEmbedSource: parsedFeed.valid,
     embedFeedUrl: parsedFeed.url,
@@ -206,38 +195,61 @@ export function mergeKunjunganBySource(
   embedVisits: KunjunganWithSource[],
   sourceMode: VisitSourceMode
 ): KunjunganWithSource[] {
-  const taggedWeb: KunjunganWithSource[] = webVisits.map((v) => ({
+  const taggedDb: KunjunganWithSource[] = webVisits.map((v) => ({
     ...v,
-    sumberData: 'web',
+    sumberData: isEmbedVisitRecord(v) ? 'embed' : 'web',
   }));
 
   if (sourceMode === 'web') {
-    return taggedWeb;
+    return taggedDb.filter((v) => v.sumberData === 'web');
   }
 
+  const makeKey = (v: Kunjungan) => {
+    const t = String(v.waktuMasuk || '').trim();
+    const timeKey = t.length >= 8 ? t.slice(0, 8) : t.slice(0, 5);
+    return `${v.tanggal || ''}|${normalizeNameKey(v.nama)}|${timeKey}`;
+  };
+
   if (sourceMode === 'embed') {
-    // Sort newest first so latest embedded entries show at the top cleanly
-    return [...embedVisits].sort((a, b) => {
+    const seenIds = new Set<string>();
+    const seenKeys = new Set<string>();
+    const result: KunjunganWithSource[] = [];
+
+    for (const v of taggedDb) {
+      if (v.sumberData !== 'embed') continue;
+      seenIds.add(v.id);
+      seenKeys.add(makeKey(v));
+      result.push(v);
+    }
+    for (const e of embedVisits) {
+      if (seenIds.has(e.id) || seenKeys.has(makeKey(e))) continue;
+      seenIds.add(e.id);
+      seenKeys.add(makeKey(e));
+      result.push(e);
+    }
+
+    return result.sort((a, b) => {
       const cmpDate = (b.tanggal || '').localeCompare(a.tanggal || '');
       if (cmpDate !== 0) return cmpDate;
       return (b.waktuMasuk || '').localeCompare(a.waktuMasuk || '');
     });
   }
 
-  // sourceMode === 'semua': combine and deduplicate obvious duplicates (same date + normalized name + HH:mm)
-  const seen = new Set<string>();
+  // sourceMode === 'semua': combine db records (web + persisted embed) with any live embed rows, zero duplicates
+  const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
   const merged: KunjunganWithSource[] = [];
 
-  for (const w of taggedWeb) {
-    const key = `${w.tanggal || ''}|${normalizeNameKey(w.nama)}|${(w.waktuMasuk || '').slice(0, 5)}`;
-    seen.add(key);
+  for (const w of taggedDb) {
+    seenIds.add(w.id);
+    seenKeys.add(makeKey(w));
     merged.push(w);
   }
 
   for (const e of embedVisits) {
-    const key = `${e.tanggal || ''}|${normalizeNameKey(e.nama)}|${(e.waktuMasuk || '').slice(0, 5)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seenIds.has(e.id) || seenKeys.has(makeKey(e))) continue;
+    seenIds.add(e.id);
+    seenKeys.add(makeKey(e));
     merged.push(e);
   }
 

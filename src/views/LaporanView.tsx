@@ -49,6 +49,7 @@ import {
   mergeKunjunganBySource,
   getDefaultVisitSourceMode,
   getVisitSourceLabel,
+  isEmbedVisitRecord,
   VisitSourceMode,
 } from '../hooks/useEmbeddedGuestVisits';
 
@@ -192,6 +193,11 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
   const allMergedKunjungan = React.useMemo(
     () => mergeKunjunganBySource(kunjungan, embedded.embedVisits, 'semua'),
     [kunjungan, embedded.embedVisits]
+  );
+
+  const webOnlyKunjunganCount = React.useMemo(
+    () => kunjungan.filter((k) => !isEmbedVisitRecord(k)).length,
+    [kunjungan]
   );
 
   const activeKunjungan = React.useMemo(
@@ -1625,7 +1631,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                       : 'text-slate-600 hover:bg-slate-100'
                   }`}
                 >
-                  Web Aplikasi ({kunjungan.length})
+                  Web Aplikasi ({webOnlyKunjunganCount})
                 </button>
               </div>
             </div>

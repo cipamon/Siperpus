@@ -225,40 +225,25 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
     };
   }, [isEmbedModeConfigured, parsedBukuTamuEmbed.valid, activeSection]);
 
-  // 3. Fetch & cache external guestbook visits (Google Sheets / CSV / JSON) for Pemustaka Teraktif
+  // 3. Synchronize external embedded guestbook spreadsheet into the authoritative web database
   useEffect(() => {
     if (!parsedBukuTamuDataFeed.valid) {
       setExternalFeedVisits([]);
       return;
     }
-    const cacheKey = `siperpus_embed_visits_v2:${parsedBukuTamuDataFeed.url}`;
-    try {
-      const cachedRaw = sessionStorage.getItem(cacheKey);
-      if (cachedRaw) {
-        const cached = JSON.parse(cachedRaw);
-        if (Array.isArray(cached?.items)) {
-          setExternalFeedVisits(cached.items);
-        }
-      }
-    } catch {
-      // Ignore storage errors
-    }
 
     let aborted = false;
-    const forceFlag = externalFeedRefreshNonce > 0 ? '&refresh=1' : '';
-    fetch(`/api/buku-tamu-embed-visits?url=${encodeURIComponent(parsedBukuTamuDataFeed.url)}${forceFlag}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (aborted || !data?.ok || !Array.isArray(data.items)) return;
-        setExternalFeedVisits(data.items);
-        try {
-          sessionStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), items: data.items }));
-        } catch {
-          // Ignore quota errors
+    db.syncEmbedVisitsToWeb({
+      customUrl: parsedBukuTamuDataFeed.url,
+      force: externalFeedRefreshNonce > 0,
+    })
+      .then(() => {
+        if (!aborted) {
+          setExternalFeedVisits([]);
         }
       })
       .catch(() => {
-        // Silent fallback: built-in visits remain fully functional
+        // Silent fallback: existing visits remain fully functional
       });
 
     return () => {
@@ -3021,12 +3006,20 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                       ? () => setPublicBukuTamuTab('bawaan')
                       : undefined
                   }
-                  onExternalVisitRecorded={(visit) =>
-                    setLivePostMessageVisits((prev) => [...prev, visit])
-                  }
+                  onExternalVisitRecorded={(visit) => {
+                    db.recordExternalEmbedVisit(visit);
+                    setLivePostMessageVisits((prev) => [...prev, visit]);
+                    if (parsedBukuTamuDataFeed.valid) {
+                      window.setTimeout(() => {
+                        setExternalFeedRefreshNonce((n) => n + 1);
+                      }, 1800);
+                    }
+                  }}
                   onEmbedActivity={() => {
                     if (parsedBukuTamuDataFeed.valid) {
-                      setExternalFeedRefreshNonce((n) => n + 1);
+                      window.setTimeout(() => {
+                        setExternalFeedRefreshNonce((n) => n + 1);
+                      }, 1800);
                     }
                   }}
                 />

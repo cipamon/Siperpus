@@ -415,9 +415,9 @@ export const RuangBacaAdminView: React.FC<RuangBacaAdminViewProps> = ({ dbState 
         </div>
       </div>
 
-      {/* Dedicated Tab Navigation Bar (Horizontal Single-Row) */}
-      <div className="bg-white p-2 rounded-2xl border border-slate-200/90 shadow-2xs flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
-        <HorizontalSubmenuBar ariaLabel="Submenu Ruang Baca Virtual" className="flex-1">
+      {/* Dedicated Tab Navigation Bar - All tabs visible at once */}
+      <div className="bg-white p-2 rounded-2xl border border-slate-200/90 shadow-2xs flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-2">
+        <HorizontalSubmenuBar ariaLabel="Submenu Ruang Baca Virtual" className="w-full 2xl:flex-1">
           <button
             type="button"
             onClick={() => setActiveSubTab('pengaturan')}

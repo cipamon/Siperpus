@@ -39,7 +39,14 @@ import { DatabaseState, db } from '../services/db';
 import { JenisAnggota, Kunjungan, Settings } from '../types';
 import { exportToExcel, exportToCSV, parseUploadedFile } from '../utils/exportImport';
 import { ImportKunjunganModal } from '../components/ImportKunjunganModal';
-import { BukuTamuKiosk } from '../components/BukuTamuKiosk';
+import {
+  BukuTamuKiosk,
+  AKTIVITAS_MANDIRI_OPTIONS,
+  AKTIVITAS_ROMBEL_OPTIONS,
+  AKTIVITAS_UMUM_OPTIONS,
+  AKTIVITAS_LAINNYA_VALUE,
+  AKTIVITAS_LAINNYA_LABEL,
+} from '../components/BukuTamuKiosk';
 import { CameraBarcodeScannerModal } from '../components/CameraBarcodeScannerModal';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { KopSurat } from '../components/KopSurat';
@@ -55,6 +62,7 @@ import {
   mergeKunjunganBySource,
   getDefaultVisitSourceMode,
   getVisitSourceLabel,
+  isEmbedVisitRecord,
   VisitSourceMode,
 } from '../hooks/useEmbeddedGuestVisits';
 
@@ -97,9 +105,22 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
   const [scanOrIdInput, setScanOrIdInput] = useState('');
   const [guestName, setGuestName] = useState('');
   const [guestType, setGuestType] = useState<JenisAnggota>('Siswa');
-  const [guestPurpose, setGuestPurpose] = useState('Membaca buku dan mengerjakan tugas');
+  const [guestPurpose, setGuestPurpose] = useState(AKTIVITAS_MANDIRI_OPTIONS[0]);
+  const [guestPurposeCustom, setGuestPurposeCustom] = useState('');
   const [guestKelas, setGuestKelas] = useState('');
   const [isCameraScanOpen, setIsCameraScanOpen] = useState(false);
+
+  const quickPurposeOptions = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...AKTIVITAS_MANDIRI_OPTIONS,
+          ...AKTIVITAS_ROMBEL_OPTIONS,
+          ...AKTIVITAS_UMUM_OPTIONS,
+        ])
+      ),
+    []
+  );
 
   // Embedded guestbook visits integration
   const embedded = useEmbeddedGuestVisits(settings, anggota);
@@ -121,6 +142,11 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
   const allMergedKunjungan = useMemo(
     () => mergeKunjunganBySource(kunjungan, embedded.embedVisits, 'semua'),
     [kunjungan, embedded.embedVisits]
+  );
+
+  const webOnlyKunjunganCount = useMemo(
+    () => kunjungan.filter((k) => !isEmbedVisitRecord(k)).length,
+    [kunjungan]
   );
 
   const activeKunjungan = useMemo(
@@ -174,7 +200,10 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
     setTimeout(() => setSuccessMsg(''), 5000);
   };
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = (() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
 
   // Matched member lookup for Quick Presensi
   const matchedMember = useMemo(() => {
@@ -202,12 +231,17 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
 
     try {
       const finalType = matchedMember ? matchedMember.jenisAnggota : guestType;
+      const resolvedPurpose =
+        guestPurpose === AKTIVITAS_LAINNYA_VALUE
+          ? guestPurposeCustom.trim() || 'Lainnya'
+          : guestPurpose;
       const recorded = db.recordVisit(
         finalName || 'Siswa SMASA',
         finalType,
-        guestPurpose,
+        resolvedPurpose,
         identifier || (matchedMember ? matchedMember.nomorAnggota : undefined)
       );
+      setGuestPurposeCustom('');
 
       // If custom class entered for non-member
       if (!matchedMember && guestKelas.trim()) {
@@ -250,7 +284,7 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
     return matchPeriod && matchCategory && matchSearch;
   });
 
-  const editableFilteredVisits = filteredKunjungan.filter((k) => k.sumberData === 'web');
+  const editableFilteredVisits = filteredKunjungan;
 
   const totalHariIni = activeKunjungan.filter((k) => k.tanggal === todayStr).length;
   const recentTodayVisits = activeKunjungan.filter((k) => k.tanggal === todayStr).slice(0, 8);
@@ -282,7 +316,7 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
     };
   }, [activeKunjungan, todayStr]);
 
-  // Checkbox helpers (only web visits are locally editable/deletable)
+  // Checkbox helpers (all visible visits — both Web & Sematan — can be selected, edited, and deleted)
   const handleToggleSelect = (id: string) => {
     setSelectedVisitIds((prev) =>
       prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]
@@ -326,6 +360,9 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
         jenisPengunjung: editingVisit.jenisPengunjung,
         kelas: editingVisit.kelas,
         keperluan: editingVisit.keperluan,
+        tanggal: editingVisit.tanggal,
+        waktuMasuk: editingVisit.waktuMasuk,
+        nomorAnggota: editingVisit.nomorAnggota,
       });
       setSuccessMsg('Data kunjungan berhasil diperbarui.');
       setEditingVisit(null);
@@ -588,13 +625,13 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
         </div>
       </div>
 
-      {/* Dedicated Tab Navigation Bar - Identical horizontal segmented design */}
-      <div className="bg-white p-2 rounded-2xl border border-slate-200/90 shadow-2xs flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
-        <HorizontalSubmenuBar ariaLabel="Submenu Kunjungan Presensi" className="flex-1">
+      {/* Dedicated Tab Navigation Bar - All tabs visible at once */}
+      <div className="bg-white p-2 rounded-2xl border border-slate-200/90 shadow-2xs flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-2">
+        <HorizontalSubmenuBar ariaLabel="Submenu Kunjungan Presensi" className="w-full 2xl:flex-1">
           <button
             type="button"
             onClick={() => setActiveSubTab('kiosk')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeSubTab === 'kiosk'
                 ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -614,7 +651,7 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
           <button
             type="button"
             onClick={() => setActiveSubTab('presensi')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeSubTab === 'presensi'
                 ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -634,7 +671,7 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
           <button
             type="button"
             onClick={() => setActiveSubTab('riwayat')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeSubTab === 'riwayat'
                 ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -654,7 +691,7 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
           <button
             type="button"
             onClick={() => setActiveSubTab('export-import')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeSubTab === 'export-import'
                 ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -674,7 +711,7 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
           <button
             type="button"
             onClick={() => setActiveSubTab('statistik')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeSubTab === 'statistik'
                 ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -693,12 +730,12 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
         </HorizontalSubmenuBar>
 
         {/* Dynamic Context Info */}
-        <div className="hidden lg:flex items-center gap-2 px-3 py-1.5 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-500 shrink-0">
+        <div className="hidden lg:flex items-center gap-2 px-3 py-1.5 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-500 shrink-0 self-start 2xl:self-center">
           <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           <span>
             {activeSubTab === 'kiosk' && 'Mode Kiosk Interaktif Mandiri & Rombel Siswa'}
             {activeSubTab === 'presensi' && `Hari Ini: ${totalHariIni} pengunjung telah tercatat`}
-            {activeSubTab === 'riwayat' && `Menampilkan ${filteredKunjungan.length} dari ${kunjungan.length} catatan`}
+            {activeSubTab === 'riwayat' && `Menampilkan ${filteredKunjungan.length} dari ${activeKunjungan.length} catatan`}
             {activeSubTab === 'export-import' && 'Export/Import Data Kunjungan (.xlsx & .csv)'}
             {activeSubTab === 'statistik' && 'Ringkasan kehadiran harian & analitik perpustakaan'}
           </span>
@@ -826,18 +863,32 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
 
                 {/* Keperluan Kunjungan */}
                 <div className="md:col-span-3 space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700">Keperluan</label>
+                  <label className="block text-xs font-bold text-slate-700">Aktivitas / Keperluan</label>
                   <select
                     value={guestPurpose}
-                    onChange={(e) => setGuestPurpose(e.target.value)}
+                    onChange={(e) => {
+                      setGuestPurpose(e.target.value);
+                      if (e.target.value !== AKTIVITAS_LAINNYA_VALUE) setGuestPurposeCustom('');
+                    }}
                     className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-blue-500 focus:bg-white shadow-2xs"
                   >
-                    <option value="Membaca buku dan mengerjakan tugas">Membaca / Belajar Mandiri</option>
-                    <option value="Peminjaman dan pengembalian buku">Sirkulasi Pinjam / Kembali</option>
-                    <option value="Riset literatur tugas akhir / KIR">Riset Ilmiah / KIR SMASA</option>
-                    <option value="Diskusi kelompok belajar">Diskusi Kelompok</option>
-                    <option value="Kunjungan umum / studi banding">Tamu Umum / Studi Banding</option>
+                    {quickPurposeOptions.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                    <option value={AKTIVITAS_LAINNYA_VALUE}>{AKTIVITAS_LAINNYA_LABEL}</option>
                   </select>
+                  {guestPurpose === AKTIVITAS_LAINNYA_VALUE && (
+                    <input
+                      type="text"
+                      required
+                      value={guestPurposeCustom}
+                      onChange={(e) => setGuestPurposeCustom(e.target.value)}
+                      placeholder="Ketik aktivitas lainnya..."
+                      className="w-full px-3 py-2 bg-white border border-blue-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-blue-500"
+                    />
+                  )}
                 </div>
               </div>
 
@@ -960,7 +1011,7 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
                         : 'text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    Web Aplikasi ({kunjungan.length})
+                    Web Aplikasi ({webOnlyKunjunganCount})
                   </button>
                 </div>
               </div>
@@ -1310,24 +1361,17 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
                 <tbody className="divide-y divide-slate-100 text-xs">
                   {filteredKunjungan.map((k) => {
                     const isEmbedRow = k.sumberData === 'embed';
-                    const isSelected = !isEmbedRow && selectedVisitIds.includes(k.id);
+                    const isSelected = selectedVisitIds.includes(k.id);
                     return (
                       <tr key={k.id} className={`hover:bg-slate-50/80 ${isSelected ? 'bg-blue-50/40' : ''}`}>
                         {isAdmin && (
                           <td className="py-3 px-3 text-center">
-                            {isEmbedRow ? (
-                              <span
-                                className="inline-block w-2 h-2 rounded-full bg-indigo-400"
-                                title="Data dari Buku Tamu Sematan"
-                              />
-                            ) : (
-                              <input
-                                type="checkbox"
-                                checked={isSelected}
-                                onChange={() => handleToggleSelect(k.id)}
-                                className="w-4 h-4 rounded text-blue-600"
-                              />
-                            )}
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => handleToggleSelect(k.id)}
+                              className="w-4 h-4 rounded text-blue-600 cursor-pointer"
+                            />
                           </td>
                         )}
                         <td className="py-3 px-3 font-mono">
@@ -1353,32 +1397,21 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
                         <td className="py-3 px-3 text-slate-700">{k.keperluan}</td>
                         <td className="py-3 px-3 font-mono text-slate-500">{k.nomorAnggota || '-'}</td>
                         {isAdmin && (
-                          <td className="py-3 px-3 text-right space-x-1">
-                            {isEmbedRow ? (
-                              <span
-                                className="text-[10px] font-semibold text-slate-400"
-                                title="Data berasal dari Buku Tamu Sematan (dikelola pada sumber spreadsheet)"
-                              >
-                                Sematan
-                              </span>
-                            ) : (
-                              <>
-                                <button
-                                  onClick={() => setEditingVisit(k)}
-                                  className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded"
-                                  title="Edit data presensi"
-                                >
-                                  <Edit2 className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  onClick={() => setVisitToDelete({ id: k.id, nama: k.nama })}
-                                  className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded cursor-pointer transition-colors"
-                                  title="Hapus presensi"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </>
-                            )}
+                          <td className="py-3 px-3 text-right space-x-1 whitespace-nowrap">
+                            <button
+                              onClick={() => setEditingVisit(k)}
+                              className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded cursor-pointer transition-colors"
+                              title="Edit data presensi"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => setVisitToDelete({ id: k.id, nama: k.nama })}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded cursor-pointer transition-colors"
+                              title="Hapus presensi"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </td>
                         )}
                       </tr>
@@ -1654,7 +1687,7 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
                     visitSourceMode === 'web' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-200'
                   }`}
                 >
-                  Web Aplikasi ({kunjungan.length})
+                  Web Aplikasi ({webOnlyKunjunganCount})
                 </button>
               </div>
             </div>
@@ -1818,28 +1851,64 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
             </div>
 
             <form onSubmit={handleSaveEditVisit} className="mt-4 space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Tanggal</label>
+                  <input
+                    type="date"
+                    value={editingVisit.tanggal || ''}
+                    onChange={(e) => setEditingVisit({ ...editingVisit, tanggal: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Waktu Masuk</label>
+                  <input
+                    type="text"
+                    value={editingVisit.waktuMasuk || ''}
+                    onChange={(e) => setEditingVisit({ ...editingVisit, waktuMasuk: e.target.value })}
+                    placeholder="HH:mm:ss"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Nama Pemustaka</label>
                 <input
                   type="text"
+                  required
                   value={editingVisit.nama}
                   onChange={(e) => setEditingVisit({ ...editingVisit, nama: e.target.value })}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
                 />
               </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Kategori Pemustaka</label>
-                <select
-                  value={editingVisit.jenisPengunjung}
-                  onChange={(e) => setEditingVisit({ ...editingVisit, jenisPengunjung: e.target.value as any })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold"
-                >
-                  <option value="Siswa">Siswa</option>
-                  <option value="Guru">Guru</option>
-                  <option value="Tenaga Kependidikan">Tenaga Kependidikan</option>
-                  <option value="Umum">Umum / Tamu</option>
-                </select>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Kategori Pemustaka</label>
+                  <select
+                    value={editingVisit.jenisPengunjung}
+                    onChange={(e) => setEditingVisit({ ...editingVisit, jenisPengunjung: e.target.value as any })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold"
+                  >
+                    <option value="Siswa">Siswa</option>
+                    <option value="Guru">Guru</option>
+                    <option value="Tenaga Kependidikan">Tenaga Kependidikan</option>
+                    <option value="Umum">Umum / Tamu</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">No. KTA / NIS / NIP</label>
+                  <input
+                    type="text"
+                    value={editingVisit.nomorAnggota || ''}
+                    onChange={(e) => setEditingVisit({ ...editingVisit, nomorAnggota: e.target.value })}
+                    placeholder="Contoh: 21857"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono"
+                  />
+                </div>
               </div>
 
               <div>
@@ -1848,7 +1917,7 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
                   type="text"
                   value={editingVisit.kelas || ''}
                   onChange={(e) => setEditingVisit({ ...editingVisit, kelas: e.target.value })}
-                  placeholder="Contoh: X-A atau Guru Matematika"
+                  placeholder="Contoh: XII F 4 atau Guru Matematika"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
                 />
               </div>

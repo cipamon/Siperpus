@@ -511,8 +511,25 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
     }
 
     // 5. Merge Visits (Kunjungan), Request Buku, Ulasan Buku & Logs with tombstones & Last-Write-Wins
+    // Protect server-authoritative embed visits when embed spreadsheet sync is configured so stale EMB-* rows from Firestore never re-enter.
+    const isEmbedVisitSrv = (k: any) =>
+      k?.sumberData === 'embed' || String(k?.id || '').toUpperCase().startsWith('EMB-');
     if (Array.isArray(vis.kunjungan) && (vis.kunjungan.length > 0 || Object.keys(currentDr.kunjungan || {}).length > 0)) {
-      const mergedVisits = mergeCollectionWithTombstonesServer(currentDb.kunjungan || [], vis.kunjungan, currentDr.kunjungan, false);
+      const localVisits = Array.isArray(currentDb.kunjungan) ? currentDb.kunjungan : [];
+      const hasAuthoritativeEmbed =
+        Boolean(String(currentDb.settings?.bukuTamuEmbedDataUrl || '').trim()) &&
+        localVisits.some(isEmbedVisitSrv);
+      const mergedVisits = hasAuthoritativeEmbed
+        ? [
+            ...localVisits.filter(isEmbedVisitSrv),
+            ...mergeCollectionWithTombstonesServer(
+              localVisits.filter((k: any) => !isEmbedVisitSrv(k)),
+              vis.kunjungan.filter((k: any) => !isEmbedVisitSrv(k)),
+              currentDr.kunjungan,
+              false
+            ),
+          ]
+        : mergeCollectionWithTombstonesServer(localVisits, vis.kunjungan, currentDr.kunjungan, false);
       mergedVisits.sort((a: any, b: any) =>
         String(b.createdAt || `${b.tanggal}T${b.waktuMasuk}`).localeCompare(
           String(a.createdAt || `${a.tanggal}T${a.waktuMasuk}`)
@@ -1077,6 +1094,23 @@ function buildPublicDatabaseSnapshot(parsed: any): any {
       }))
     : [];
 
+  const compactKunjungan = Array.isArray(parsed.kunjungan)
+    ? parsed.kunjungan.map((k: any) => ({
+        id: k.id,
+        nomorKunjungan: k.nomorKunjungan,
+        tanggal: k.tanggal,
+        waktuMasuk: k.waktuMasuk,
+        ...(k.anggotaId ? { anggotaId: k.anggotaId } : {}),
+        ...(k.nomorAnggota ? { nomorAnggota: k.nomorAnggota } : {}),
+        nama: k.nama,
+        ...(k.jenisKelamin ? { jenisKelamin: k.jenisKelamin } : {}),
+        ...(k.kelas ? { kelas: k.kelas } : {}),
+        jenisPengunjung: k.jenisPengunjung,
+        keperluan: k.keperluan,
+        ...(k.sumberData ? { sumberData: k.sumberData } : {}),
+      }))
+    : [];
+
   return {
     ...parsed,
     _partialPublicMode: true,
@@ -1086,6 +1120,7 @@ function buildPublicDatabaseSnapshot(parsed: any): any {
     deletedRecords: {},
     anggota: compactAnggota,
     eksemplar: compactEksemplar,
+    kunjungan: compactKunjungan,
   };
 }
 
@@ -1360,6 +1395,12 @@ app.post('/api/settings', (req, res) => {
       writeDatabase(db, false);
     }
     broadcastDatabaseUpdate('settings-update', 'SETTINGS_UPDATED');
+    if (typeof updated.bukuTamuEmbedDataUrl === 'string' && updated.bukuTamuEmbedDataUrl.trim()) {
+      syncEmbedVisitsIntoServerDatabase({
+        customUrl: updated.bukuTamuEmbedDataUrl.trim(),
+        force: true,
+      }).catch(() => {});
+    }
     return res.json({ success: true, settings: updated, message: 'Pengaturan berhasil disimpan permanen' });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Gagal menyimpan pengaturan' });
@@ -1603,13 +1644,57 @@ app.post('/api/db', (req, res) => {
       }
 
       // Merge operational collections with tombstones & Last-Write-Wins so deletions stay deleted and newer edits never revert!
+      // For kunjungan: if server has authoritative embed spreadsheet records, NEVER let stale browser IndexedDB EMB-* rows re-enter!
       if (Array.isArray(existing.kunjungan) || Array.isArray(payload.kunjungan)) {
-        payload.kunjungan = mergeCollectionWithTombstonesServer(
-          existing.kunjungan || [],
-          payload.kunjungan || [],
-          mergedDeletedRecords.kunjungan,
-          true
-        );
+        const isEmbedVisitSrv = (k: any) =>
+          k?.sumberData === 'embed' || String(k?.id || '').toUpperCase().startsWith('EMB-');
+        const existingVisits = Array.isArray(existing.kunjungan) ? existing.kunjungan : [];
+        const incomingVisits = Array.isArray(payload.kunjungan) ? payload.kunjungan : [];
+        const embedDataUrl = String(
+          payload.settings?.bukuTamuEmbedDataUrl ?? existing.settings?.bukuTamuEmbedDataUrl ?? ''
+        ).trim();
+        const serverHasAuthoritativeEmbed = Boolean(embedDataUrl) && existingVisits.some(isEmbedVisitSrv);
+
+        if (serverHasAuthoritativeEmbed) {
+          const incomingEmbedEditedById = new Map<string, any>();
+          for (const ik of incomingVisits) {
+            if (isEmbedVisitSrv(ik) && ik?.id && ik?.manualEditedAt) {
+              incomingEmbedEditedById.set(String(ik.id).toLowerCase(), ik);
+            }
+          }
+          const authEmbed = existingVisits
+            .filter(isEmbedVisitSrv)
+            .filter((k: any) => {
+              const id = String(k?.id || '');
+              const no = String(k?.nomorKunjungan || '');
+              return !(mergedDeletedRecords.kunjungan && (mergedDeletedRecords.kunjungan[id] || (no && mergedDeletedRecords.kunjungan[no])));
+            })
+            .map((k: any) => {
+              const edited = k?.id ? incomingEmbedEditedById.get(String(k.id).toLowerCase()) : undefined;
+              if (edited) {
+                const incTs = String(edited.manualEditedAt || '');
+                const curTs = String(k.manualEditedAt || '');
+                if (incTs >= curTs) {
+                  return { ...k, ...edited, id: k.id, nomorKunjungan: k.nomorKunjungan, sumberData: 'embed' };
+                }
+              }
+              return k;
+            });
+          const mergedWebVisits = mergeCollectionWithTombstonesServer(
+            existingVisits.filter((k: any) => !isEmbedVisitSrv(k)),
+            incomingVisits.filter((k: any) => !isEmbedVisitSrv(k)),
+            mergedDeletedRecords.kunjungan,
+            true
+          );
+          payload.kunjungan = [...authEmbed, ...mergedWebVisits];
+        } else {
+          payload.kunjungan = mergeCollectionWithTombstonesServer(
+            existingVisits,
+            incomingVisits,
+            mergedDeletedRecords.kunjungan,
+            true
+          );
+        }
         payload.kunjungan.sort((a: any, b: any) =>
           String(b.createdAt || `${b.tanggal}T${b.waktuMasuk}`).localeCompare(
             String(a.createdAt || `${a.tanggal}T${a.waktuMasuk}`)
@@ -8182,6 +8267,8 @@ interface NormalizedExternalVisit {
   nama: string;
   kelas?: string;
   jenisPengunjung?: string;
+  jenisKelamin?: 'L' | 'P';
+  asalInstansi?: string;
   tanggal?: string;
   waktuMasuk?: string;
   keperluan?: string;
@@ -8499,8 +8586,10 @@ function normalizeExternalVisitDate(raw: unknown): string | undefined {
   return undefined;
 }
 
-function normalizeExternalVisitTime(rawTime: unknown, rawTimestamp?: unknown): string | undefined {
-  const candidates = [cleanExternalField(rawTime, 40), cleanExternalField(rawTimestamp, 40)].filter(Boolean);
+function normalizeExternalVisitTime(...rawCandidates: unknown[]): string | undefined {
+  const candidates = rawCandidates
+    .map((v) => cleanExternalField(v, 120))
+    .filter((str) => Boolean(str) && !/^https?:\/\//i.test(str));
   for (const str of candidates) {
     // Match HH:mm:ss or HH:mm (with optional AM/PM) or HH.mm
     const timeMatch = str.match(/(?:^|\s|T)(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?(?:\s*(AM|PM))?/i);
@@ -8543,6 +8632,21 @@ function mapObjectRecordsToVisits(records: Array<Record<string, unknown>>): Norm
       return undefined;
     };
 
+    const pickAllByPatterns = (patterns: RegExp[]): unknown[] => {
+      const results: unknown[] = [];
+      const seenKeys = new Set<string>();
+      for (const pattern of patterns) {
+        for (const [k, v] of entries) {
+          if (seenKeys.has(k)) continue;
+          if (pattern.test(k) && cleanExternalField(v, 240)) {
+            seenKeys.add(k);
+            results.push(v);
+          }
+        }
+      }
+      return results;
+    };
+
     const nama = cleanExternalField(
       pickByPatterns([
         /^nama\s*(lengkap|siswa|pengunjung|pemustaka|anggota)?$/,
@@ -8556,30 +8660,77 @@ function mapObjectRecordsToVisits(records: Array<Record<string, unknown>>): Norm
     if (!nama || nama.length < 2) continue;
 
     const kelas = cleanExternalField(
-      pickByPatterns([/^kelas/, /rombel/, /kelas.*jabatan/, /^unit$/, /^class$/, /jabatan/, /instansi/]),
+      pickByPatterns([/^kelas/, /rombel/, /kelas.*jabatan/, /^unit$/, /^class$/, /jabatan/]),
       60
     );
+    const asalInstansiRaw = cleanExternalField(
+      pickByPatterns([/^detail[_\s]*instansi$/, /^asal[_\s]*instansi$/, /instansi/, /^asal[_\s]*sekolah$/]),
+      100
+    );
+    const asalInstansi = asalInstansiRaw && asalInstansiRaw !== '-' ? asalInstansiRaw : undefined;
     const jenisRaw = cleanExternalField(
       pickByPatterns([/^jenis/, /kategori/, /^status$/, /^peran$/, /^role$/, /^type$/]),
       40
     );
-    const nomorAnggota = cleanExternalField(
+    const jkRaw = cleanExternalField(pickByPatterns([/^jk$/, /^jenis[_\s]*kelamin$/, /^gender$/]), 16).toUpperCase();
+    const jenisKelamin: 'L' | 'P' | undefined =
+      jkRaw === 'L' || jkRaw.startsWith('LAKI') || jkRaw === 'M'
+        ? 'L'
+        : jkRaw === 'P' || jkRaw.startsWith('PEREMPUAN') || jkRaw === 'F'
+        ? 'P'
+        : undefined;
+
+    let nomorAnggota = cleanExternalField(
       pickByPatterns([
         /^nisn?$/,
         /^nip$/,
         /nis\s*\/?\s*nip/,
-        /nomor\s*(kta|anggota|induk)/,
-        /no\.?\s*(kta|anggota|induk)/,
-        /id\s*anggota/,
-        /kode\s*anggota/,
-        /member\s*id/,
+        /nomor[_\s]*(kta|anggota|induk)/,
+        /no\.?[_\s]*(kta|anggota|induk)/,
+        /id[_\s]*anggota/,
+        /kode[_\s]*anggota/,
+        /member[_\s]*id/,
       ]),
       50
     );
-    const rawDateOrTs = pickByPatterns([/^timestamp$/, /^tanggal/, /^waktu/, /^tgl/, /^date$/, /created/]);
-    const rawTimeOnly = pickByPatterns([/^jam/, /^waktu\s*masuk$/, /^pukul/, /^time$/]);
-    const tanggal = normalizeExternalVisitDate(rawDateOrTs);
-    const waktuMasuk = normalizeExternalVisitTime(rawTimeOnly, rawDateOrTs);
+    if (!nomorAnggota || nomorAnggota === '-') {
+      const idVisitVal = cleanExternalField(pickByPatterns([/^id[_\s]*visit$/]), 50);
+      if (idVisitVal && /^\d{4,24}$/.test(idVisitVal)) {
+        nomorAnggota = idVisitVal;
+      } else {
+        nomorAnggota = '';
+      }
+    }
+
+    // Prioritize explicit date columns (Tanggal/Tgl/Date) BEFORE Timestamp,
+    // because newer embed rows put time-only (HH:mm:ss) in Timestamp and YYYY-MM-DD in Tanggal.
+    const dateCandidates = pickAllByPatterns([
+      /^tanggal/,
+      /^tgl/,
+      /^date$/,
+      /^timestamp$/,
+      /^waktu/,
+      /created/,
+    ]);
+    let tanggal: string | undefined;
+    for (const candidate of dateCandidates) {
+      const parsed = normalizeExternalVisitDate(candidate);
+      if (parsed) {
+        tanggal = parsed;
+        break;
+      }
+    }
+
+    // Extract time from Jam / Waktu / Timestamp while automatically skipping photo URLs
+    const timeCandidates = pickAllByPatterns([
+      /^jam/,
+      /^waktu[_\s]*masuk$/,
+      /^pukul/,
+      /^time$/,
+      /^timestamp$/,
+      /^waktu/,
+    ]);
+    const waktuMasuk = normalizeExternalVisitTime(...timeCandidates);
     const keperluan = cleanExternalField(
       pickByPatterns([/keperluan/, /tujuan/, /aktivitas/, /kegiatan/, /kebutuhan/, /maksud/, /keterangan/, /purpose/, /activity/]),
       160
@@ -8589,6 +8740,8 @@ function mapObjectRecordsToVisits(records: Array<Record<string, unknown>>): Norm
       nama,
       kelas: kelas || undefined,
       jenisPengunjung: normalizeJenisPengunjung(jenisRaw),
+      jenisKelamin,
+      asalInstansi,
       tanggal,
       waktuMasuk: waktuMasuk || undefined,
       keperluan: keperluan || undefined,
@@ -8686,6 +8839,9 @@ app.get('/api/buku-tamu-embed-visits', async (req, res) => {
     embedVisitsCache.set(normalizedUrl, { ts: Date.now(), sourceHost: finalHost, items });
 
     res.setHeader('Cache-Control', 'public, max-age=30');
+    if (req.query.sync === '1' || req.query.sync === 'true') {
+      syncEmbedVisitsIntoServerDatabase({ customUrl: rawUrl, force: forceRefresh }).catch(() => {});
+    }
     return res.json({
       ok: true,
       cached: false,
@@ -8698,6 +8854,393 @@ app.get('/api/buku-tamu-embed-visits', async (req, res) => {
       ok: false,
       error: err?.message || 'Gagal membaca data buku tamu eksternal.',
       items: [],
+    });
+  }
+});
+
+// =========================================================================
+// AUTOMATIC EMBED GUESTBOOK -> SERVER DATABASE SYNC (UNIFIED VISITS)
+// =========================================================================
+
+let embedDbSyncInFlight: Promise<{
+  ok: boolean;
+  sourceHost?: string;
+  totalEmbedRows: number;
+  added: number;
+  updated: number;
+  totalKunjungan: number;
+  revision: number;
+  syncedAt: string;
+  message: string;
+}> | null = null;
+let lastEmbedDbSyncAt = 0;
+let embedDbSyncTimer: ReturnType<typeof setInterval> | null = null;
+
+function normalizeEmbedVisitNameKey(name?: string): string {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeEmbedVisitJenis(raw?: string, fallback?: string): 'Siswa' | 'Guru' | 'Tenaga Kependidikan' | 'Umum' {
+  const lower = String(raw || '').trim().toLowerCase();
+  if (lower) {
+    if (lower.includes('guru') || lower.includes('pendidik') || lower.includes('teacher')) return 'Guru';
+    if (
+      lower.includes('tendik') ||
+      lower.includes('tenaga kependidikan') ||
+      lower.includes('staff') ||
+      lower.includes('staf') ||
+      lower.includes('karyawan') ||
+      lower.includes('pegawai') ||
+      lower === 'tu'
+    ) {
+      return 'Tenaga Kependidikan';
+    }
+    if (lower.includes('umum') || lower.includes('tamu') || lower.includes('guest')) return 'Umum';
+    if (lower.includes('siswa') || lower.includes('pelajar') || lower.includes('murid') || lower.includes('student')) {
+      return 'Siswa';
+    }
+  }
+  if (fallback === 'Guru' || fallback === 'Tenaga Kependidikan' || fallback === 'Umum' || fallback === 'Siswa') {
+    return fallback;
+  }
+  return 'Siswa';
+}
+
+function shortStableHash(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36).toUpperCase().padStart(7, '0').slice(0, 7);
+}
+
+async function syncEmbedVisitsIntoServerDatabase(options?: {
+  customUrl?: string;
+  force?: boolean;
+}): Promise<{
+  ok: boolean;
+  sourceHost?: string;
+  totalEmbedRows: number;
+  added: number;
+  updated: number;
+  totalKunjungan: number;
+  revision: number;
+  syncedAt: string;
+  message: string;
+}> {
+  if (embedDbSyncInFlight) {
+    return embedDbSyncInFlight;
+  }
+
+  const run = async () => {
+    const db = readDatabase();
+    if (!db || typeof db !== 'object') {
+      return {
+        ok: false,
+        totalEmbedRows: 0,
+        added: 0,
+        updated: 0,
+        totalKunjungan: 0,
+        revision: 0,
+        syncedAt: new Date().toISOString(),
+        message: 'Database server belum siap.',
+      };
+    }
+
+    const rawUrl = String(options?.customUrl ?? db.settings?.bukuTamuEmbedDataUrl ?? '').trim();
+    const existingKunjungan: any[] = Array.isArray(db.kunjungan) ? db.kunjungan : [];
+
+    if (!rawUrl) {
+      return {
+        ok: false,
+        totalEmbedRows: 0,
+        added: 0,
+        updated: 0,
+        totalKunjungan: existingKunjungan.length,
+        revision: Number(db._revision || 0),
+        syncedAt: new Date().toISOString(),
+        message: 'Tautan sumber data sematan (embed) belum diatur di Pengaturan.',
+      };
+    }
+
+    const now = Date.now();
+    if (!options?.force && now - lastEmbedDbSyncAt < 60_000 && existingKunjungan.length > 0) {
+      return {
+        ok: true,
+        totalEmbedRows: existingKunjungan.filter((k: any) => k?.sumberData === 'embed' || String(k?.id || '').startsWith('EMB-')).length,
+        added: 0,
+        updated: 0,
+        totalKunjungan: existingKunjungan.length,
+        revision: Number(db._revision || 0),
+        syncedAt: new Date(lastEmbedDbSyncAt).toISOString(),
+        message: 'Data kunjungan sematan sudah tersinkron terbaru.',
+      };
+    }
+
+    const normalizedUrl = normalizeExternalGuestbookSourceUrl(rawUrl);
+    const { text, contentType, finalHost } = await fetchExternalTextSafely(normalizedUrl);
+    const externalItems = parseExternalGuestbookPayload(text, contentType);
+
+    embedVisitsCache.set(normalizedUrl, {
+      ts: Date.now(),
+      sourceHost: finalHost,
+      items: externalItems,
+    });
+    lastEmbedDbSyncAt = Date.now();
+
+    // O(1) member lookup maps
+    const anggotaList: any[] = Array.isArray(db.anggota) ? db.anggota : [];
+    const memberById = new Map<string, any>();
+    const memberByName = new Map<string, any>();
+    for (const a of anggotaList) {
+      if (a?.nomorAnggota) memberById.set(String(a.nomorAnggota).trim().toLowerCase(), a);
+      if (a?.nisNip) memberById.set(String(a.nisNip).trim().toLowerCase(), a);
+      if (a?.nisn) memberById.set(String(a.nisn).trim().toLowerCase(), a);
+      const nk = normalizeEmbedVisitNameKey(a?.nama);
+      if (nk && !memberByName.has(nk)) memberByName.set(nk, a);
+    }
+
+    const deletedKunjungan: Record<string, any> = db.deletedRecords?.kunjungan || {};
+
+    // Reconcile embed-sourced records strictly against the real spreadsheet rows
+    // while preserving all genuine non-embed web-recorded visits.
+    const isEmbedRecord = (k: any) =>
+      k?.sumberData === 'embed' || String(k?.id || '').toUpperCase().startsWith('EMB-');
+
+    const prevEmbedById = new Map<string, any>();
+    const webOnlyVisits: any[] = [];
+    for (const item of existingKunjungan) {
+      if (isEmbedRecord(item)) {
+        if (item?.id) prevEmbedById.set(String(item.id).toLowerCase(), item);
+      } else {
+        webOnlyVisits.push(item);
+      }
+    }
+
+    const list: any[] = [...webOnlyVisits];
+    const byId = new Map<string, number>();
+    const byExactFp = new Map<string, number>();
+    const byMinuteFp = new Map<string, number>();
+
+    list.forEach((item, idx) => {
+      if (item?.id) byId.set(String(item.id).toLowerCase(), idx);
+      if (item?.nomorKunjungan) byId.set(String(item.nomorKunjungan).toLowerCase(), idx);
+      const d = String(item?.tanggal || '').trim();
+      const nk = normalizeEmbedVisitNameKey(item?.nama);
+      const t = String(item?.waktuMasuk || '').trim();
+      if (d && nk) {
+        if (t.length >= 8) {
+          byExactFp.set(`${d}|${nk}|${t.slice(0, 8)}`, idx);
+        }
+        const hm = t.slice(0, 5);
+        if (hm) {
+          byMinuteFp.set(`${d}|${nk}|${hm}`, idx);
+        }
+      }
+    });
+
+    const seenInSheet = new Map<string, number>();
+    const nextEmbedIds = new Set<string>();
+    let added = 0;
+    let updated = 0;
+
+    for (const item of externalItems) {
+      const cleanName = String(item.nama || '').trim();
+      if (!cleanName) continue;
+
+      // Never fabricate today's date when a spreadsheet row lacks a valid real date
+      const tanggal = String(item.tanggal || '').trim();
+      if (!tanggal) continue;
+
+      const waktuMasuk = String(item.waktuMasuk || '').trim() || '00:00:00';
+      const normName = normalizeEmbedVisitNameKey(cleanName);
+      const exactTime = waktuMasuk.length >= 8 ? waktuMasuk.slice(0, 8) : '';
+      const minuteTime = waktuMasuk.slice(0, 5);
+
+      const sheetKey = `${tanggal}|${normName}|${exactTime || minuteTime}`;
+      const occ = (seenInSheet.get(sheetKey) || 0) + 1;
+      seenInSheet.set(sheetKey, occ);
+
+      const dateCompact = tanggal.replace(/-/g, '') || '00000000';
+      const timeCompact = (exactTime || minuteTime || '0000').replace(/:/g, '');
+      const hash = shortStableHash(`${sheetKey}#${occ}`);
+      const detId = `EMB-${dateCompact}-${timeCompact}-${hash}`;
+      const detNo = `EMB-${dateCompact}-${hash}`;
+
+      if (deletedKunjungan[detId] || deletedKunjungan[detNo]) {
+        continue;
+      }
+
+      const cleanNo = String(item.nomorAnggota || '').trim();
+      const matchedMember =
+        (cleanNo ? memberById.get(cleanNo.toLowerCase()) : undefined) ||
+        memberByName.get(normName);
+
+      const jenisPengunjung = normalizeEmbedVisitJenis(item.jenisPengunjung, matchedMember?.jenisAnggota);
+      const kelas = String(item.kelas || '').trim() || matchedMember?.kelas || '-';
+      const nomorAnggota = cleanNo || matchedMember?.nomorAnggota || matchedMember?.nisNip || undefined;
+      const jenisKelamin = item.jenisKelamin || matchedMember?.jenisKelamin || undefined;
+      const asalInstansi = item.asalInstansi || db.settings?.namaSekolah || 'SMA Negeri 1 Kudus';
+      const keperluan = String(item.keperluan || '').trim() || 'Membaca Buku/Refrensi';
+
+      // Check if this spreadsheet row already corresponds to a web-recorded visit
+      let existingIdx: number | undefined = byId.get(detId.toLowerCase()) ?? byId.get(detNo.toLowerCase());
+      if (existingIdx === undefined && occ === 1) {
+        if (exactTime) {
+          existingIdx = byExactFp.get(`${tanggal}|${normName}|${exactTime}`);
+        }
+        if (existingIdx === undefined && minuteTime) {
+          const minCandidate = byMinuteFp.get(`${tanggal}|${normName}|${minuteTime}`);
+          if (minCandidate !== undefined) {
+            const candidateObj = list[minCandidate];
+            const candTime = String(candidateObj?.waktuMasuk || '').trim();
+            if (!exactTime || candTime.length < 8 || candidateObj?.sumberData !== 'embed') {
+              existingIdx = minCandidate;
+            }
+          }
+        }
+      }
+
+      if (existingIdx !== undefined) {
+        const cur = list[existingIdx];
+        let changed = false;
+        const patched = { ...cur };
+        if ((!patched.kelas || patched.kelas === '-') && kelas && kelas !== '-') {
+          patched.kelas = kelas;
+          changed = true;
+        }
+        if (!patched.anggotaId && matchedMember?.id) {
+          patched.anggotaId = matchedMember.id;
+          changed = true;
+        }
+        if (!patched.nomorAnggota && nomorAnggota) {
+          patched.nomorAnggota = nomorAnggota;
+          changed = true;
+        }
+        if (!patched.jenisKelamin && jenisKelamin) {
+          patched.jenisKelamin = jenisKelamin;
+          changed = true;
+        }
+        if (changed) {
+          list[existingIdx] = patched;
+          updated++;
+        }
+        continue;
+      }
+
+      const newRecord: any = {
+        id: detId,
+        nomorKunjungan: detNo,
+        tanggal,
+        waktuMasuk,
+        ...(matchedMember?.id ? { anggotaId: matchedMember.id } : {}),
+        ...(nomorAnggota ? { nomorAnggota } : {}),
+        nama: cleanName,
+        ...(jenisKelamin ? { jenisKelamin } : {}),
+        kelas,
+        asalInstansi,
+        jenisPengunjung,
+        keperluan,
+        createdAt: `${tanggal}T${waktuMasuk}`,
+        sumberData: 'embed',
+      };
+
+      const detIdLower = detId.toLowerCase();
+      nextEmbedIds.add(detIdLower);
+      const prevSame = prevEmbedById.get(detIdLower);
+      let finalRecord = newRecord;
+      if (!prevSame) {
+        added++;
+      } else if (prevSame.manualEditedAt) {
+        // Admin manually edited this visit in the web app: preserve their edits across auto-syncs!
+        finalRecord = prevSame;
+      } else if (
+        prevSame.tanggal !== newRecord.tanggal ||
+        prevSame.waktuMasuk !== newRecord.waktuMasuk ||
+        prevSame.kelas !== newRecord.kelas ||
+        prevSame.keperluan !== newRecord.keperluan ||
+        prevSame.jenisPengunjung !== newRecord.jenisPengunjung ||
+        (prevSame.nomorAnggota || '') !== (newRecord.nomorAnggota || '') ||
+        (prevSame.jenisKelamin || '') !== (newRecord.jenisKelamin || '')
+      ) {
+        updated++;
+      }
+
+      list.push(finalRecord);
+      const newIdx = list.length - 1;
+      byId.set(detIdLower, newIdx);
+      byId.set(detNo.toLowerCase(), newIdx);
+      if (exactTime) byExactFp.set(`${tanggal}|${normName}|${exactTime}`, newIdx);
+      if (minuteTime) byMinuteFp.set(`${tanggal}|${normName}|${minuteTime}`, newIdx);
+    }
+
+    let removed = 0;
+    for (const oldId of prevEmbedById.keys()) {
+      if (!nextEmbedIds.has(oldId)) {
+        removed++;
+      }
+    }
+
+    let nextRev = Number(db._revision || 0);
+    if (added > 0 || updated > 0 || removed > 0) {
+      list.sort((a, b) => {
+        const aKey = `${a.tanggal || ''}T${a.waktuMasuk || '00:00:00'}`;
+        const bKey = `${b.tanggal || ''}T${b.waktuMasuk || '00:00:00'}`;
+        return bKey.localeCompare(aKey);
+      });
+      nextRev = Math.max(nextRev + 1, Date.now());
+      db.kunjungan = list;
+      db._revision = nextRev;
+      writeDatabase(db, false);
+      broadcastDatabaseUpdate('embed-visits-sync', 'EMBED_VISITS_SYNCED');
+      console.log(
+        `[SIPERPUS EMBED SYNC] Reconciled ${added} new, ${updated} updated, ${removed} removed visit(s) from ${finalHost} (total kunjungan: ${list.length})`
+      );
+    }
+
+    return {
+      ok: true,
+      sourceHost: finalHost,
+      totalEmbedRows: externalItems.length,
+      added,
+      updated: updated + removed,
+      totalKunjungan: list.length,
+      revision: nextRev,
+      syncedAt: new Date().toISOString(),
+      message:
+        added > 0 || removed > 0 || updated > 0
+          ? `Berhasil menyinkronkan data nyata dari sematan (+${added} baru${removed > 0 ? `, ${removed} dibersihkan` : ''}, total ${list.length} kunjungan).`
+          : `Data kunjungan web sudah sama persis dengan sematan (${list.length} kunjungan).`,
+    };
+  };
+
+  embedDbSyncInFlight = run().finally(() => {
+    embedDbSyncInFlight = null;
+  });
+  return embedDbSyncInFlight;
+}
+
+app.post('/api/buku-tamu-embed-visits/sync', async (req, res) => {
+  try {
+    const customUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : undefined;
+    const force = req.body?.force !== false;
+    const result = await syncEmbedVisitsIntoServerDatabase({ customUrl, force });
+    return res.status(result.ok ? 200 : 400).json(result);
+  } catch (err: any) {
+    return res.status(400).json({
+      ok: false,
+      totalEmbedRows: 0,
+      added: 0,
+      updated: 0,
+      totalKunjungan: 0,
+      revision: 0,
+      syncedAt: new Date().toISOString(),
+      message: err?.message || 'Gagal menyinkronkan data kunjungan dari sematan.',
     });
   }
 });
@@ -8909,10 +9452,10 @@ async function fetchBukuTamuGasPost(
   throw new BukuTamuGasAccessError('Terlalu banyak pengalihan saat mengirim data ke Google Apps Script.', false);
 }
 
-function normalizeGasVisitTime(rawTime: unknown, fallbackTimestamp?: unknown): string {
+function normalizeGasVisitTime(rawTime: unknown, fallbackTimestamp?: unknown, extraFallback?: unknown): string {
   const tryExtract = (val: unknown): string | null => {
-    const str = cleanExternalField(val, 60);
-    if (!str) return null;
+    const str = cleanExternalField(val, 120);
+    if (!str || /^https?:\/\//i.test(str)) return null;
     // Match HH:mm:ss or HH:mm (with optional dots like 08.15.00 or WIB)
     const timeMatch = str.match(/(?:^|\s|T)(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?/);
     if (timeMatch) {
@@ -8930,7 +9473,7 @@ function normalizeGasVisitTime(rawTime: unknown, fallbackTimestamp?: unknown): s
     return null;
   };
 
-  return tryExtract(rawTime) || tryExtract(fallbackTimestamp) || '08:00:00';
+  return tryExtract(rawTime) || tryExtract(fallbackTimestamp) || tryExtract(extraFallback) || '08:00:00';
 }
 
 function normalizeGasJenisPengunjungStrict(raw: string): 'Siswa' | 'Guru' | 'Tenaga Kependidikan' | 'Umum' {
@@ -9011,9 +9554,10 @@ function mapGasObjectsToFullVisits(records: Array<Record<string, unknown>>): Arr
       64
     );
     const rawDate = pick([/^tanggal$/, /^tgl$/, /^date$/, /^tanggalkunjungan$/, /^timestamp$/, /^createdat$/, /^waktu$/]);
+    const rawTs = pick([/^timestamp$/, /^waktu$/, /^createdat$/]);
     const rawTime = pick([/^waktumasuk$/, /^jammasuk$/, /^jam$/, /^waktu$/, /^time$/, /^pukul$/]);
-    const tanggal = normalizeExternalVisitDate(rawDate) || todayDate;
-    const waktuMasuk = normalizeGasVisitTime(rawTime, rawDate);
+    const tanggal = normalizeExternalVisitDate(rawDate) || normalizeExternalVisitDate(rawTs) || todayDate;
+    const waktuMasuk = normalizeGasVisitTime(rawTime, rawTs, rawDate);
 
     const nomorAnggota = cleanExternalField(
       pick([/^nomoranggota$/, /^noanggota$/, /^nisnip$/, /^nis$/, /^nip$/, /^nisn$/, /^idanggota$/, /^kodeanggota$/, /^memberid$/]),
@@ -9891,6 +10435,18 @@ self.addEventListener('activate', (event) => {
         syncDatabaseFromFirestoreToServer(false).catch(() => {});
       }, 1500);
     }
+    // Auto-sync external embedded guestbook spreadsheet into authoritative web database on boot & every 2 minutes
+    setTimeout(() => {
+      syncEmbedVisitsIntoServerDatabase({ force: false }).catch((err) => {
+        console.warn('[SIPERPUS EMBED SYNC] Initial sync skipped:', err?.message || err);
+      });
+    }, 2500);
+    if (embedDbSyncTimer) {
+      clearInterval(embedDbSyncTimer);
+    }
+    embedDbSyncTimer = setInterval(() => {
+      syncEmbedVisitsIntoServerDatabase({ force: false }).catch(() => {});
+    }, 120_000);
   });
 
   server.on('error', (err: any) => {

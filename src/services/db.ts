@@ -1141,6 +1141,7 @@ class DatabaseService {
   private stateRevision: number = 0;
   private isSendingToServer: boolean = false;
   private isFullDatabaseLoaded: boolean = false;
+  private hasAuthoritativeServerEmbedVisits: boolean = false;
   private fullDatabaseLoadPromise: Promise<boolean> | null = null;
   private syncChannel: BroadcastChannel | null = null;
   private firebaseClientMod: typeof import('./firebaseClient') | null = null;
@@ -1329,7 +1330,7 @@ class DatabaseService {
     const lastBook = st.buku?.[0]?.updatedAt || st.buku?.[st.buku.length - 1]?.updatedAt || '';
     const lastMember = st.anggota?.[0]?.updatedAt || st.anggota?.[st.anggota.length - 1]?.updatedAt || '';
     const lastLoan = st.peminjaman?.[0]?.createdAt || st.peminjaman?.[0]?.id || '';
-    const lastVisit = st.kunjungan?.[0]?.id || '';
+    const lastVisit = `${st.kunjungan?.[0]?.tanggal || ''}:${st.kunjungan?.[0]?.id || ''}`;
     const lastLog = st.logs?.[0]?.id || '';
     return [
       rev,
@@ -1689,6 +1690,89 @@ class DatabaseService {
     );
   }
 
+  private isEmbedVisitRecord(k: any): boolean {
+    if (!k) return false;
+    return (
+      k.sumberData === 'embed' ||
+      String(k.id || '').toUpperCase().startsWith('EMB-') ||
+      String(k.nomorKunjungan || '').toUpperCase().startsWith('EMB-')
+    );
+  }
+
+  /**
+   * Reconciles kunjungan so embed-sourced records (EMB-*) strictly mirror the authoritative
+   * server spreadsheet sync (purging stale/misdated EMB-* rows from browser IndexedDB/Firestore),
+   * while preserving all genuine non-embed web-recorded visits via standard tombstone merge.
+   */
+  private mergeKunjunganCollection(
+    localList: Kunjungan[] = [],
+    incomingList: Kunjungan[] = [],
+    deletedMap?: Record<string, number>,
+    preferIncomingOnTie: boolean = true,
+    mode: 'incoming_authoritative_embed' | 'local_authoritative_embed' | 'union' = 'union'
+  ): Kunjungan[] {
+    const safeLocal = Array.isArray(localList) ? localList : [];
+    const safeIncoming = Array.isArray(incomingList) ? incomingList : [];
+
+    let merged: Kunjungan[];
+    if (mode === 'incoming_authoritative_embed') {
+      const incomingEmbed = safeIncoming.filter((k) => this.isEmbedVisitRecord(k));
+      const localHasEmbed = safeLocal.some((k) => this.isEmbedVisitRecord(k));
+      const embedConfigured = Boolean(this.state?.settings?.bukuTamuEmbedDataUrl?.trim());
+      if (incomingEmbed.length > 0 || (embedConfigured && localHasEmbed)) {
+        this.hasAuthoritativeServerEmbedVisits = true;
+        const localEditedEmbedById = new Map<string, Kunjungan>();
+        for (const lk of safeLocal) {
+          if (this.isEmbedVisitRecord(lk) && (lk as any).manualEditedAt && lk.id) {
+            localEditedEmbedById.set(String(lk.id).toLowerCase(), lk);
+          }
+        }
+        const cleanAuthEmbed = incomingEmbed
+          .filter((k) => {
+            if (!deletedMap) return true;
+            const id = String(k.id || '');
+            const no = String(k.nomorKunjungan || '');
+            return !(deletedMap[id] || (no && deletedMap[no]));
+          })
+          .map((k) => {
+            const localEdited = k.id ? localEditedEmbedById.get(String(k.id).toLowerCase()) : undefined;
+            if (localEdited) {
+              const localTs = String((localEdited as any).manualEditedAt || '');
+              const remoteTs = String((k as any).manualEditedAt || '');
+              if (localTs > remoteTs) return localEdited;
+            }
+            return k;
+          });
+        const mergedWeb = this.mergeCollectionsById(
+          safeLocal.filter((k) => !this.isEmbedVisitRecord(k)),
+          safeIncoming.filter((k) => !this.isEmbedVisitRecord(k)),
+          deletedMap,
+          preferIncomingOnTie
+        );
+        merged = [...cleanAuthEmbed, ...mergedWeb];
+      } else {
+        merged = this.mergeCollectionsById(safeLocal, safeIncoming, deletedMap, preferIncomingOnTie);
+      }
+    } else if (mode === 'local_authoritative_embed' && this.hasAuthoritativeServerEmbedVisits) {
+      const localEmbed = safeLocal.filter((k) => this.isEmbedVisitRecord(k));
+      const mergedWeb = this.mergeCollectionsById(
+        safeLocal.filter((k) => !this.isEmbedVisitRecord(k)),
+        safeIncoming.filter((k) => !this.isEmbedVisitRecord(k)),
+        deletedMap,
+        preferIncomingOnTie
+      );
+      merged = [...localEmbed, ...mergedWeb];
+    } else {
+      merged = this.mergeCollectionsById(safeLocal, safeIncoming, deletedMap, preferIncomingOnTie);
+    }
+
+    return merged.sort((a, b) =>
+      String(b.createdAt || `${b.tanggal}T${b.waktuMasuk}`).localeCompare(
+        String(a.createdAt || `${a.tanggal}T${a.waktuMasuk}`)
+      )
+    );
+  }
+
   private async initIndexedDbBackup() {
     const idbSaved = await this.loadFromIndexedDb();
     if (idbSaved && idbSaved.state) {
@@ -1736,11 +1820,12 @@ class DatabaseService {
         isIdbNewer,
         (u) => this.getUserTombstoneKeys(u)
       );
-      const mergedKunjungan = this.mergeCollectionsById(
+      const mergedKunjungan = this.mergeKunjunganCollection(
         this.state.kunjungan,
         idbSaved.state.kunjungan || [],
         mergedDeletedRecords.kunjungan,
-        isIdbNewer
+        isIdbNewer,
+        this.hasAuthoritativeServerEmbedVisits ? 'local_authoritative_embed' : 'union'
       );
       const mergedPeminjaman = this.mergeCollectionsById(
         this.state.peminjaman,
@@ -2149,15 +2234,14 @@ class DatabaseService {
 
       if (Array.isArray(payload.kunjungan) && (payload.kunjungan.length > 0 || Object.keys(dr.kunjungan || {}).length > 0)) {
         const prevFp = this.computeShardFingerprint(this.state.kunjungan);
-        const mergedVisits = this.mergeCollectionsById(
+        const mergedVisits = this.mergeKunjunganCollection(
           this.state.kunjungan,
           payload.kunjungan as Kunjungan[],
           dr.kunjungan,
-          false
-        ).sort((a, b) =>
-          String(b.createdAt || `${b.tanggal}T${b.waktuMasuk}`).localeCompare(
-            String(a.createdAt || `${a.tanggal}T${a.waktuMasuk}`)
-          )
+          false,
+          this.hasAuthoritativeServerEmbedVisits || Boolean(this.state.settings?.bukuTamuEmbedDataUrl?.trim())
+            ? 'local_authoritative_embed'
+            : 'union'
         );
         if (this.computeShardFingerprint(mergedVisits) !== prevFp) {
           this.state.kunjungan = mergedVisits;
@@ -2455,10 +2539,37 @@ class DatabaseService {
           id: 'visits',
           count: this.state.kunjungan.length,
           payload: {
-            kunjungan: this.state.kunjungan,
+            kunjungan: (() => {
+              // Keep visits shard safely within Firestore 920KB document limit even when embed sync brings 6,000+ rows
+              const maxBytes = 700_000;
+              const compact: Kunjungan[] = [];
+              let approxBytes = 64;
+              for (const k of this.state.kunjungan) {
+                const entry: Kunjungan = {
+                  id: k.id,
+                  nomorKunjungan: k.nomorKunjungan,
+                  tanggal: k.tanggal,
+                  waktuMasuk: k.waktuMasuk,
+                  ...(k.anggotaId ? { anggotaId: k.anggotaId } : {}),
+                  ...(k.nomorAnggota ? { nomorAnggota: k.nomorAnggota } : {}),
+                  nama: k.nama,
+                  ...(k.jenisKelamin ? { jenisKelamin: k.jenisKelamin } : {}),
+                  ...(k.kelas && k.kelas !== '-' ? { kelas: k.kelas } : {}),
+                  jenisPengunjung: k.jenisPengunjung,
+                  keperluan: k.keperluan,
+                  createdAt: '',
+                  ...(k.sumberData ? { sumberData: k.sumberData } : {}),
+                };
+                const entrySize = JSON.stringify(entry).length + 2;
+                if (approxBytes + entrySize > maxBytes) break;
+                compact.push(entry);
+                approxBytes += entrySize;
+              }
+              return compact;
+            })(),
             requestBuku: this.state.requestBuku || [],
             ulasanBuku: this.state.ulasanBuku || [],
-            logs: (this.state.logs || []).slice(0, 500),
+            logs: (this.state.logs || []).slice(0, 150),
             deletedKunjungan: dr.kunjungan || {},
             deletedRequestBuku: dr.requestBuku || {},
             deletedUlasanBuku: dr.ulasanBuku || {},
@@ -2672,7 +2783,7 @@ class DatabaseService {
             eksemplar: this.mergeExemplarsCollection(this.state.eksemplar, json.data.eksemplar || [], mergedDeleted.eksemplar, false),
             anggota: this.mergeMembersCollection(this.state.anggota, json.data.anggota || [], mergedDeleted.anggota, false),
             users: this.mergeCollectionsById(this.state.users, json.data.users || [], mergedDeleted.users, false, (u) => this.getUserTombstoneKeys(u)),
-            kunjungan: this.mergeCollectionsById(this.state.kunjungan, json.data.kunjungan || [], mergedDeleted.kunjungan, false),
+            kunjungan: this.mergeKunjunganCollection(this.state.kunjungan, json.data.kunjungan || [], mergedDeleted.kunjungan, false, 'incoming_authoritative_embed'),
             peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman || [], mergedDeleted.peminjaman, false),
             pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian || [], mergedDeleted.pengembalian, false),
             denda: this.mergeCollectionsById(this.state.denda, json.data.denda || [], mergedDeleted.denda, false),
@@ -2880,7 +2991,7 @@ class DatabaseService {
           eksemplar: mergedEksemplar,
           anggota: mergedAnggota,
           settings: resolvedSettings,
-          kunjungan: this.mergeCollectionsById(this.state.kunjungan, json.data.kunjungan || [], mergedDeletedRecords.kunjungan, preferServerOnTie),
+          kunjungan: this.mergeKunjunganCollection(this.state.kunjungan, json.data.kunjungan || [], mergedDeletedRecords.kunjungan, preferServerOnTie, 'incoming_authoritative_embed'),
           peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman || [], mergedDeletedRecords.peminjaman, preferServerOnTie),
           pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian || [], mergedDeletedRecords.pengembalian, preferServerOnTie),
           denda: this.mergeCollectionsById(this.state.denda, json.data.denda || [], mergedDeletedRecords.denda, preferServerOnTie),
@@ -3066,7 +3177,7 @@ class DatabaseService {
                   ? this.state.rak
                   : json.data.rak || INITIAL_RAK,
               settings: resolvedInitSettings,
-              kunjungan: this.mergeCollectionsById(this.state.kunjungan, json.data.kunjungan || [], mergedDeletedRecords.kunjungan, preferServerOnTie),
+              kunjungan: this.mergeKunjunganCollection(this.state.kunjungan, json.data.kunjungan || [], mergedDeletedRecords.kunjungan, preferServerOnTie, 'incoming_authoritative_embed'),
               peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman || [], mergedDeletedRecords.peminjaman, preferServerOnTie),
               pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian || [], mergedDeletedRecords.pengembalian, preferServerOnTie),
               denda: this.mergeCollectionsById(this.state.denda, json.data.denda || [], mergedDeletedRecords.denda, preferServerOnTie),
@@ -3192,12 +3303,11 @@ class DatabaseService {
     }
   }
 
-  public async pullFromServer() {
+  public async pullFromServer(forceBypassEtag: boolean = false) {
     // GUARD: If local changes are pending, sending, or mutated recently, NEVER overwrite local state
     if (
-      this.hasPendingPush ||
       this.isSendingToServer ||
-      Date.now() - this.lastLocalMutationTime < 6000
+      (!forceBypassEtag && (this.hasPendingPush || Date.now() - this.lastLocalMutationTime < 6000))
     ) {
       return;
     }
@@ -3205,12 +3315,12 @@ class DatabaseService {
     try {
       const stayLightweightPublic = !this.isFullDatabaseLoaded && !this.state.currentUser;
       const headers: Record<string, string> = {};
-      if (!stayLightweightPublic && this.lastServerEtag) {
+      if (!forceBypassEtag && !stayLightweightPublic && this.lastServerEtag) {
         headers['If-None-Match'] = this.lastServerEtag;
       }
       const pullUrl = stayLightweightPublic
-        ? `/api/db?mode=public&rev=${this.stateRevision}`
-        : `/api/db?rev=${this.stateRevision}`;
+        ? `/api/db?mode=public&rev=${forceBypassEtag ? 0 : this.stateRevision}`
+        : `/api/db?rev=${forceBypassEtag ? 0 : this.stateRevision}`;
       const res = await fetch(pullUrl, { headers });
       if (res.status === 304) {
         this.isServerConnected = true;
@@ -3319,7 +3429,7 @@ class DatabaseService {
             eksemplar: mergedExFromServer,
             anggota: mergedMembersFromServer,
             settings: mergedServerSettings,
-            kunjungan: this.mergeCollectionsById(this.state.kunjungan, json.data.kunjungan || [], mergedDeletedRecords.kunjungan, preferServerOnTie),
+            kunjungan: this.mergeKunjunganCollection(this.state.kunjungan, json.data.kunjungan || [], mergedDeletedRecords.kunjungan, preferServerOnTie, 'incoming_authoritative_embed'),
             peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman || [], mergedDeletedRecords.peminjaman, preferServerOnTie),
             pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian || [], mergedDeletedRecords.pengembalian, preferServerOnTie),
             denda: this.mergeCollectionsById(this.state.denda, json.data.denda || [], mergedDeletedRecords.denda, preferServerOnTie),
@@ -3332,7 +3442,7 @@ class DatabaseService {
 
           const serverSig = this.computeQuickStateSignature(serverState);
           const localSig = this.computeQuickStateSignature(this.state);
-          if (serverRevision > this.stateRevision || serverSig !== localSig) {
+          if (forceBypassEtag || serverRevision > this.stateRevision || serverSig !== localSig) {
             if (serverRevision > this.stateRevision) {
               this.stateRevision = serverRevision;
             }
@@ -6314,10 +6424,11 @@ class DatabaseService {
   public updateVisit(id: string, updateData: Partial<Kunjungan>): Kunjungan {
     const idx = this.state.kunjungan.findIndex((k) => k.id === id);
     if (idx === -1) throw new Error(`Data kunjungan ID ${id} tidak ditemukan.`);
+    const nowIso = new Date().toISOString();
     this.state.kunjungan[idx] = {
       ...this.state.kunjungan[idx],
       ...updateData,
-      ...( { updatedAt: new Date().toISOString() } as any ),
+      ...( { updatedAt: nowIso, manualEditedAt: nowIso } as any ),
     };
     this.log('UPDATE_KUNJUNGAN', 'KUNJUNGAN', `Memperbarui rekaman kunjungan: ${this.state.kunjungan[idx].nama}`, id);
     if (this.state.settings.bukuTamuGasUrl && this.state.settings.bukuTamuGasAutoSync !== false) {
@@ -6534,6 +6645,19 @@ class DatabaseService {
       );
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data?.ok) {
+        if (this.state.settings.bukuTamuEmbedDataUrl?.trim()) {
+          const embedRes = await this.syncEmbedVisitsToWeb({ force: options?.force });
+          if (embedRes.ok) {
+            return {
+              ok: true,
+              count: embedRes.totalEmbedRows,
+              added: embedRes.added,
+              updated: embedRes.updated,
+              syncedAt: embedRes.syncedAt,
+              message: embedRes.message,
+            };
+          }
+        }
         return {
           ok: false,
           count: 0,
@@ -6546,6 +6670,19 @@ class DatabaseService {
 
       const incoming = Array.isArray(data.items) ? data.items : [];
       const merged = this.mergeExternalGasVisitsIntoState(incoming);
+      if (this.state.settings.bukuTamuEmbedDataUrl?.trim()) {
+        const embedRes = await this.syncEmbedVisitsToWeb({ force: options?.force });
+        if (embedRes.ok) {
+          return {
+            ok: true,
+            count: Math.max(incoming.length, embedRes.totalEmbedRows),
+            added: merged.added + embedRes.added,
+            updated: merged.updated + embedRes.updated,
+            syncedAt: embedRes.syncedAt || data.syncedAt || new Date().toISOString(),
+            message: embedRes.message,
+          };
+        }
+      }
       return {
         ok: true,
         count: incoming.length,
@@ -6558,6 +6695,19 @@ class DatabaseService {
             : data.message || 'Terhubung ke Apps Script, belum ada data kunjungan.',
       };
     } catch {
+      if (this.state.settings.bukuTamuEmbedDataUrl?.trim()) {
+        const embedRes = await this.syncEmbedVisitsToWeb({ force: options?.force });
+        if (embedRes.ok) {
+          return {
+            ok: true,
+            count: embedRes.totalEmbedRows,
+            added: embedRes.added,
+            updated: embedRes.updated,
+            syncedAt: embedRes.syncedAt,
+            message: embedRes.message,
+          };
+        }
+      }
       return {
         ok: false,
         count: 0,
@@ -6685,6 +6835,19 @@ class DatabaseService {
           `Sinkronisasi 2 arah berhasil: ${incoming.length} data ditarik dan ${Number(data.pushedCount || 0)} data dikirim.`,
       };
     } catch {
+      if (this.state.settings.bukuTamuEmbedDataUrl?.trim()) {
+        const embedRes = await this.syncEmbedVisitsToWeb({ force: true });
+        if (embedRes.ok) {
+          return {
+            ok: true,
+            pulled: embedRes.totalEmbedRows,
+            added: embedRes.added,
+            pushed: 0,
+            syncedAt: embedRes.syncedAt,
+            message: embedRes.message,
+          };
+        }
+      }
       return {
         ok: false,
         pulled: 0,
@@ -6692,6 +6855,142 @@ class DatabaseService {
         pushed: 0,
         message: 'Koneksi ke server sinkronisasi 2 arah Buku Tamu gagal.',
       };
+    }
+  }
+
+  /**
+   * Synchronize external embedded guestbook spreadsheet records directly into the
+   * authoritative server & web database so Dashboard, Laporan, Kunjungan, and Portal Publik
+   * always display identical visit counts and history.
+   */
+  public async syncEmbedVisitsToWeb(options?: {
+    customUrl?: string;
+    force?: boolean;
+  }): Promise<{
+    ok: boolean;
+    sourceHost?: string;
+    totalEmbedRows: number;
+    added: number;
+    updated: number;
+    totalKunjungan: number;
+    revision: number;
+    syncedAt?: string;
+    message: string;
+  }> {
+    const targetUrl = (options?.customUrl ?? this.state.settings.bukuTamuEmbedDataUrl ?? '').trim();
+    if (!targetUrl) {
+      return {
+        ok: false,
+        totalEmbedRows: 0,
+        added: 0,
+        updated: 0,
+        totalKunjungan: this.state.kunjungan.length,
+        revision: this.stateRevision,
+        message: 'Tautan sumber data sematan (embed) belum diatur.',
+      };
+    }
+
+    try {
+      const resp = await fetch('/api/buku-tamu-embed-visits/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: targetUrl,
+          force: options?.force !== false,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok) {
+        return {
+          ok: false,
+          totalEmbedRows: 0,
+          added: 0,
+          updated: 0,
+          totalKunjungan: this.state.kunjungan.length,
+          revision: this.stateRevision,
+          message: data?.message || data?.error || 'Gagal menyinkronkan data kunjungan dari sematan.',
+        };
+      }
+
+      const serverRev = Number(data.revision || 0);
+      const localEmbedCount = this.state.kunjungan.filter((k) => this.isEmbedVisitRecord(k)).length;
+      const needsPull =
+        options?.force === true ||
+        !this.hasAuthoritativeServerEmbedVisits ||
+        data.added > 0 ||
+        data.updated > 0 ||
+        (serverRev > 0 && serverRev > this.stateRevision) ||
+        localEmbedCount !== Number(data.totalEmbedRows || 0) ||
+        this.state.kunjungan.length !== Number(data.totalKunjungan || 0);
+      if (needsPull) {
+        await this.pullFromServer(true);
+      }
+
+      return {
+        ok: true,
+        sourceHost: data.sourceHost,
+        totalEmbedRows: Number(data.totalEmbedRows || 0),
+        added: Number(data.added || 0),
+        updated: Number(data.updated || 0),
+        totalKunjungan: Number(data.totalKunjungan || this.state.kunjungan.length),
+        revision: serverRev || this.stateRevision,
+        syncedAt: data.syncedAt || new Date().toISOString(),
+        message: data.message || 'Data kunjungan sematan berhasil disinkronkan ke web.',
+      };
+    } catch {
+      return {
+        ok: false,
+        totalEmbedRows: 0,
+        added: 0,
+        updated: 0,
+        totalKunjungan: this.state.kunjungan.length,
+        revision: this.stateRevision,
+        message: 'Gagal menghubungi server untuk sinkronisasi kunjungan sematan.',
+      };
+    }
+  }
+
+  /**
+   * Immediately persist a live postMessage visit received from an embedded guestbook iframe
+   * into the web database so it shows up across all pages right away without duplicates.
+   */
+  public recordExternalEmbedVisit(visit: {
+    nama: string;
+    kelas?: string;
+    jenisPengunjung?: string;
+    nomorAnggota?: string;
+    tanggal?: string;
+    waktuMasuk?: string;
+    keperluan?: string;
+  }): void {
+    const cleanName = String(visit.nama || '').trim();
+    if (!cleanName) return;
+    const now = new Date();
+    const tanggal = visit.tanggal || now.toISOString().slice(0, 10);
+    const waktuMasuk =
+      visit.waktuMasuk ||
+      now.toTimeString().slice(0, 8);
+    const res = this.mergeExternalGasVisitsIntoState([
+      {
+        nama: cleanName,
+        kelas: visit.kelas,
+        jenisPengunjung: visit.jenisPengunjung as any,
+        nomorAnggota: visit.nomorAnggota,
+        tanggal,
+        waktuMasuk,
+        keperluan: visit.keperluan || 'Membaca Buku / Referensi',
+        sumberData: 'embed',
+      },
+    ]);
+    if (res.added > 0) {
+      // Tag newly added entry as embed source
+      const latest = this.state.kunjungan.find(
+        (k) => k.tanggal === tanggal && k.nama.toLowerCase() === cleanName.toLowerCase() && !k.sumberData
+      );
+      if (latest) {
+        latest.sumberData = 'embed';
+      }
+      this.notifyListeners();
     }
   }
 

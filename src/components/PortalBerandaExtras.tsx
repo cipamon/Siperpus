@@ -242,9 +242,22 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
         return created;
       };
 
-      // A. Kunjungan dari Buku Tamu Bawaan Web
+      const seenVisitKeys = new Set<string>();
+      const makeVisitFp = (tanggal?: string, nama?: string, waktu?: string) => {
+        const normName = String(nama || '')
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const t = String(waktu || '').trim();
+        const timePart = t.length >= 8 ? t.slice(0, 8) : t.slice(0, 5);
+        return `${String(tanggal || '').trim()}|${normName}|${timePart}`;
+      };
+
+      // A. Kunjungan tersimpan di Database Web (sudah mencakup bawaan web + hasil sinkron sematan/embed)
       for (const k of kunjungan) {
         if (onlyCurrentMonth && !(k.tanggal || '').startsWith(currentMonthPrefix)) continue;
+        seenVisitKeys.add(makeVisitFp(k.tanggal, k.nama, k.waktuMasuk));
         const member =
           (k.anggotaId ? memberById.get(k.anggotaId) : undefined) ||
           memberByName.get((k.nama || '').trim().toLowerCase());
@@ -261,13 +274,16 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
         entry.totalScore += 1;
       }
 
-      // B. Kunjungan dari Buku Tamu Sematan Eksternal (Google Forms/Sheets, CSV, JSON, atau postMessage)
+      // B. Kunjungan live tambahan dari postMessage/feed yang belum masuk ke db.kunjungan (dideduplikasi)
       for (const ev of externalVisits) {
         const cleanName = (ev.nama || '').trim();
         if (!cleanName) continue;
         if (onlyCurrentMonth) {
           if (!ev.tanggal || !ev.tanggal.startsWith(currentMonthPrefix)) continue;
         }
+        const fp = makeVisitFp(ev.tanggal, cleanName, ev.waktuMasuk);
+        if (seenVisitKeys.has(fp)) continue;
+        seenVisitKeys.add(fp);
         const codeKey = (ev.nomorAnggota || '').trim().toLowerCase();
         const member =
           (codeKey ? memberByCode.get(codeKey) : undefined) ||
