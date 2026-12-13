@@ -425,6 +425,12 @@ export const KopSurat: React.FC<KopSuratProps> = ({
             </div>
           )}
 
+          {shouldShowSubUnit && (currentSettings.npp || '3319021E2000006') && (
+            <div className="text-[9.5px] sm:text-[10.5px] font-bold text-slate-800 tracking-wide mt-0.5">
+              Nomor Pokok Perpustakaan (NPP): <span className="font-mono">{currentSettings.npp || '3319021E2000006'}</span>
+            </div>
+          )}
+
           <div className="text-[9.5px] sm:text-[10.5px] md:text-[11.5px] text-black font-normal mt-1 leading-snug">
             {alamat && <div>{alamat}</div>}
             {kontak && <div>{kontak}</div>}

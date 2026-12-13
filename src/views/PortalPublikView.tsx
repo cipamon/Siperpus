@@ -1865,6 +1865,19 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                     {settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'} berkomitmen menyediakan akses pengetahuan berkualitas dengan fokus pada prestasi akademik, pembentukan karakter, dan budaya literasi digital bagi seluruh siswa, guru, serta tenaga kependidikan.
                   </p>
+                  <div className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2 rounded-xl bg-emerald-50/90 border border-emerald-200/80 text-[11px] sm:text-xs text-slate-700">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-900">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      <span>Nomor Pokok Perpustakaan (NPP):</span>
+                    </span>
+                    <span className="font-mono font-extrabold tracking-wide text-emerald-800">
+                      {settings.npp || '3319021E2000006'}
+                    </span>
+                    <span className="text-slate-300 hidden sm:inline">|</span>
+                    <span className="text-slate-600 font-medium">
+                      NPSN: <span className="font-mono font-bold text-slate-800">{settings.npsn || '20317540'}</span>
+                    </span>
+                  </div>
                   <div className="flex flex-wrap items-center gap-3 pt-1">
                     <button
                       type="button"
@@ -2918,8 +2931,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     Ruang Baca Virtual
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
-                    Untuk membaca dan mengunduh koleksi buku elektronik resmi dari{' '}
-                    <strong>SIBI Kemendikdasmen (buku.kemendikdasmen.go.id)</strong>, silakan{' '}
+                    Untuk membaca dan mengunduh koleksi buku elektronik, silakan{' '}
                     <strong>Masuk (Login)</strong> terlebih dahulu menggunakan akun Anggota Perpustakaan (Siswa, Guru, Karyawan, atau Tamu).
                   </p>
                 </div>
@@ -3487,8 +3499,16 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     <h3 className="font-black text-xl text-slate-950">
                       {settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}
                     </h3>
-                    <p className="text-xs text-slate-600 mt-0.5">
-                      {settings.namaSekolah || 'SMA Negeri 1 Kudus'} • NPSN: {settings.npsn || '20317540'}
+                    <p className="text-xs text-slate-600 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span>{settings.namaSekolah || 'SMA Negeri 1 Kudus'}</span>
+                      <span>•</span>
+                      <span>
+                        NPSN: <strong className="font-mono text-slate-800">{settings.npsn || '20317540'}</strong>
+                      </span>
+                      <span>•</span>
+                      <span>
+                        NPP: <strong className="font-mono text-emerald-800">{settings.npp || '3319021E2000006'}</strong>
+                      </span>
                     </p>
                     <p className="text-[11px] text-blue-700 font-bold italic mt-0.5">
                       "{settings.tagline || 'Bersinergi • Berinovasi • Berprestasi'}"
@@ -3524,29 +3544,54 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 </div>
               )}
 
-              {/* Service Specs Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200">
-                  <div className="font-bold text-slate-500 uppercase text-[10px]">Waktu Layanan</div>
-                  <div className="font-extrabold text-slate-900 text-sm mt-1">
-                    {settings.publikJamLayanan || 'Senin - Jumat'}
+              {/* Service Specs Grid — Simple & Balanced */}
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="p-4 bg-emerald-50/70 rounded-2xl border border-emerald-200/80">
+                    <div className="font-bold text-emerald-700 uppercase text-[10px] tracking-wide">
+                      Nomor Pokok Perpustakaan (NPP)
+                    </div>
+                    <div className="font-mono font-black text-emerald-950 text-sm sm:text-[15px] tracking-wide mt-1">
+                      {settings.npp || '3319021E2000006'}
+                    </div>
+                    <div className="text-[11px] text-emerald-800/80 mt-0.5">
+                      Perpusnas RI • NPSN {settings.npsn || '20317540'}
+                    </div>
                   </div>
-                  <div className="text-slate-600 mt-0.5">
-                    {settings.publikJamLayananDetail || '07.00 - 16.00 WIB'}
+
+                  <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200">
+                    <div className="font-bold text-slate-500 uppercase text-[10px] tracking-wide">
+                      Waktu Layanan
+                    </div>
+                    <div className="font-extrabold text-slate-900 text-xs sm:text-[13px] leading-snug mt-1 whitespace-pre-line">
+                      {(settings.publikJamLayanan || 'Senin - Kamis (07.00 - 15.30 WIB),\nJumat (07.00 - 14.00 WIB)').replace(
+                        /\),\s+(?=(?:Senin|Selasa|Rabu|Kamis|Jumat|Sabtu|Minggu)\b)/gi,
+                        '),\n'
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-600 mt-0.5 whitespace-pre-line">
+                      {settings.publikJamLayananDetail || 'Sabtu, Minggu & Hari Libur Nasional: Tutup'}
+                    </div>
+                  </div>
+
+                  <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200">
+                    <div className="font-bold text-slate-500 uppercase text-[10px] tracking-wide">
+                      Batas Pinjam Koleksi
+                    </div>
+                    <div className="font-extrabold text-slate-900 text-sm mt-1">
+                      {settings.maksimalBukuPinjam || 3} Buku / Anggota
+                    </div>
+                    <div className="text-[11px] text-slate-600 mt-0.5">
+                      Masa pinjam {settings.lamaPeminjamanHari || 7} hari
+                    </div>
                   </div>
                 </div>
 
                 <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200">
-                  <div className="font-bold text-slate-500 uppercase text-[10px]">Batas Pinjam Koleksi</div>
-                  <div className="font-extrabold text-slate-900 text-sm mt-1">
-                    {settings.maksimalBukuPinjam || 3} Buku / Anggota
+                  <div className="font-bold text-slate-500 uppercase text-[10px] tracking-wide">
+                    Kontak &amp; Media Sosial
                   </div>
-                  <div className="text-slate-600 mt-0.5">Masa pinjam {settings.lamaPeminjamanHari || 7} hari</div>
-                </div>
-
-                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200">
-                  <div className="font-bold text-slate-500 uppercase text-[10px]">Bantuan, Telepon &amp; Media Sosial</div>
-                  <KontakMedsosDisplay settings={settings} variant="profil" />
+                  <KontakMedsosDisplay settings={settings} variant="profil-bar" />
                 </div>
               </div>
 
@@ -3629,15 +3674,6 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 </div>
               )}
 
-              {/* Leadership info */}
-              <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500">
-                <div>
-                  <strong>Kepala SMA Negeri 1 Kudus:</strong> {settings.kepalaSekolah} (NIP. {settings.nipKepalaSekolah})
-                </div>
-                <div>
-                  <strong>Kepala Perpustakaan:</strong> {settings.kepalaPerpustakaan}
-                </div>
-              </div>
             </div>
 
             {/* Fasilitas & Layanan Unggulan, Sarana Penunjang, dan Program Literasi Lengkap */}
@@ -3804,6 +3840,15 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               <p className="text-xs text-slate-500 leading-relaxed max-w-sm">
                 {settings.alamat || 'Jl. Pramuka No. 41, Kudus, Jawa Tengah'}
               </p>
+              <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="font-semibold text-emerald-800">
+                  NPP: <span className="font-mono font-bold">{settings.npp || '3319021E2000006'}</span>
+                </span>
+                <span className="text-slate-300">•</span>
+                <span>
+                  NPSN: <span className="font-mono font-semibold text-slate-700">{settings.npsn || '20317540'}</span>
+                </span>
+              </div>
             </div>
 
             {/* Column 2: Quick Links */}
@@ -3885,7 +3930,9 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               © {new Date().getFullYear()}{' '}
               {settings.namaPerpustakaan || settings.namaSekolah || 'Perpustakaan SMA Negeri 1 Kudus'}
             </span>
-            <span>Portal Layanan Perpustakaan Digital</span>
+            <span>
+              NPP: {settings.npp || '3319021E2000006'} • Portal Layanan Perpustakaan Digital
+            </span>
           </div>
         </div>
       </footer>

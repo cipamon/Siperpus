@@ -13,6 +13,7 @@ export interface User {
   nisn?: string;
   kelas?: string;
   password?: string;
+  customPasswordChangedAt?: string;
   lastLogin?: string;
   createdAt: string;
 }
@@ -372,6 +373,7 @@ export interface Settings {
   namaPerpustakaan: string;
   tagline: string;
   npsn?: string;
+  npp?: string;
   alamat: string;
   telepon: string;
   email: string;

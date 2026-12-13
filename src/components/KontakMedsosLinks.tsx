@@ -382,7 +382,7 @@ export function resolveTataTertibItems(settings: Settings): PublikInfoItem[] {
 
 export const KontakMedsosDisplay: React.FC<{
   settings: Settings;
-  variant: 'beranda' | 'profil';
+  variant: 'beranda' | 'profil' | 'profil-bar';
 }> = ({ settings, variant }) => {
   const { phones, socials } = resolveContactAndSocials(settings);
 
@@ -430,6 +430,40 @@ export const KontakMedsosDisplay: React.FC<{
             ))}
           </div>
         )}
+      </div>
+    );
+  }
+
+  if (variant === 'profil-bar') {
+    return (
+      <div className="flex flex-wrap items-center gap-2 mt-2">
+        {phones.map((item) => (
+          <a
+            key={item.id}
+            href={item.href}
+            target={item.platform === 'whatsapp' ? '_blank' : undefined}
+            rel={item.platform === 'whatsapp' ? 'noreferrer' : undefined}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 text-xs font-bold text-slate-800 hover:text-blue-700 transition-colors"
+            title={`${item.platformName}: ${item.label}`}
+          >
+            <SocialBrandLogo platform={item.platform} className="w-3.5 h-3.5 shrink-0" />
+            <span className="tabular-nums">{item.label}</span>
+          </a>
+        ))}
+
+        {socials.map((item) => (
+          <a
+            key={item.id}
+            href={item.href}
+            target={item.platform === 'email' ? undefined : '_blank'}
+            rel={item.platform === 'email' ? undefined : 'noreferrer'}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 text-xs font-medium text-slate-700 hover:text-slate-950 transition-colors"
+            title={`${item.platformName}: ${item.label}`}
+          >
+            <SocialBrandLogo platform={item.platform} className="w-3.5 h-3.5 shrink-0" />
+            <span>{item.label}</span>
+          </a>
+        ))}
       </div>
     );
   }

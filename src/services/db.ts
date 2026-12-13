@@ -352,6 +352,8 @@ const DEFAULT_SETTINGS: Settings = {
   namaSekolah: 'SMA Negeri 1 Kudus',
   namaPerpustakaan: 'Perpustakaan SMA Negeri 1 Kudus',
   tagline: 'Bersinergi • Berinovasi • Berprestasi',
+  npsn: '20317540',
+  npp: '3319021E2000006',
   alamat: 'Jalan Pramuka Nomor 41, Kota Kudus, Kabupaten Kudus, Jawa Tengah, Kode Pos 59319',
   telepon: '0291-431368',
   email: 'perpustakaan@sma1kudus.sch.id',
@@ -515,7 +517,7 @@ const DEFAULT_SETTINGS: Settings = {
   publikHeroCtaUtamaLabel: 'Jelajahi Katalog OPAC',
   publikHeroCtaKeduaLabel: 'Ruang Baca Virtual',
   publikAboutImgUrl: '',
-  publikJamLayanan: 'Senin - Jumat (07.00 - 16.00 WIB)',
+  publikJamLayanan: 'Senin - Kamis (07.00 - 15.30 WIB),\nJumat (07.00 - 14.00 WIB)',
   publikJamLayananDetail: 'Sabtu, Minggu & Hari Libur Nasional: Tutup',
   publikSambutan: 'Perpustakaan SMA Negeri 1 Kudus hadir sebagai pusat literasi dan inovasi pembelajaran digital bagi civitas akademika SMASA Kudus yang unggul dan berprestasi.',
   publikWhatsappHelpdesk: '081234567890',
@@ -4978,13 +4980,14 @@ class DatabaseService {
 
   // --- AUTH ---
   public setCurrentUser(user: User): void {
-    this.state.currentUser = user;
+    const { password: _omitted, ...safeUser } = user;
+    this.state.currentUser = safeUser as User;
     try {
       if (typeof window !== 'undefined' && typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem('siperpus_active_session_user_v1', JSON.stringify(user));
+        sessionStorage.setItem('siperpus_active_session_user_v1', JSON.stringify(safeUser));
       }
     } catch {}
-    this.log('LOGIN', 'AUTH', `Pengguna ${user.nama} (${user.role}) berhasil masuk`);
+    this.log('LOGIN', 'AUTH', `Pengguna ${safeUser.nama} (${safeUser.role}) berhasil masuk`);
     this.notifyListeners();
   }
 
@@ -7547,9 +7550,31 @@ class DatabaseService {
     const idx = this.state.users.findIndex((u) => u.id === id);
     if (idx === -1) throw new Error(`Pengguna ID ${id} tidak ditemukan.`);
 
+    const existingUser = this.state.users[idx];
+    const nextRole = updateData.role || existingUser.role;
+    const nextNisn = (updateData.nisn ?? existingUser.nisn ?? '').replace(/\s+/g, '').trim();
+    const nextNip = (updateData.nisNip ?? existingUser.nisNip ?? '').replace(/\s+/g, '').trim();
+    let customPasswordChangedAt = existingUser.customPasswordChangedAt;
+
+    if (typeof updateData.password === 'string' && updateData.password.trim()) {
+      const nextPass = updateData.password.trim();
+      const defaultPass =
+        nextRole === 'SISWA'
+          ? nextNisn
+          : nextRole === 'GURU' || nextRole === 'TENDIK'
+          ? nextNip
+          : '';
+      if (defaultPass && nextPass.replace(/\s+/g, '') === defaultPass) {
+        customPasswordChangedAt = undefined;
+      } else if (nextPass !== existingUser.password) {
+        customPasswordChangedAt = new Date().toISOString();
+      }
+    }
+
     this.state.users[idx] = {
-      ...this.state.users[idx],
+      ...existingUser,
       ...updateData,
+      customPasswordChangedAt,
       ...( { updatedAt: new Date().toISOString() } as any ),
     };
 
@@ -7574,7 +7599,8 @@ class DatabaseService {
     }
 
     if (this.state.currentUser?.id === id) {
-      this.state.currentUser = this.state.users[idx];
+      const { password: _omitted, ...safeUser } = this.state.users[idx];
+      this.state.currentUser = safeUser as User;
     }
 
     this.log('UPDATE_PENGGUNA', 'PENGGUNA', `Memperbarui akun pengguna: ${this.state.users[idx].nama}`, id);
@@ -7659,12 +7685,80 @@ class DatabaseService {
     let created = 0;
     let updated = 0;
 
+    // Deduplicate existing SISWA rows before syncing so stale NIS/NISN duplicates cannot override canonical accounts
+    const nonSiswaUsers = this.state.users.filter((u) => u.role !== 'SISWA');
+    const existingSiswaUsers = this.state.users.filter((u) => u.role === 'SISWA');
+    const siswaByAnggotaId = new Map<string, User>();
+    const siswaByNis = new Map<string, User>();
+    for (const u of existingSiswaUsers) {
+      const aId = (u.anggotaId || '').trim();
+      const nisKey = (u.nisNip || u.username || '').replace(/\s+/g, '').trim().toLowerCase();
+      if (aId && (!siswaByAnggotaId.has(aId) || u.customPasswordChangedAt)) {
+        siswaByAnggotaId.set(aId, u);
+      }
+      if (nisKey && (!siswaByNis.has(nisKey) || u.customPasswordChangedAt)) {
+        siswaByNis.set(nisKey, u);
+      }
+    }
+
+    const syncedUsers: User[] = [...nonSiswaUsers];
+    const seenSiswaNis = new Set<string>();
+    const seenSiswaAnggotaIds = new Set<string>();
+
     this.state.anggota.forEach((m) => {
       const cleanNip = (m.nisNip || '').replace(/\s+/g, '').trim();
-      const cleanNis = (m.nisNip || '').trim();
-      const cleanNisn = (m.nisn || '').trim() || (cleanNis ? `${cleanNis}` : '');
+      const cleanNis = (m.nisNip || '').replace(/\s+/g, '').trim();
+      const cleanNisn = (m.nisn || '').replace(/\s+/g, '').trim();
 
-      let role: UserRole = 'SISWA';
+      if (m.jenisAnggota === 'Siswa') {
+        if (!cleanNis) return;
+        const nisLower = cleanNis.toLowerCase();
+        if (seenSiswaNis.has(nisLower)) return;
+        seenSiswaNis.add(nisLower);
+        seenSiswaAnggotaIds.add(m.id);
+
+        const existing = siswaByAnggotaId.get(m.id) || siswaByNis.get(nisLower);
+        const password =
+          existing?.customPasswordChangedAt && existing.password
+            ? existing.password
+            : cleanNisn || cleanNis;
+
+        if (existing) {
+          syncedUsers.push({
+            ...existing,
+            nama: m.nama,
+            role: 'SISWA',
+            anggotaId: m.id,
+            email: m.email || existing.email,
+            nisNip: cleanNis,
+            nisn: cleanNisn,
+            kelas: m.kelas,
+            username: cleanNis,
+            password,
+            status: m.status === 'AKTIF' ? 'AKTIF' : 'NONAKTIF',
+          });
+          updated++;
+        } else {
+          syncedUsers.push({
+            id: `USR-${m.id}`,
+            username: cleanNis,
+            password,
+            nama: m.nama,
+            role: 'SISWA',
+            anggotaId: m.id,
+            nisNip: cleanNis,
+            nisn: cleanNisn,
+            kelas: m.kelas,
+            email: m.email || '',
+            status: m.status === 'AKTIF' ? 'AKTIF' : 'NONAKTIF',
+            createdAt: new Date().toISOString(),
+          });
+          created++;
+        }
+        return;
+      }
+
+      let role: UserRole = 'TAMU';
       let username = '';
       let password = '';
 
@@ -7676,10 +7770,6 @@ class DatabaseService {
         role = 'TENDIK';
         username = cleanNip;
         password = cleanNip; // Karyawan/Tendik: User & Password menggunakan NIP
-      } else if (m.jenisAnggota === 'Siswa') {
-        role = 'SISWA';
-        username = cleanNis; // Siswa: Username menggunakan NIS
-        password = cleanNisn; // Siswa: Password menggunakan NISN
       } else {
         role = 'TAMU';
         username = (m.nomorAnggota || m.id).toLowerCase();
@@ -7688,7 +7778,7 @@ class DatabaseService {
 
       if (!username) return;
 
-      const existingIndex = this.state.users.findIndex(
+      const existingIndex = syncedUsers.findIndex(
         (u) =>
           (u.anggotaId && u.anggotaId === m.id) ||
           u.username.toLowerCase() === username.toLowerCase() ||
@@ -7696,22 +7786,30 @@ class DatabaseService {
       );
 
       if (existingIndex !== -1) {
-        this.state.users[existingIndex] = {
-          ...this.state.users[existingIndex],
+        // Preserve elevated staff roles (ADMIN / PETUGAS / PIMPINAN) if mapped to same NIP
+        const preservedRole =
+          syncedUsers[existingIndex].role === 'ADMIN' ||
+          syncedUsers[existingIndex].role === 'PETUGAS' ||
+          syncedUsers[existingIndex].role === 'PIMPINAN'
+            ? syncedUsers[existingIndex].role
+            : role;
+        syncedUsers[existingIndex] = {
+          ...syncedUsers[existingIndex],
           nama: m.nama,
-          role,
-          email: m.email || this.state.users[existingIndex].email,
+          role: preservedRole,
+          email: m.email || syncedUsers[existingIndex].email,
           nisNip: m.nisNip,
-          nisn: m.nisn,
           kelas: m.kelas,
-          username,
-          password: password || this.state.users[existingIndex].password,
+          username: preservedRole === role ? username : syncedUsers[existingIndex].username,
+          password: syncedUsers[existingIndex].customPasswordChangedAt
+            ? syncedUsers[existingIndex].password
+            : password || syncedUsers[existingIndex].password,
           status: m.status === 'AKTIF' ? 'AKTIF' : 'NONAKTIF',
         };
         updated++;
       } else {
-        const newId = `USR-${String(this.state.users.length + 1).padStart(3, '0')}`;
-        this.state.users.push({
+        const newId = `USR-${m.id}`;
+        syncedUsers.push({
           id: newId,
           username,
           password,
@@ -7719,7 +7817,6 @@ class DatabaseService {
           role,
           anggotaId: m.id,
           nisNip: m.nisNip,
-          nisn: m.nisn,
           kelas: m.kelas,
           email: m.email || '',
           status: m.status === 'AKTIF' ? 'AKTIF' : 'NONAKTIF',
@@ -7728,6 +7825,20 @@ class DatabaseService {
         created++;
       }
     });
+
+    // Retain any Google-only student accounts not colliding with canonical NIS
+    for (const u of existingSiswaUsers) {
+      const aId = (u.anggotaId || '').trim();
+      const nisKey = (u.nisNip || u.username || '').replace(/\s+/g, '').trim().toLowerCase();
+      if ((aId && seenSiswaAnggotaIds.has(aId)) || (nisKey && seenSiswaNis.has(nisKey))) {
+        continue;
+      }
+      if (u.id.startsWith('USR-GGL-')) {
+        syncedUsers.push(u);
+      }
+    }
+
+    this.state.users = syncedUsers;
 
     this.log(
       'SINKRON_AKUN_ANGGOTA',

@@ -1890,49 +1890,443 @@ app.patch('/api/db/:collection', (req, res) => {
 // SERVER-SIDE AUTH, CATALOG, VISITS & CIRCULATION ENDPOINTS
 // -------------------------------------------------------------
 
-// POST /api/auth/login - Authenticate user against central server database
+// Constant-time string comparison using SHA-256 digests (avoids length/timing leaks)
+function safeSecretEquals(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const a = crypto.createHash('sha256').update(String(provided), 'utf8').digest();
+  const b = crypto.createHash('sha256').update(String(expected), 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+// Strip sensitive password field before returning any user object over API
+function sanitizeUserForClient(user: any): Record<string, any> {
+  if (!user || typeof user !== 'object') return user;
+  const { password: _omittedPassword, ...safeUser } = user;
+  return safeUser;
+}
+
+// In-memory sliding-window rate limiter for failed login attempts per IP
+const LOGIN_RATE_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILED_ATTEMPTS = 25;
+const loginFailedAttemptsByIp = new Map<string, number[]>();
+
+function getClientIp(req: express.Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim();
+  }
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function isLoginRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const attempts = (loginFailedAttemptsByIp.get(ip) || []).filter((ts) => now - ts < LOGIN_RATE_WINDOW_MS);
+  if (attempts.length === 0) {
+    loginFailedAttemptsByIp.delete(ip);
+    return false;
+  }
+  loginFailedAttemptsByIp.set(ip, attempts);
+  return attempts.length >= LOGIN_MAX_FAILED_ATTEMPTS;
+}
+
+function recordFailedLoginAttempt(ip: string): void {
+  const now = Date.now();
+  const attempts = (loginFailedAttemptsByIp.get(ip) || []).filter((ts) => now - ts < LOGIN_RATE_WINDOW_MS);
+  attempts.push(now);
+  loginFailedAttemptsByIp.set(ip, attempts);
+}
+
+function clearFailedLoginAttempts(ip: string): void {
+  loginFailedAttemptsByIp.delete(ip);
+}
+
+// Reconcile & deduplicate student (NIS/NISN) and staff member accounts against authoritative `anggota`
+function reconcileMemberUsersInDb(dbData: any): { changed: boolean; created: number; updated: number; deduplicated: number } {
+  if (!dbData || !Array.isArray(dbData.anggota)) {
+    return { changed: false, created: 0, updated: 0, deduplicated: 0 };
+  }
+  if (!Array.isArray(dbData.users)) {
+    dbData.users = [];
+  }
+
+  let created = 0;
+  let updated = 0;
+  let deduplicated = 0;
+  let changed = false;
+
+  const existingUsers: any[] = dbData.users;
+  const nonSiswaUsers = existingUsers.filter((u) => u && u.role !== 'SISWA');
+  const existingSiswaUsers = existingUsers.filter((u) => u && u.role === 'SISWA');
+
+  // Index existing SISWA users preferring entries that already have anggotaId or customPasswordChangedAt
+  const siswaByAnggotaId = new Map<string, any>();
+  const siswaByNis = new Map<string, any>();
+  for (const u of existingSiswaUsers) {
+    const aId = String(u.anggotaId || '').trim();
+    const nisKey = String(u.nisNip || u.username || '').replace(/\s+/g, '').trim().toLowerCase();
+    if (aId) {
+      const prev = siswaByAnggotaId.get(aId);
+      if (!prev || (!prev.customPasswordChangedAt && u.customPasswordChangedAt) || (!prev.lastLogin && u.lastLogin)) {
+        siswaByAnggotaId.set(aId, u);
+      }
+    }
+    if (nisKey) {
+      const prev = siswaByNis.get(nisKey);
+      if (!prev || (!prev.anggotaId && u.anggotaId) || (!prev.customPasswordChangedAt && u.customPasswordChangedAt)) {
+        siswaByNis.set(nisKey, u);
+      }
+    }
+  }
+
+  const canonicalSiswaUsers: any[] = [];
+  const seenSiswaNis = new Set<string>();
+  const seenSiswaAnggotaIds = new Set<string>();
+
+  for (const member of dbData.anggota) {
+    if (!member || member.jenisAnggota !== 'Siswa') continue;
+    const cleanNis = String(member.nisNip || '').replace(/\s+/g, '').trim();
+    const cleanNisn = String(member.nisn || '').replace(/\s+/g, '').trim();
+    if (!cleanNis) continue;
+
+    const nisLower = cleanNis.toLowerCase();
+    if (seenSiswaNis.has(nisLower)) continue;
+    seenSiswaNis.add(nisLower);
+    seenSiswaAnggotaIds.add(String(member.id || ''));
+
+    const existing = siswaByAnggotaId.get(String(member.id || '')) || siswaByNis.get(nisLower);
+    const desiredPassword = existing?.customPasswordChangedAt && existing?.password
+      ? String(existing.password).trim()
+      : (cleanNisn || cleanNis);
+    const desiredStatus = member.status === 'AKTIF' ? 'AKTIF' : 'NONAKTIF';
+
+    if (existing) {
+      const needsUpdate =
+        existing.username !== cleanNis ||
+        existing.password !== desiredPassword ||
+        existing.nisNip !== cleanNis ||
+        existing.nisn !== cleanNisn ||
+        existing.anggotaId !== member.id ||
+        existing.nama !== member.nama ||
+        existing.kelas !== member.kelas ||
+        existing.status !== desiredStatus;
+
+      if (needsUpdate) {
+        updated++;
+        changed = true;
+      }
+
+      canonicalSiswaUsers.push({
+        ...existing,
+        username: cleanNis,
+        password: desiredPassword,
+        nama: member.nama,
+        role: 'SISWA',
+        anggotaId: member.id,
+        nisNip: cleanNis,
+        nisn: cleanNisn,
+        kelas: member.kelas || existing.kelas || '',
+        email: member.email || existing.email || '',
+        status: desiredStatus,
+      });
+    } else {
+      created++;
+      changed = true;
+      canonicalSiswaUsers.push({
+        id: `USR-${member.id}`,
+        username: cleanNis,
+        password: desiredPassword,
+        nama: member.nama,
+        role: 'SISWA',
+        anggotaId: member.id,
+        nisNip: cleanNis,
+        nisn: cleanNisn,
+        kelas: member.kelas || '',
+        email: member.email || '',
+        status: desiredStatus,
+        createdAt: member.createdAt || new Date().toISOString(),
+      });
+    }
+  }
+
+  // Keep any self-registered / Google SISWA accounts that do not collide with canonical anggota NIS
+  for (const u of existingSiswaUsers) {
+    const aId = String(u.anggotaId || '').trim();
+    const nisKey = String(u.nisNip || u.username || '').replace(/\s+/g, '').trim().toLowerCase();
+    if ((aId && seenSiswaAnggotaIds.has(aId)) || (nisKey && seenSiswaNis.has(nisKey))) {
+      continue;
+    }
+    if (String(u.id || '').startsWith('USR-GGL-')) {
+      canonicalSiswaUsers.push(u);
+    }
+  }
+
+  if (existingSiswaUsers.length !== canonicalSiswaUsers.length) {
+    deduplicated = Math.max(0, existingSiswaUsers.length - canonicalSiswaUsers.length);
+    changed = true;
+  }
+
+  // Also ensure every Guru & Tenaga Kependidikan in anggota has a user entry (without overwriting staff roles)
+  const rebuiltUsers = [...nonSiswaUsers, ...canonicalSiswaUsers];
+  const existingNonSiswaKeys = new Set<string>();
+  for (const u of nonSiswaUsers) {
+    const uname = String(u.username || '').replace(/\s+/g, '').trim().toLowerCase();
+    const nip = String(u.nisNip || '').replace(/\s+/g, '').trim().toLowerCase();
+    const aId = String(u.anggotaId || '').trim();
+    if (uname) existingNonSiswaKeys.add(uname);
+    if (nip) existingNonSiswaKeys.add(nip);
+    if (aId) existingNonSiswaKeys.add(aId);
+  }
+
+  for (const member of dbData.anggota) {
+    if (!member || (member.jenisAnggota !== 'Guru' && member.jenisAnggota !== 'Tenaga Kependidikan')) continue;
+    const cleanNip = String(member.nisNip || '').replace(/\s+/g, '').trim();
+    if (!cleanNip) continue;
+    const nipLower = cleanNip.toLowerCase();
+    if (existingNonSiswaKeys.has(nipLower) || existingNonSiswaKeys.has(String(member.id || ''))) {
+      continue;
+    }
+    existingNonSiswaKeys.add(nipLower);
+    const role = member.jenisAnggota === 'Guru' ? 'GURU' : 'TENDIK';
+    rebuiltUsers.push({
+      id: `USR-${member.id}`,
+      username: cleanNip,
+      password: cleanNip,
+      nama: member.nama,
+      role,
+      anggotaId: member.id,
+      nisNip: cleanNip,
+      kelas: member.kelas || '',
+      email: member.email || '',
+      status: member.status === 'AKTIF' ? 'AKTIF' : 'NONAKTIF',
+      createdAt: member.createdAt || new Date().toISOString(),
+    });
+    created++;
+    changed = true;
+  }
+
+  if (changed) {
+    dbData.users = rebuiltUsers;
+  }
+
+  return { changed, created, updated, deduplicated };
+}
+
+// POST /api/auth/login - Authenticate user strictly on the server against central database
 app.post('/api/auth/login', (req, res) => {
   try {
-    const { identifier, password } = req.body || {};
-    if (!identifier || !password) {
-      return res.status(400).json({ success: false, error: 'Username/NIS/NIP dan password wajib diisi' });
+    const clientIp = getClientIp(req);
+    if (isLoginRateLimited(clientIp)) {
+      return res.status(429).json({
+        success: false,
+        error: 'Terlalu banyak percobaan login gagal. Silakan tunggu beberapa menit lalu coba lagi.',
+      });
+    }
+
+    const rawIdentifier = req.body?.identifier;
+    const rawPassword = req.body?.password;
+    if (typeof rawIdentifier !== 'string' || typeof rawPassword !== 'string') {
+      return res.status(400).json({ success: false, error: 'Username/NIS/NIP dan password wajib diisi.' });
+    }
+
+    const cleanIdOriginal = rawIdentifier.trim();
+    const cleanPass = rawPassword.trim();
+    if (!cleanIdOriginal || !cleanPass) {
+      return res.status(400).json({ success: false, error: 'Username/NIS/NIP dan password wajib diisi.' });
+    }
+    if (cleanIdOriginal.length > 128 || cleanPass.length > 128) {
+      return res.status(400).json({ success: false, error: 'Format kredensial tidak valid.' });
     }
 
     const dbData = readDatabase();
     if (!dbData || !Array.isArray(dbData.users)) {
-      return res.status(404).json({ success: false, error: 'Database belum diinisialisasi' });
+      return res.status(404).json({ success: false, error: 'Database belum diinisialisasi.' });
     }
 
-    const cleanId = String(identifier).trim().toLowerCase();
+    const cleanId = cleanIdOriginal.toLowerCase();
     const cleanIdNoSpace = cleanId.replace(/\s+/g, '');
-    const cleanPass = String(password).trim();
+    const cleanPassNoSpace = cleanPass.replace(/\s+/g, '');
 
-    const user = dbData.users.find(
-      (u) =>
-        (u.username?.toLowerCase() === cleanId ||
-          u.email?.toLowerCase() === cleanId ||
-          u.nisNip?.toLowerCase() === cleanId ||
-          u.nisNip?.replace(/\s+/g, '').toLowerCase() === cleanIdNoSpace) &&
-        u.password === cleanPass
+    // 1. Prioritize Student (Siswa) authentication: strictly Username = NIS, Password = NISN
+    const matchedSiswaMember = Array.isArray(dbData.anggota)
+      ? dbData.anggota.find(
+          (a: any) =>
+            a &&
+            a.jenisAnggota === 'Siswa' &&
+            String(a.nisNip || '').replace(/\s+/g, '').trim().toLowerCase() === cleanIdNoSpace
+        )
+      : null;
+
+    if (matchedSiswaMember) {
+      const canonicalNis = String(matchedSiswaMember.nisNip || '').replace(/\s+/g, '').trim();
+      const canonicalNisn = String(matchedSiswaMember.nisn || '').replace(/\s+/g, '').trim();
+
+      let studentUser = dbData.users.find(
+        (u: any) =>
+          u &&
+          u.role === 'SISWA' &&
+          (u.anggotaId === matchedSiswaMember.id ||
+            String(u.username || '').replace(/\s+/g, '').trim().toLowerCase() === cleanIdNoSpace)
+      );
+
+      if (!studentUser) {
+        studentUser = {
+          id: `USR-${matchedSiswaMember.id}`,
+          username: canonicalNis,
+          password: canonicalNisn || canonicalNis,
+          nama: matchedSiswaMember.nama,
+          role: 'SISWA',
+          anggotaId: matchedSiswaMember.id,
+          nisNip: canonicalNis,
+          nisn: canonicalNisn,
+          kelas: matchedSiswaMember.kelas || '',
+          email: matchedSiswaMember.email || '',
+          status: matchedSiswaMember.status === 'AKTIF' ? 'AKTIF' : 'NONAKTIF',
+          createdAt: matchedSiswaMember.createdAt || new Date().toISOString(),
+        };
+        dbData.users.push(studentUser);
+      }
+
+      if (matchedSiswaMember.status !== 'AKTIF' || studentUser.status !== 'AKTIF') {
+        return res.status(403).json({
+          success: false,
+          error: 'Status akun atau keanggotaan siswa sedang tidak aktif. Hubungi petugas perpustakaan.',
+        });
+      }
+
+      // If student explicitly changed password, accept custom password; otherwise strictly require NISN
+      const expectedStudentPassword =
+        studentUser.customPasswordChangedAt && studentUser.password
+          ? String(studentUser.password).trim()
+          : canonicalNisn;
+
+      const isStudentPasswordValid =
+        (Boolean(expectedStudentPassword) && safeSecretEquals(cleanPassNoSpace, expectedStudentPassword.replace(/\s+/g, ''))) ||
+        (Boolean(expectedStudentPassword) && safeSecretEquals(cleanPass, expectedStudentPassword));
+
+      if (!isStudentPasswordValid) {
+        recordFailedLoginAttempt(clientIp);
+        return res.status(401).json({
+          success: false,
+          error: 'Kata sandi salah. Untuk Siswa, gunakan NIS sebagai Username dan NISN sebagai Kata Sandi.',
+        });
+      }
+
+      // Keep student user synchronized with canonical NIS/NISN
+      studentUser.username = canonicalNis;
+      studentUser.nisNip = canonicalNis;
+      studentUser.nisn = canonicalNisn;
+      studentUser.nama = matchedSiswaMember.nama;
+      studentUser.kelas = matchedSiswaMember.kelas || studentUser.kelas || '';
+      if (!studentUser.customPasswordChangedAt && canonicalNisn) {
+        studentUser.password = canonicalNisn;
+      }
+      studentUser.lastLogin = new Date().toISOString();
+      writeDatabase(dbData, false);
+      clearFailedLoginAttempts(clientIp);
+
+      return res.json({
+        success: true,
+        user: sanitizeUserForClient(studentUser),
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    // 2. Authenticate Staff (Admin, Petugas, Pimpinan), Guru, Tendik, Tamu, or standalone User
+    let user = dbData.users.find(
+      (u: any) =>
+        u &&
+        (String(u.username || '').trim().toLowerCase() === cleanId ||
+          String(u.username || '').replace(/\s+/g, '').trim().toLowerCase() === cleanIdNoSpace ||
+          String(u.email || '').trim().toLowerCase() === cleanId ||
+          String(u.nisNip || '').trim().toLowerCase() === cleanId ||
+          String(u.nisNip || '').replace(/\s+/g, '').trim().toLowerCase() === cleanIdNoSpace)
     );
 
+    // Fallback: if Guru/Tendik exists in anggota but not yet in users, create their NIP/NIP account
+    if (!user && Array.isArray(dbData.anggota)) {
+      const matchedStaffMember = dbData.anggota.find(
+        (a: any) =>
+          a &&
+          (a.jenisAnggota === 'Guru' || a.jenisAnggota === 'Tenaga Kependidikan') &&
+          (String(a.nisNip || '').replace(/\s+/g, '').trim().toLowerCase() === cleanIdNoSpace ||
+            String(a.nomorAnggota || '').trim().toLowerCase() === cleanId)
+      );
+      if (matchedStaffMember) {
+        const cleanNip = String(matchedStaffMember.nisNip || '').replace(/\s+/g, '').trim();
+        user = {
+          id: `USR-${matchedStaffMember.id}`,
+          username: cleanNip,
+          password: cleanNip,
+          nama: matchedStaffMember.nama,
+          role: matchedStaffMember.jenisAnggota === 'Guru' ? 'GURU' : 'TENDIK',
+          anggotaId: matchedStaffMember.id,
+          nisNip: cleanNip,
+          kelas: matchedStaffMember.kelas || '',
+          email: matchedStaffMember.email || '',
+          status: matchedStaffMember.status === 'AKTIF' ? 'AKTIF' : 'NONAKTIF',
+          createdAt: matchedStaffMember.createdAt || new Date().toISOString(),
+        };
+        dbData.users.push(user);
+      }
+    }
+
     if (!user) {
-      return res.status(401).json({ success: false, error: 'Kredensial tidak cocok' });
+      recordFailedLoginAttempt(clientIp);
+      return res.status(401).json({
+        success: false,
+        error: 'Akun tidak ditemukan. Siswa gunakan NIS sebagai Username, Guru/Karyawan gunakan NIP, atau gunakan Username terdaftar.',
+      });
     }
 
     if (user.status !== 'AKTIF') {
-      return res.status(403).json({ success: false, error: 'Akun berstatus nonaktif' });
+      return res.status(403).json({
+        success: false,
+        error: 'Akun berstatus nonaktif. Silakan hubungi petugas perpustakaan.',
+      });
+    }
+
+    // Verify password strictly using timing-safe comparison
+    const storedPass = String(user.password || '').trim();
+    let isPasswordValid = false;
+
+    if (user.role === 'SISWA') {
+      // Standalone SISWA user (not found by anggota.nisNip above): require exact NISN or stored password
+      const expectedNisn = String(user.nisn || '').replace(/\s+/g, '').trim();
+      const targetPass = user.customPasswordChangedAt && storedPass ? storedPass : (expectedNisn || storedPass);
+      isPasswordValid =
+        Boolean(targetPass) &&
+        (safeSecretEquals(cleanPass, targetPass) || safeSecretEquals(cleanPassNoSpace, targetPass.replace(/\s+/g, '')));
+    } else if (user.role === 'GURU' || user.role === 'TENDIK') {
+      const cleanNip = String(user.nisNip || user.username || '').replace(/\s+/g, '').trim();
+      isPasswordValid =
+        (Boolean(storedPass) && safeSecretEquals(cleanPass, storedPass)) ||
+        (Boolean(storedPass) && safeSecretEquals(cleanPassNoSpace, storedPass.replace(/\s+/g, ''))) ||
+        (!user.customPasswordChangedAt && Boolean(cleanNip) && safeSecretEquals(cleanPassNoSpace, cleanNip));
+    } else {
+      isPasswordValid = Boolean(storedPass) && safeSecretEquals(cleanPass, storedPass);
+    }
+
+    if (!isPasswordValid) {
+      recordFailedLoginAttempt(clientIp);
+      const hintError =
+        user.role === 'SISWA'
+          ? 'Kata sandi salah. Untuk Siswa, gunakan NIS sebagai Username dan NISN sebagai Kata Sandi.'
+          : user.role === 'GURU' || user.role === 'TENDIK'
+          ? 'Kata sandi salah. Untuk Guru & Karyawan, gunakan NIP sebagai kata sandi.'
+          : 'Username atau kata sandi yang Anda masukkan salah.';
+      return res.status(401).json({ success: false, error: hintError });
     }
 
     user.lastLogin = new Date().toISOString();
     writeDatabase(dbData, false);
+    clearFailedLoginAttempts(clientIp);
 
     return res.json({
       success: true,
-      user,
+      user: sanitizeUserForClient(user),
       timestamp: new Date().toISOString(),
     });
-  } catch (err) {
+  } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Gagal memproses login' });
   }
 });
@@ -10414,14 +10808,23 @@ self.addEventListener('activate', (event) => {
     setImmediate(() => {
       try {
         const warmed = readDatabase();
-        if (warmed && cachedDbResponseJson === null) {
-          cachedDbResponseJson = JSON.stringify({
-            success: true,
-            data: warmed,
-            connectedClients: sseClients.size,
-            timestamp: new Date().toISOString(),
-          });
-          cachedDbResponseGzip = zlib.gzipSync(Buffer.from(cachedDbResponseJson, 'utf-8'), { level: 5 });
+        if (warmed) {
+          const syncRes = reconcileMemberUsersInDb(warmed);
+          if (syncRes.changed) {
+            writeDatabase(warmed, false);
+            console.log(
+              `[SIPERPUS AUTH SYNC] Akun anggota disinkronkan: +${syncRes.created} dibuat, ${syncRes.updated} diperbarui, ${syncRes.deduplicated} duplikat dibersihkan (Siswa NIS/NISN)`
+            );
+          }
+          if (cachedDbResponseJson === null) {
+            cachedDbResponseJson = JSON.stringify({
+              success: true,
+              data: warmed,
+              connectedClients: sseClients.size,
+              timestamp: new Date().toISOString(),
+            });
+            cachedDbResponseGzip = zlib.gzipSync(Buffer.from(cachedDbResponseJson, 'utf-8'), { level: 5 });
+          }
         }
       } catch {}
     });

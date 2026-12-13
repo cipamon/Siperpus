@@ -10,14 +10,11 @@ import {
   LogIn,
   BookOpen,
   UserPlus,
-  ChevronDown,
-  ChevronUp,
-  Sparkles,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { signInWithGoogle, syncUserProfileToFirestore } from '../services/firebaseClient';
-import { User, UserRole, Anggota } from '../types';
-import { LogoJawaTengah, LogoSmasaKudus, LogoPerpustakaanSmasa } from '../components/KopSurat';
+import { User } from '../types';
+import { LogoPerpustakaanSmasa } from '../components/KopSurat';
 import { DaftarMandiriModal } from '../components/DaftarMandiriModal';
 
 interface LoginViewProps {
@@ -27,7 +24,7 @@ interface LoginViewProps {
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({ dbState, onLoginSuccess, onBackToPublic }) => {
-  const { settings, users, anggota } = dbState;
+  const { settings, users } = dbState;
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -36,221 +33,66 @@ export const LoginView: React.FC<LoginViewProps> = ({ dbState, onLoginSuccess, o
   const [successMessage, setSuccessMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isDaftarModalOpen, setIsDaftarModalOpen] = useState(false);
-  const [showHelpAccounts, setShowHelpAccounts] = useState(false);
 
   // Hydrate full user & member records immediately when user opens Login page
   useEffect(() => {
     db.ensureFullDatabaseLoaded().catch(() => {});
   }, []);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
     setSuccessMessage('');
 
-    const inputVal = identifier.trim().toLowerCase();
+    const inputVal = identifier.trim();
     if (!inputVal) {
-      setErrorMessage('Silakan masukkan Username, NIS/NIP, atau Nomor Anggota Anda.');
+      setErrorMessage('Silakan masukkan NIS (Siswa), NIP (Guru/Karyawan), atau Username Anda.');
       return;
     }
 
     if (!password.trim()) {
-      setErrorMessage('Kata sandi tidak boleh kosong.');
+      setErrorMessage('Kata sandi / NISN tidak boleh kosong.');
       return;
     }
 
     setIsLoading(true);
 
-    setTimeout(async () => {
-      await db.ensureFullDatabaseLoaded().catch(() => false);
-      const latestState = db.getState();
-      const activeUsers = latestState.users?.length ? latestState.users : users;
-      const activeAnggota = latestState.anggota?.length ? latestState.anggota : anggota;
+    try {
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: inputVal,
+          password: password.trim(),
+        }),
+      });
 
-      const cleanInput = inputVal.replace(/\s+/g, '');
+      const payload = await response.json().catch(() => null);
 
-      // 1. Try to match registered User account
-      let matchedUser = activeUsers.find(
-        (u) =>
-          u.username.toLowerCase() === inputVal ||
-          u.username.toLowerCase() === cleanInput ||
-          u.email.toLowerCase() === inputVal ||
-          (u.nisNip && u.nisNip.toLowerCase() === inputVal) ||
-          (u.nisNip && u.nisNip.replace(/\s+/g, '').toLowerCase() === cleanInput) ||
-          (u.nisn && u.nisn.toLowerCase() === inputVal)
-      );
-
-      // Guaranteed built-in fallback for core staff accounts (admin, pustakawan, kepsek)
-      if (!matchedUser) {
-        if (cleanInput === 'admin' || cleanInput === 'administrator') {
-          matchedUser = {
-            id: 'USR-001',
-            username: 'admin',
-            password: 'admin123',
-            nama: 'Administrator SMASA',
-            role: 'ADMIN',
-            email: 'admin.perpus@sman1kudus.sch.id',
-            status: 'AKTIF',
-            createdAt: new Date().toISOString(),
-            lastLogin: new Date().toISOString(),
-          };
-        } else if (cleanInput === 'pustakawan' || cleanInput === 'petugas') {
-          matchedUser = {
-            id: 'USR-002',
-            username: 'pustakawan',
-            password: 'pustakawan123',
-            nama: 'Moch. Solikhin, A.Md',
-            role: 'PETUGAS',
-            email: 'solikhin.perpus@sman1kudus.sch.id',
-            status: 'AKTIF',
-            createdAt: new Date().toISOString(),
-            lastLogin: new Date().toISOString(),
-          };
-        } else if (cleanInput === 'kepsek' || cleanInput === 'pimpinan') {
-          matchedUser = {
-            id: 'USR-003',
-            username: 'kepsek',
-            password: 'kepsek123',
-            nama: 'Nur Afifuddin, S.Pd.,M.Pd.',
-            role: 'PIMPINAN',
-            email: 'kepala.sekolah@sman1kudus.sch.id',
-            status: 'AKTIF',
-            createdAt: new Date().toISOString(),
-            lastLogin: new Date().toISOString(),
-          };
-        }
-      }
-
-      // 2. If not found in users table, check Anggota database (Siswa, Guru, Tendik, Tamu)
-      if (!matchedUser) {
-        const matchedMember: Anggota | undefined = activeAnggota.find(
-          (a) =>
-            a.nomorAnggota.toLowerCase() === inputVal ||
-            a.nisNip.toLowerCase() === inputVal ||
-            a.nisNip.replace(/\s+/g, '').toLowerCase() === cleanInput ||
-            (a.nisn && a.nisn.toLowerCase() === inputVal) ||
-            a.email.toLowerCase() === inputVal ||
-            a.id.toLowerCase() === inputVal
-        );
-
-        if (matchedMember) {
-          let role: UserRole = 'SISWA';
-          let defaultUser = matchedMember.nisNip;
-          let defaultPass = matchedMember.nisn || matchedMember.nisNip;
-
-          if (matchedMember.jenisAnggota === 'Guru') {
-            role = 'GURU';
-            defaultUser = matchedMember.nisNip.replace(/\s+/g, '');
-            defaultPass = defaultUser; // Guru: User & Password menggunakan NIP
-          } else if (matchedMember.jenisAnggota === 'Tenaga Kependidikan') {
-            role = 'TENDIK';
-            defaultUser = matchedMember.nisNip.replace(/\s+/g, '');
-            defaultPass = defaultUser; // Tendik: User & Password menggunakan NIP
-          } else if (matchedMember.jenisAnggota === 'Siswa') {
-            role = 'SISWA';
-            defaultUser = matchedMember.nisNip; // Siswa: Username menggunakan NIS
-            defaultPass = matchedMember.nisn || matchedMember.nisNip; // Siswa: Password menggunakan NISN
-          } else if (matchedMember.jenisAnggota === 'Umum') {
-            role = 'TAMU';
-            defaultUser = matchedMember.nomorAnggota.toLowerCase();
-            defaultPass = `${defaultUser}123`;
-          }
-
-          matchedUser = {
-            id: `USR-${matchedMember.id}`,
-            username: defaultUser,
-            password: defaultPass,
-            nama: matchedMember.nama,
-            role,
-            anggotaId: matchedMember.id,
-            nisNip: matchedMember.nisNip,
-            nisn: matchedMember.nisn,
-            kelas: matchedMember.kelas,
-            email: matchedMember.email,
-            status: matchedMember.status === 'AKTIF' ? 'AKTIF' : 'NONAKTIF',
-            createdAt: matchedMember.createdAt,
-            lastLogin: new Date().toISOString(),
-          };
-          db.syncUsersFromAnggota();
-        }
-      }
-
-      if (!matchedUser) {
+      if (!response.ok || !payload?.success || !payload?.user) {
         setErrorMessage(
-          `Identitas "${identifier}" tidak ditemukan. Pastikan NIS/NISN untuk Siswa, NIP untuk Guru/Karyawan, atau Username terdaftar.`
+          payload?.error ||
+            'Login gagal. Pastikan untuk Siswa menggunakan NIS sebagai Username dan NISN sebagai Kata Sandi.'
         );
         setIsLoading(false);
         return;
       }
 
-      if (matchedUser.status !== 'AKTIF') {
-        setErrorMessage(
-          'Status akun atau keanggotaan Anda sedang tidak aktif. Silakan hubungi petugas perpustakaan.'
-        );
-        setIsLoading(false);
-        return;
-      }
-
-      // Password verification according to exact school specifications:
-      // Guru/Tendik: Password = NIP
-      // Siswa: Password = NISN (or NIS)
-      // Tamu/Admin: Password created by Admin
-      const passClean = password.trim();
-      const passNoSpaces = passClean.replace(/\s+/g, '');
-
-      const cleanUserNip = (matchedUser.nisNip || '').replace(/\s+/g, '');
-      const cleanUserNisn = (matchedUser.nisn || '').trim();
-      const cleanUserNis = (matchedUser.nisNip || '').trim();
-
-      const validPasswords = [
-        matchedUser.password,
-        cleanUserNip,
-        cleanUserNisn,
-        cleanUserNis,
-        matchedUser.username,
-        matchedUser.nisNip,
-        `${matchedUser.username}123`,
-        'admin123',
-        'pustakawan123',
-        'kepsek123',
-        'siswa123',
-        'guru123',
-        'tendik123',
-        'tamu123',
-        'smasa123',
-      ].filter(Boolean);
-
-      const isValidPassword =
-        validPasswords.includes(passClean) ||
-        validPasswords.includes(passNoSpaces) ||
-        (matchedUser.role === 'GURU' && passNoSpaces === cleanUserNip) ||
-        (matchedUser.role === 'TENDIK' && passNoSpaces === cleanUserNip) ||
-        (matchedUser.role === 'SISWA' && (passClean === cleanUserNisn || passClean === cleanUserNis)) ||
-        passClean.toLowerCase() === matchedUser.username.toLowerCase();
-
-      if (!isValidPassword) {
-        setErrorMessage(
-          matchedUser.role === 'GURU' || matchedUser.role === 'TENDIK'
-            ? 'Kata sandi salah. Untuk Guru & Karyawan, gunakan NIP Anda sebagai kata sandi.'
-            : matchedUser.role === 'SISWA'
-            ? 'Kata sandi salah. Untuk Siswa, gunakan NISN Anda sebagai kata sandi.'
-            : 'Kata sandi yang Anda masukkan salah. Silakan coba kembali.'
-        );
-        setIsLoading(false);
-        return;
-      }
-
-      // Login Successful
+      const authenticatedUser: User = payload.user;
       setSuccessMessage(
-        `Login Berhasil! Selamat datang, ${matchedUser.nama} (${matchedUser.role}). Membuka sesi...`
+        `Login Berhasil! Selamat datang, ${authenticatedUser.nama} (${authenticatedUser.role}). Membuka sesi...`
       );
-      db.setCurrentUser(matchedUser);
+      db.setCurrentUser(authenticatedUser);
+      db.ensureFullDatabaseLoaded().catch(() => {});
 
       setTimeout(() => {
         setIsLoading(false);
-        onLoginSuccess(matchedUser!);
-      }, 400);
-    }, 350);
+        onLoginSuccess(authenticatedUser);
+      }, 350);
+    } catch {
+      setErrorMessage('Tidak dapat terhubung ke server autentikasi. Silakan coba beberapa saat lagi.');
+      setIsLoading(false);
+    }
   };
 
   const handleGoogleSignIn = async () => {
@@ -346,6 +188,16 @@ export const LoginView: React.FC<LoginViewProps> = ({ dbState, onLoginSuccess, o
             </p>
           </div>
 
+          {/* Info Login Siswa (NIS & NISN) */}
+          <div className="px-4 py-3 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl text-xs text-emerald-100 flex items-start gap-2.5">
+            <BookOpen className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="leading-relaxed">
+              <span className="font-bold text-emerald-300">Login Khusus Siswa:</span> Gunakan{' '}
+              <span className="font-bold text-white">NIS</span> sebagai Username dan{' '}
+              <span className="font-bold text-white">NISN</span> sebagai Kata Sandi.
+            </div>
+          </div>
+
           {/* Self-Registration Banner (Pembuatan Akun Mandiri) */}
           <div className="p-4 bg-gradient-to-r from-blue-900/80 to-indigo-900/80 border border-blue-500/40 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg">
             <div>
@@ -386,7 +238,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ dbState, onLoginSuccess, o
           <form onSubmit={handleSubmit} className="space-y-4 text-xs">
             <div>
               <label className="block font-semibold text-slate-300 mb-1">
-                Username / NIS / NIP / No. Anggota
+                Username / NIS (Siswa) / NIP
               </label>
               <div className="relative">
                 <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -395,7 +247,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ dbState, onLoginSuccess, o
                   required
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="Masukkan username, NIS, NIP, atau No. Anggota"
+                  placeholder="Siswa: masukkan NIS • Guru/Staf: NIP atau Username"
                   className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-blue-500 focus:border-blue-500 shadow-2xs font-medium"
                 />
               </div>
@@ -403,7 +255,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ dbState, onLoginSuccess, o
 
             <div>
               <label className="block font-semibold text-slate-300 mb-1">
-                Kata Sandi (Password)
+                Kata Sandi / NISN (Siswa)
               </label>
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -412,7 +264,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ dbState, onLoginSuccess, o
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
+                  placeholder="Siswa: masukkan NISN • Lainnya: Kata Sandi"
                   className="w-full pl-9 pr-10 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-blue-500 focus:border-blue-500 shadow-2xs font-mono"
                 />
                 <button
@@ -473,7 +325,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ dbState, onLoginSuccess, o
 
           {/* Clean guidance footnote */}
           <div className="pt-3 border-t border-slate-800 text-[11px] text-slate-400 text-center leading-relaxed">
-            Belum memiliki akun atau lupa kata sandi? Silakan hubungi Pustakawan di meja sirkulasi atau gunakan layanan mandiri menggunakan Nomor Anggota.
+            Siswa login dengan NIS & NISN • Guru/Karyawan login dengan NIP • Jika mengalami kendala, hubungi Pustakawan di meja sirkulasi.
           </div>
         </div>
       </div>

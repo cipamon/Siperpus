@@ -717,11 +717,14 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                 )}
                 <div className="min-w-0">
                   {hideNoticePanel && <div className="text-[11px] font-bold text-[#2563EB]">Jam Operasional</div>}
-                  <div className="text-sm font-extrabold text-slate-900">
-                    {settings.publikJamLayanan || 'Senin - Jumat'}
+                  <div className="text-sm font-extrabold text-slate-900 leading-snug whitespace-pre-line">
+                    {(settings.publikJamLayanan || 'Senin - Kamis (07.00 - 15.30 WIB),\nJumat (07.00 - 14.00 WIB)').replace(
+                      /\),\s+(?=(?:Senin|Selasa|Rabu|Kamis|Jumat|Sabtu|Minggu)\b)/gi,
+                      '),\n'
+                    )}
                   </div>
-                  <div className="text-xs text-slate-600 tabular-nums">
-                    {settings.publikJamLayananDetail || '07.00 - 16.00 WIB'}
+                  <div className="text-xs text-slate-600 tabular-nums whitespace-pre-line">
+                    {settings.publikJamLayananDetail || 'Sabtu, Minggu & Hari Libur Nasional: Tutup'}
                   </div>
                 </div>
               </div>

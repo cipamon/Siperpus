@@ -1100,6 +1100,22 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
               </span>
             </div>
 
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Nomor Pokok Perpustakaan (NPP)
+              </label>
+              <input
+                type="text"
+                value={formSettings.npp || ''}
+                onChange={(e) => setFormSettings({ ...formSettings, npp: e.target.value })}
+                placeholder="Contoh: 3319021E2000006"
+                className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-mono font-semibold text-slate-800 focus:outline-blue-500 shadow-2xs"
+              />
+              <span className="text-[10px] text-slate-500 mt-1 block">
+                NPP resmi perpustakaan dari Perpustakaan Nasional RI (Perpusnas) untuk profil, kop surat &amp; pelaporan.
+              </span>
+            </div>
+
             <div className="sm:col-span-2">
               <label className="block font-semibold text-slate-700 mb-1">
                 Alamat Lengkap Perpustakaan & Sekolah

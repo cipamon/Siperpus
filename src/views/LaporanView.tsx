@@ -1043,6 +1043,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
     ];
 
     reportData = [
+      ['Nomor Pokok Perpustakaan (NPP)', settings.npp || '3319021E2000006', 'Terdaftar Resmi Perpusnas RI', 'TERVERIFIKASI'],
       ['Jumlah Judul Buku Koleksi (Bibliografi)', `${totalJudul} Judul`, 'Minimal 1.500 Judul', totalJudul >= 15 ? 'MEMENUHI SYARAT' : 'PERLU PENAMBAHAN'],
       ['Jumlah Eksemplar Buku Fisik', `${totalEksemplar} Eksemplar`, 'Minimal 2.500 Eksemplar', 'MEMENUHI STANDAR'],
       ['Rasio Ketersediaan Buku per Siswa', `${rasioKoleksiSiswa} Buku per Siswa`, 'Minimal 3 Buku per Siswa', Number(rasioKoleksiSiswa) >= 3 ? 'SANGAT BAIK' : 'BAIK'],
