@@ -40,6 +40,7 @@ import {
   Trash2,
   Crown,
   ShieldCheck,
+  History,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { Anggota, JenisAnggota, BukuTamuVoiceConfig } from '../types';
@@ -49,6 +50,11 @@ import { MemberPhoto } from './MemberPhoto';
 import { KopSurat } from './KopSurat';
 import { executeReliablePrint } from '../utils/printAndDownload';
 import { VoiceOverSettingsModal } from './VoiceOverSettingsModal';
+import {
+  formatNamaGelarEYD,
+  formatKategoriRingkas,
+  formatTanggalJamRiwayat,
+} from '../utils/formatNamaEYD';
 
 interface BukuTamuKioskProps {
   dbState: DatabaseState;
@@ -179,12 +185,27 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
   const [mandiriAktivitasLainnya, setMandiriAktivitasLainnya] = useState('');
   const [matchedMember, setMatchedMember] = useState<Anggota | null>(null);
   const [lookupFeedback, setLookupFeedback] = useState<{ type: 'found' | 'not_found'; text: string } | null>(null);
+  const [isMandiriDropdownOpen, setIsMandiriDropdownOpen] = useState(false);
+  const mandiriSearchContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Camera Scanner State for Mandiri
   const [isCameraOpen, setIsCameraOpen] = useState(false);
   const [cameraError, setCameraError] = useState('');
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (
+        mandiriSearchContainerRef.current &&
+        !mandiriSearchContainerRef.current.contains(e.target as Node)
+      ) {
+        setIsMandiriDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
 
   // --- STATE 2: PRESENSI ROMBEL KELAS ---
   const [selectedRombelKelas, setSelectedRombelKelas] = useState('');
@@ -430,25 +451,70 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
     return null;
   };
 
+  const resolveMemberUnitLabel = (m: Anggota): string => {
+    if (m.kelas && m.kelas.trim() && m.kelas.trim() !== '-') return m.kelas.trim();
+    if (m.keterangan && m.keterangan.trim()) return m.keterangan.trim();
+    if (m.jenisAnggota === 'Guru') return 'Guru Mata Pelajaran';
+    if (m.jenisAnggota === 'Tenaga Kependidikan') return 'Staff / Tata Usaha';
+    return 'Siswa SMASA';
+  };
+
+  const mandiriSuggestions = useMemo(() => {
+    const raw = mandiriIdentifier.trim();
+    if (!raw) return [];
+    const extracted = raw.startsWith('SMASA-KTA|') ? raw.split('|')[1] || raw : raw;
+    const q = extracted.trim().toLowerCase();
+    const qNoSpace = q.replace(/\s+/g, '');
+    if (!q) return [];
+
+    const scored: Array<{ member: Anggota; score: number }> = [];
+    for (const a of anggota) {
+      const namaLower = (a.nama || '').toLowerCase();
+      const nisLower = (a.nisNip || '').toLowerCase();
+      const nisNoSpace = nisLower.replace(/\s+/g, '');
+      const nisnLower = (a.nisn || '').toLowerCase();
+      const noAgtLower = (a.nomorAnggota || '').toLowerCase();
+      const kelasLower = (a.kelas || '').toLowerCase();
+
+      let score = 0;
+      if (nisLower === q || nisNoSpace === qNoSpace || nisnLower === q || noAgtLower === q) {
+        score = 100;
+      } else if (namaLower.startsWith(q)) {
+        score = 80;
+      } else if (namaLower.split(/\s+/).some((w) => w.startsWith(q))) {
+        score = 65;
+      } else if (nisLower.includes(q) || nisNoSpace.includes(qNoSpace) || nisnLower.includes(q) || noAgtLower.includes(q)) {
+        score = 55;
+      } else if (namaLower.includes(q)) {
+        score = 45;
+      } else if (kelasLower.includes(q)) {
+        score = 25;
+      }
+
+      if (score > 0) {
+        scored.push({ member: a, score });
+      }
+    }
+
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return (a.member.nama || '').localeCompare(b.member.nama || '', 'id');
+    });
+
+    return scored.slice(0, 20).map((s) => s.member);
+  }, [mandiriIdentifier, anggota]);
+
   const applyMatchedMember = (found: Anggota | null, showNotFoundAlert = false) => {
     if (found) {
+      const formattedName = formatNamaGelarEYD(found.nama);
       setMatchedMember(found);
-      setMandiriNama(found.nama);
+      setMandiriNama(formattedName);
       setMandiriKategori(found.jenisAnggota);
-      const unitOrClass =
-        found.kelas && found.kelas !== '-'
-          ? found.kelas
-          : found.keterangan && found.keterangan.trim()
-          ? found.keterangan
-          : found.jenisAnggota === 'Guru'
-          ? 'Guru Mata Pelajaran'
-          : found.jenisAnggota === 'Tenaga Kependidikan'
-          ? 'Tenaga Kependidikan'
-          : 'Siswa SMASA';
+      const unitOrClass = resolveMemberUnitLabel(found);
       setMandiriKelasUnit(unitOrClass);
       setLookupFeedback({
         type: 'found',
-        text: `Data ditemukan: ${found.nama} (${found.jenisAnggota} • ${unitOrClass})`,
+        text: `Data ditemukan: ${formattedName} (${formatKategoriRingkas(found.jenisAnggota)} • ${unitOrClass})`,
       });
     } else {
       setMatchedMember(null);
@@ -463,17 +529,37 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
     }
   };
 
+  const handleSelectMandiriSuggestion = (member: Anggota) => {
+    const formattedName = formatNamaGelarEYD(member.nama);
+    setMandiriIdentifier(formattedName);
+    setIsMandiriDropdownOpen(false);
+    applyMatchedMember(member, false);
+  };
+
+  const handleClearMandiriSearch = () => {
+    setMandiriIdentifier('');
+    setMatchedMember(null);
+    setMandiriNama('');
+    setMandiriKategori('Siswa');
+    setMandiriKelasUnit('');
+    setLookupFeedback(null);
+    setIsMandiriDropdownOpen(false);
+  };
+
   const handleMandiriIdentifierChange = (val: string) => {
     setMandiriIdentifier(val);
     const trimmed = val.trim();
     if (!trimmed) {
       setMatchedMember(null);
       setMandiriNama('');
-      setMandiriKategori('');
+      setMandiriKategori('Siswa');
       setMandiriKelasUnit('');
       setLookupFeedback(null);
+      setIsMandiriDropdownOpen(false);
       return;
     }
+
+    setIsMandiriDropdownOpen(true);
 
     const rawExtracted = trimmed.startsWith('SMASA-KTA|')
       ? trimmed.split('|')[1] || trimmed
@@ -492,6 +578,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
 
     if (exact) {
       applyMatchedMember(exact, false);
+      setIsMandiriDropdownOpen(false);
     } else {
       setMatchedMember(null);
       setLookupFeedback(null);
@@ -507,7 +594,10 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
       });
       return;
     }
-    const found = findMemberByQuery(mandiriIdentifier);
+    const found = findMemberByQuery(mandiriIdentifier) || mandiriSuggestions[0] || null;
+    if (found) {
+      setIsMandiriDropdownOpen(false);
+    }
     applyMatchedMember(found, true);
   };
 
@@ -1331,12 +1421,14 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
   // HOURLY & PERIOD TREND & ANALYTICS STATE - SYNCHRONIZED & DYNAMIC
   // =========================================================================
   type KioskPeriod = 'hari' | 'minggu' | 'bulan' | 'tahun' | 'kustom';
-  const [activePeriod, setActivePeriod] = useState<KioskPeriod>('minggu');
+  const [activePeriod, setActivePeriod] = useState<KioskPeriod>('hari');
   const [customStartDate, setCustomStartDate] = useState<string>(todayStr);
   const [customEndDate, setCustomEndDate] = useState<string>(todayStr);
   const [hoveredChartPoint, setHoveredChartPoint] = useState<{ x: number; y: number; label: string; count: number; dateRange?: string } | null>(null);
   const [selectedChartPointFilter, setSelectedChartPointFilter] = useState<string | null>(null);
-  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<'ALL' | 'Siswa' | 'Guru' | 'Umum'>('ALL');
+  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<'ALL' | 'Siswa' | 'Guru' | 'Staff' | 'PPL' | 'Umum'>('ALL');
+  const [selectedClassFilter, setSelectedClassFilter] = useState<string>('ALL');
+  const [isFeedFilterOpen, setIsFeedFilterOpen] = useState<boolean>(false);
   const [feedSearch, setFeedSearch] = useState<string>('');
 
   // Synchronized visits for active period
@@ -1587,14 +1679,54 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
     return `${chartCurvePath} L ${chartPoints[chartPoints.length - 1].x},${bottomY} L ${chartPoints[0].x},${bottomY} Z`;
   }, [chartCurvePath, chartPoints, cPadTop, cPlotH]);
 
+  // Class options for Riwayat Kedatangan dropdown
+  const feedClassOptions = useMemo(() => {
+    const clsSet = new Set<string>(availableClassList);
+    periodVisits.forEach((v) => {
+      const kls = (v.kelas || '').trim();
+      const cat = resolveCategoryLabel(v.jenisPengunjung);
+      if (
+        cat === 'Siswa' &&
+        kls &&
+        kls !== '-' &&
+        !kls.toLowerCase().includes('guru') &&
+        !kls.toLowerCase().includes('staff') &&
+        !kls.toLowerCase().includes('tata usaha') &&
+        kls.toLowerCase() !== 'siswa' &&
+        kls.toLowerCase() !== 'umum'
+      ) {
+        clsSet.add(kls);
+      }
+    });
+    return Array.from(clsSet).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+  }, [availableClassList, periodVisits]);
+
   // Filtered & newest-first sorted visitor feed synchronized with activePeriod
   const feedVisits = useMemo(() => {
     const filtered = periodVisits.filter((v) => {
       if (selectedCategoryFilter !== 'ALL') {
+        const rawJenis = String(v.jenisPengunjung || '').trim().toLowerCase();
+        const kelasLower = String(v.kelas || '').trim().toLowerCase();
+        const keperluanLower = String(v.keperluan || '').trim().toLowerCase();
+        const namaLower = String(v.nama || '').trim().toLowerCase();
+        const isPpl =
+          rawJenis === 'ppl' ||
+          kelasLower.includes('ppl') ||
+          keperluanLower.includes('ppl') ||
+          namaLower.includes('(ppl)') ||
+          namaLower.includes(' ppl');
         const cat = resolveCategoryLabel(v.jenisPengunjung);
-        if (selectedCategoryFilter === 'Siswa' && cat !== 'Siswa') return false;
-        if (selectedCategoryFilter === 'Guru' && cat !== 'Guru' && cat !== 'Tendik') return false;
+
+        if (selectedCategoryFilter === 'Siswa' && (cat !== 'Siswa' || isPpl)) return false;
+        if (selectedCategoryFilter === 'Guru' && cat !== 'Guru') return false;
+        if (selectedCategoryFilter === 'Staff' && cat !== 'Tendik' && rawJenis !== 'staff') return false;
+        if (selectedCategoryFilter === 'PPL' && !isPpl) return false;
         if (selectedCategoryFilter === 'Umum' && cat !== 'Umum') return false;
+      }
+      if (selectedClassFilter !== 'ALL') {
+        if ((v.kelas || '').trim().toLowerCase() !== selectedClassFilter.trim().toLowerCase()) {
+          return false;
+        }
       }
       if (selectedChartPointFilter) {
         if (activePeriod === 'hari') {
@@ -1625,7 +1757,14 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
       if (dateCmp !== 0) return dateCmp;
       return (b.waktuMasuk || '').localeCompare(a.waktuMasuk || '');
     });
-  }, [periodVisits, selectedCategoryFilter, selectedChartPointFilter, activePeriod, feedSearch]);
+  }, [
+    periodVisits,
+    selectedCategoryFilter,
+    selectedClassFilter,
+    selectedChartPointFilter,
+    activePeriod,
+    feedSearch,
+  ]);
 
   const activePeriodBadgeLabel = useMemo(() => {
     if (activePeriod === 'hari') return 'Hari Ini';
@@ -1921,7 +2060,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                 <div className="flex items-center justify-between pt-0.5">
                   <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
                     <QrCode className="w-4 h-4 text-[#1e3a8a]" />
-                    <span>Scan / Input NIS/NIP/NISN</span>
+                    <span>Scan / Input NIS / NIP / NISN</span>
                   </div>
 
                   <button
@@ -1952,32 +2091,95 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                   </div>
                 )}
 
-                <div>
+                <div ref={mandiriSearchContainerRef} className="relative">
                   <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
                     NOMOR ANGGOTA / NIS / NIP / NISN
                   </label>
                   <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={mandiriIdentifier}
-                      onChange={(e) => handleMandiriIdentifierChange(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleClickCariMandiri();
-                        }
-                      }}
-                      placeholder="Scan Barcode Kartu / Ketik NIS / NISN..."
-                      className="flex-1 min-w-0 px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100 transition-all"
-                    />
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        type="text"
+                        value={mandiriIdentifier}
+                        onFocus={() => {
+                          if (mandiriIdentifier.trim()) setIsMandiriDropdownOpen(true);
+                        }}
+                        onChange={(e) => handleMandiriIdentifierChange(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            setIsMandiriDropdownOpen(false);
+                          } else if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleClickCariMandiri();
+                          }
+                        }}
+                        placeholder="Scan Barcode Kartu / Ketik Nama, NIS, NIP, NISN..."
+                        className="w-full pl-3.5 pr-9 py-2.5 bg-white border-2 border-slate-200 focus:border-[#2563eb] rounded-2xl text-xs sm:text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:ring-2 focus:ring-blue-100 transition-all"
+                      />
+                      {mandiriIdentifier && (
+                        <button
+                          type="button"
+                          onClick={handleClearMandiriSearch}
+                          aria-label="Hapus pencarian"
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-slate-400 hover:bg-slate-600 text-white flex items-center justify-center transition-colors cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={handleClickCariMandiri}
-                      className="px-4 py-2.5 bg-gradient-to-r from-[#1e3a8a] to-[#2563eb] hover:brightness-110 text-white font-bold text-xs rounded-xl shadow-xs transition-all cursor-pointer shrink-0"
+                      className="px-5 py-2.5 bg-gradient-to-r from-[#1e3a8a] to-[#2563eb] hover:brightness-110 text-white font-extrabold text-xs sm:text-sm rounded-2xl shadow-xs transition-all cursor-pointer shrink-0"
                     >
                       Cari
                     </button>
                   </div>
+
+                  {/* Live Autocomplete Dropdown (Identik Referensi: Foto Proporsional + Nama EYD + • Kategori (Unit)) */}
+                  {isMandiriDropdownOpen && mandiriIdentifier.trim().length > 0 && (
+                    <div className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden">
+                      {mandiriSuggestions.length > 0 ? (
+                        <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                          {mandiriSuggestions.map((m) => {
+                            const formattedName = formatNamaGelarEYD(m.nama);
+                            const catRingkas = formatKategoriRingkas(m.jenisAnggota);
+                            const unitLabel = resolveMemberUnitLabel(m);
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => handleSelectMandiriSuggestion(m)}
+                                className="w-full text-left px-3.5 py-2.5 hover:bg-blue-50/75 transition-colors flex items-center gap-3 cursor-pointer"
+                              >
+                                <div className="w-10 h-11 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 shrink-0 shadow-2xs">
+                                  <MemberPhoto
+                                    foto={m.foto}
+                                    jenisAnggota={m.jenisAnggota}
+                                    jenisKelamin={m.jenisKelamin}
+                                    alt={formattedName}
+                                    className="w-full h-full object-cover object-top"
+                                  />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-xs sm:text-[13px] font-extrabold text-slate-900 truncate leading-snug">
+                                    {formattedName}
+                                  </div>
+                                  <div className="text-[11px] sm:text-xs text-slate-500 truncate mt-0.5">
+                                    • {catRingkas} ({unitLabel})
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="px-4 py-3 text-xs text-slate-500 text-center">
+                          Tidak ditemukan anggota yang cocok untuk "{mandiriIdentifier.trim()}".
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {lookupFeedback && (
                     <div
@@ -1988,12 +2190,12 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                       }`}
                     >
                       {lookupFeedback.type === 'found' && matchedMember ? (
-                        <div className="w-8 h-8 rounded-full overflow-hidden border border-emerald-300 shadow-2xs shrink-0 bg-white">
+                        <div className="w-9 h-10 rounded-lg overflow-hidden border border-emerald-300 shadow-2xs shrink-0 bg-white">
                           <MemberPhoto
                             foto={matchedMember.foto}
                             jenisAnggota={matchedMember.jenisAnggota}
                             jenisKelamin={matchedMember.jenisKelamin}
-                            alt={matchedMember.nama}
+                            alt={formatNamaGelarEYD(matchedMember.nama)}
                             className="w-full h-full object-cover object-top"
                           />
                         </div>
@@ -2334,26 +2536,26 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
               </form>
             )}
 
-            {/* 3. RIWAYAT KEDATANGAN PENGUNJUNG & TAMU (IDENTIK EMBED) */}
-            <div className="rounded-2xl border border-slate-200/85 p-3.5 bg-[#fbfcfe] space-y-2.5">
+            {/* 3. RIWAYAT KEDATANGAN PENGUNJUNG & TAMU */}
+            <div className="rounded-2xl border border-slate-200/85 p-3.5 sm:p-4 bg-[#fbfcfe] space-y-3">
               {/* Header */}
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Clock className="w-4 h-4 text-[#1e3a8a] shrink-0" />
-                  <h3 className="font-extrabold text-xs text-slate-800 truncate">
+                <div className="flex items-center gap-2 min-w-0">
+                  <History className="w-4 h-4 text-[#1d4ed8] shrink-0" />
+                  <h3 className="font-extrabold text-xs sm:text-[13px] text-slate-900 truncate">
                     Riwayat Kedatangan Pengunjung &amp; Tamu
                   </h3>
                 </div>
-                <span className="px-2.5 py-0.5 rounded-full bg-[#2563eb] text-white font-bold text-[11px] shrink-0 shadow-2xs whitespace-nowrap">
+                <span className="px-3 py-0.5 rounded-full bg-[#1d4ed8] text-white font-extrabold text-[11px] shrink-0 shadow-2xs whitespace-nowrap">
                   {feedVisits.length} {activePeriodBadgeLabel}
                 </span>
               </div>
 
-              <p className="text-[11px] text-slate-400 leading-snug">
+              <p className="text-[11px] text-slate-400 leading-snug -mt-1">
                 Menampilkan 5–6 kedatangan awal (Gulir ke bawah untuk melihat seluruhnya)
               </p>
 
-              {/* Period Filter Pills */}
+              {/* Row 1: Period Filter Buttons + Dark Filter Toggle */}
               <div className="flex flex-wrap items-center gap-1.5">
                 {(['hari', 'minggu', 'bulan', 'tahun', 'kustom'] as const).map((p) => {
                   const labels: Record<KioskPeriod, string> = {
@@ -2372,17 +2574,102 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                         setActivePeriod(p);
                         setSelectedChartPointFilter(null);
                       }}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap border ${
+                      className={`px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap border ${
                         isActive
-                          ? 'bg-[#2563eb] text-white border-[#2563eb] shadow-2xs'
-                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+                          ? 'bg-[#1d4ed8] text-white border-[#1d4ed8] shadow-sm shadow-blue-600/25'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:text-slate-900 shadow-2xs'
                       }`}
                     >
                       {labels[p]}
                     </button>
                   );
                 })}
+
+                <button
+                  type="button"
+                  onClick={() => setIsFeedFilterOpen((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap border ${
+                    isFeedFilterOpen ||
+                    selectedCategoryFilter !== 'ALL' ||
+                    selectedClassFilter !== 'ALL' ||
+                    feedSearch.trim()
+                      ? 'bg-[#1e3a8a] text-white border-[#1e3a8a] shadow-sm'
+                      : 'bg-slate-900 hover:bg-slate-800 text-white border-slate-900 shadow-xs'
+                  }`}
+                >
+                  <Filter className="w-3 h-3" />
+                  <span>Filter</span>
+                  {(selectedCategoryFilter !== 'ALL' ||
+                    selectedClassFilter !== 'ALL' ||
+                    feedSearch.trim()) && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                  )}
+                </button>
               </div>
+
+              {/* Collapsible Filter Panel: Category Pills + Kelas Dropdown + Search (muncul saat tombol Filter ditekan) */}
+              {isFeedFilterOpen && (
+                <div className="space-y-2 pt-0.5 animate-in fade-in duration-150">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(['ALL', 'Siswa', 'Guru', 'Staff', 'PPL', 'Umum'] as const).map((cat) => {
+                      const isActive = selectedCategoryFilter === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => {
+                            setSelectedCategoryFilter(cat);
+                            if (cat !== 'ALL' && cat !== 'Siswa') {
+                              setSelectedClassFilter('ALL');
+                            }
+                          }}
+                          className={`px-3 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap border ${
+                            isActive
+                              ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+                          }`}
+                        >
+                          {cat === 'ALL' ? 'Semua' : cat}
+                        </button>
+                      );
+                    })}
+
+                    <select
+                      value={selectedClassFilter}
+                      onChange={(e) => setSelectedClassFilter(e.target.value)}
+                      aria-label="Filter Kelas"
+                      className="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-white border border-blue-200 text-[#1d4ed8] focus:outline-none focus:border-[#2563eb] cursor-pointer"
+                    >
+                      <option value="ALL">Kelas: Semua</option>
+                      {feedClassOptions.map((cls) => (
+                        <option key={cls} value={cls}>
+                          Kelas: {cls}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={feedSearch}
+                      onChange={(e) => setFeedSearch(e.target.value)}
+                      placeholder="Cari nama pengunjung, kelas, aktivitas, atau nomor anggota..."
+                      className="w-full pl-8 pr-8 py-2 bg-white border border-slate-200 focus:border-[#2563eb] rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                    />
+                    {feedSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setFeedSearch('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Custom Date Range if Kustom */}
               {activePeriod === 'kustom' && (
@@ -2403,21 +2690,23 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                 </div>
               )}
 
-              {/* Active Point or Category Filter Chips */}
-              {(selectedChartPointFilter || selectedCategoryFilter !== 'ALL') && (
+              {/* Active Chart Point Filter Chip */}
+              {(selectedChartPointFilter || selectedClassFilter !== 'ALL') && (
                 <div className="bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-amber-900 font-bold">
                   <span className="flex items-center gap-1.5 truncate">
                     <Filter className="w-3 h-3 text-amber-600 shrink-0" />
-                    Filter:{' '}
-                    {selectedCategoryFilter !== 'ALL' ? selectedCategoryFilter : ''}
-                    {selectedCategoryFilter !== 'ALL' && selectedChartPointFilter ? ' • ' : ''}
-                    {selectedChartPointFilter || ''}
+                    Filter aktif:
+                    {selectedClassFilter !== 'ALL' ? ` Kelas ${selectedClassFilter}` : ''}
+                    {selectedClassFilter !== 'ALL' && selectedChartPointFilter ? ' • ' : ''}
+                    {selectedChartPointFilter ? ` ${selectedChartPointFilter}` : ''}
                   </span>
                   <button
                     type="button"
                     onClick={() => {
                       setSelectedChartPointFilter(null);
+                      setSelectedClassFilter('ALL');
                       setSelectedCategoryFilter('ALL');
+                      setFeedSearch('');
                     }}
                     className="text-amber-800 hover:text-amber-950 underline shrink-0 cursor-pointer"
                   >
@@ -2426,45 +2715,44 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                 </div>
               )}
 
-              {/* Visitor Stream Cards (Avatar Bulat + Nama Kapital + Subjudul + Pill Tanggal/Jam) */}
+              {/* Visitor Stream Cards (Foto Kotak Proporsional + Nama EYD + Subjudul + Pill Tanggal & Jam) */}
               {feedVisits.length === 0 ? (
-                <div className="py-8 px-4 text-center rounded-xl bg-white border border-dashed border-slate-200 space-y-1">
+                <div className="py-8 px-4 text-center rounded-2xl bg-white border border-dashed border-slate-200 space-y-1">
                   <Users className="w-6 h-6 text-slate-300 mx-auto" />
                   <p className="text-xs text-slate-500 font-medium">
-                    Belum ada kedatangan pengunjung pada periode ini.
+                    Belum ada kedatangan pengunjung pada filter ini.
                   </p>
                 </div>
               ) : (
-                <div className="max-h-[340px] overflow-y-auto space-y-2 pr-1">
-                  {feedVisits.slice(0, 120).map((v) => {
+                <div className="max-h-[430px] overflow-y-auto space-y-2.5 pr-1">
+                  {feedVisits.slice(0, 150).map((v) => {
                     const matched =
                       (v.anggotaId && memberLookupMap.get(v.anggotaId.toLowerCase())) ||
                       (v.nomorAnggota && memberLookupMap.get(v.nomorAnggota.toLowerCase())) ||
                       memberLookupMap.get(`name:${v.nama.trim().toLowerCase()}`);
-                    const shortDate =
-                      v.tanggal && v.tanggal.length >= 10 ? v.tanggal.slice(5, 10) : v.tanggal || '--';
-                    const shortTime = v.waktuMasuk ? v.waktuMasuk.slice(0, 5) : '--:--';
-                    const catLabel = v.jenisPengunjung || 'Siswa';
+                    const displayName = formatNamaGelarEYD(v.nama);
+                    const catLabel = formatKategoriRingkas(v.jenisPengunjung);
                     const kelasLabel = v.kelas || v.asalInstansi || '-';
+                    const dateTimePill = formatTanggalJamRiwayat(v.tanggal, v.waktuMasuk);
 
                     return (
                       <div
                         key={v.id}
-                        className="bg-white border border-slate-200/80 hover:border-blue-200 rounded-2xl px-3 py-2.5 flex items-center justify-between gap-2.5 shadow-2xs transition-colors"
+                        className="bg-white border border-slate-200/85 hover:border-blue-200 rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3 shadow-2xs transition-colors"
                       >
-                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                          <div className="w-9 h-9 rounded-full overflow-hidden border border-slate-200 bg-blue-50 shrink-0">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div className="w-11 h-12 rounded-xl overflow-hidden border border-slate-200 bg-blue-50 shrink-0 shadow-2xs">
                             <MemberPhoto
                               foto={matched?.foto}
                               jenisAnggota={matched?.jenisAnggota || v.jenisPengunjung}
                               jenisKelamin={matched?.jenisKelamin || v.jenisKelamin}
-                              alt={v.nama}
+                              alt={displayName}
                               className="w-full h-full object-cover object-top"
                             />
                           </div>
                           <div className="min-w-0 flex-1">
-                            <div className="text-xs font-extrabold text-slate-900 uppercase truncate leading-tight">
-                              {v.nama}
+                            <div className="text-xs sm:text-[13px] font-extrabold text-slate-900 truncate leading-snug">
+                              {displayName}
                             </div>
                             <div className="text-[11px] text-slate-500 truncate mt-0.5">
                               {catLabel} • {kelasLabel} • {v.keperluan}
@@ -2472,8 +2760,8 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                           </div>
                         </div>
 
-                        <span className="px-2 py-1 rounded-lg bg-blue-50 border border-blue-100 text-blue-700 font-mono font-bold text-[10px] shrink-0 whitespace-nowrap">
-                          {shortDate} • {shortTime}
+                        <span className="px-3 py-1.5 rounded-xl bg-blue-50/85 border border-blue-100 text-[#1d4ed8] font-mono font-bold text-[11px] shrink-0 whitespace-nowrap">
+                          {dateTimePill}
                         </span>
                       </div>
                     );
@@ -2649,7 +2937,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                           </div>
                         )}
                         <div
-                          className={`w-9 h-9 rounded-full overflow-hidden shrink-0 bg-slate-100 shadow-2xs ${
+                          className={`w-8 aspect-[3/4] rounded-lg overflow-hidden shrink-0 bg-slate-100 shadow-2xs ${
                             idx === 0
                               ? 'ring-2 ring-amber-400 border border-white'
                               : 'border border-slate-200'
@@ -2663,8 +2951,8 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                             className="w-full h-full object-cover object-top"
                           />
                         </div>
-                        <span className="text-xs font-extrabold text-slate-800 uppercase truncate">
-                          {s.nama} ({s.kelas})
+                        <span className="text-xs font-extrabold text-slate-800 truncate">
+                          {formatNamaGelarEYD(s.nama)} ({s.kelas})
                         </span>
                       </div>
                       <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200/80 font-extrabold text-[11px] shrink-0 whitespace-nowrap">
@@ -3198,8 +3486,8 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                       <td className="py-1.5 px-2 border-r border-black font-mono">
                         {resolveMemberNis(v)}
                       </td>
-                      <td className="py-1.5 px-2 border-r border-black font-bold uppercase">
-                        {v.nama}
+                      <td className="py-1.5 px-2 border-r border-black font-bold">
+                        {formatNamaGelarEYD(v.nama)}
                       </td>
                       <td className="py-1.5 px-2 border-r border-black">
                         {resolveCategoryLabel(v.jenisPengunjung)}

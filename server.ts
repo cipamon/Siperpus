@@ -44,6 +44,9 @@ const DEFAULT_GOOGLE_APPS_SCRIPT_URL =
 const DEFAULT_BUKU_TAMU_GAS_URL =
   'https://script.google.com/macros/s/AKfycbwJRbAzl9cQ0sRUqr4Cezg8joRZorydEtJFYL5EPaOIG5jjvJHMUXBRgdXMD97ccsZE/exec';
 
+const DEFAULT_SIRKULASI_GAS_URL =
+  'https://script.google.com/macros/s/AKfycbyyUkp4iFyzY0JR-G_bZGkKxsf0OeUKGqhDZuX98QV930zfHah081QmkO0sQ1A-wm-_FA/exec';
+
 let gasSyncTimer: NodeJS.Timeout | null = null;
 let isGasSyncInFlight = false;
 let firestoreServerSyncTimer: NodeJS.Timeout | null = null;
@@ -1246,6 +1249,15 @@ function readDatabase() {
       if (db.settings && typeof db.settings.bukuTamuGasAutoSync === 'undefined') {
         db.settings.bukuTamuGasAutoSync = true;
       }
+      if (db.settings && typeof db.settings.sirkulasiGasUrl === 'undefined') {
+        db.settings.sirkulasiGasUrl = DEFAULT_SIRKULASI_GAS_URL;
+      }
+      if (db.settings && typeof db.settings.sirkulasiGasToken === 'undefined') {
+        db.settings.sirkulasiGasToken = '';
+      }
+      if (db.settings && typeof db.settings.sirkulasiGasAutoSync === 'undefined') {
+        db.settings.sirkulasiGasAutoSync = true;
+      }
       inMemoryDb = db;
       invalidateDbResponseCache(db._revision);
     }
@@ -1268,6 +1280,15 @@ function writeDatabase(data: any, createDailyBackup = true) {
   if (typeof data.settings.bukuTamuGasAutoSync === 'undefined') {
     data.settings.bukuTamuGasAutoSync = true;
   }
+  if (typeof data.settings.sirkulasiGasUrl === 'undefined') {
+    data.settings.sirkulasiGasUrl = DEFAULT_SIRKULASI_GAS_URL;
+  }
+  if (typeof data.settings.sirkulasiGasToken === 'undefined') {
+    data.settings.sirkulasiGasToken = '';
+  }
+  if (typeof data.settings.sirkulasiGasAutoSync === 'undefined') {
+    data.settings.sirkulasiGasAutoSync = true;
+  }
 
   inMemoryDb = data;
   invalidateDbResponseCache(data._revision);
@@ -1284,11 +1305,64 @@ function writeDatabase(data: any, createDailyBackup = true) {
   scheduleAutoGasSync(data);
 }
 
-// POST /api/gas-sync - Trigger immediate sync to Google Apps Script Web App
+// GET /api/gas-sync - Bidirectional pull endpoint for GAS Sirkulasi WEB_SYNC_URL
+app.get('/api/gas-sync', (req, res) => {
+  try {
+    if (!verifyIncomingSirkulasiToken(req)) {
+      return res.status(401).json({ success: false, ok: false, error: 'Unauthorized: Sync Secret Token tidak cocok.' });
+    }
+    const dbData = readDatabase();
+    if (!dbData) {
+      return res.status(404).json({ success: false, ok: false, error: 'Database belum tersedia.' });
+    }
+    const includeMaster = req.query.master !== '0' && req.query.master !== 'false';
+    return res.json(buildSirkulasiGasExportPayload(dbData, includeMaster));
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      ok: false,
+      error: err?.message || 'Gagal menyiapkan data sinkronisasi Sirkulasi.',
+    });
+  }
+});
+
+// POST /api/gas-sync - Dual-purpose:
+// (a) When called by GAS Sirkulasi (WEB_SYNC_URL) with circulation records or sync action -> merge GAS changes & return latest web data
+// (b) When called by Web Admin (GasCodeView) -> trigger immediate backup push to master Google Apps Script Web App
 app.post('/api/gas-sync', async (req, res) => {
   try {
-    const customUrl = req.body?.url;
-    const dbData = req.body?.data || readDatabase();
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const isInboundSirkulasiWebhook =
+      body.source === 'SIPERPUS_GAS_SIRKULASI' ||
+      Array.isArray(body.peminjaman) ||
+      Array.isArray(body.pengembalian) ||
+      Array.isArray(body.denda) ||
+      Array.isArray(body.loans) ||
+      Array.isArray(body.returns) ||
+      Array.isArray(body.fines) ||
+      Array.isArray(body.transactions) ||
+      typeof body.syncMode === 'string' ||
+      (typeof body.action === 'string' && !body.url && !body.data?.buku);
+
+    if (isInboundSirkulasiWebhook) {
+      if (!verifyIncomingSirkulasiToken(req)) {
+        return res.status(401).json({ success: false, ok: false, error: 'Unauthorized: Sync Secret Token tidak cocok.' });
+      }
+      const mergeRes = mergeGasSirkulasiIntoServerDb(body);
+      const freshDb = readDatabase();
+      const includeMaster = body.includeMaster !== false;
+      const exportPayload = freshDb ? buildSirkulasiGasExportPayload(freshDb, includeMaster) : {};
+      return res.json({
+        ...exportPayload,
+        success: true,
+        ok: true,
+        merged: mergeRes,
+        message: `Sinkronisasi 2 arah Sirkulasi diterima: +${mergeRes.loansAdded} pinjam baru, ${mergeRes.loansUpdated} diperbarui, +${mergeRes.returnsAdded} kembali, +${mergeRes.finesAdded} denda.`,
+      });
+    }
+
+    const customUrl = body.url;
+    const dbData = body.data || readDatabase();
     if (!dbData) {
       return res.status(404).json({ success: false, message: 'Database belum tersedia' });
     }
@@ -9780,12 +9854,16 @@ async function fetchBukuTamuGasGet(initialUrl: string): Promise<{ text: string; 
 
 async function fetchBukuTamuGasPost(
   initialUrl: string,
-  payloadObj: Record<string, unknown>
+  payloadObj: Record<string, unknown>,
+  maxPayloadBytes = 2 * 1024 * 1024
 ): Promise<{ text: string; contentType: string; status: number }> {
   const validatedInitial = await assertAllowedBukuTamuGasUrl(initialUrl);
   const bodyStr = JSON.stringify(payloadObj);
-  if (Buffer.byteLength(bodyStr, 'utf8') > 2 * 1024 * 1024) {
-    throw new BukuTamuGasAccessError('Ukuran kiriman data kunjungan terlalu besar (maksimal 2 MB).', false);
+  if (Buffer.byteLength(bodyStr, 'utf8') > maxPayloadBytes) {
+    throw new BukuTamuGasAccessError(
+      `Ukuran kiriman data terlalu besar (maksimal ${Math.round(maxPayloadBytes / (1024 * 1024))} MB).`,
+      false
+    );
   }
 
   let currentUrl = validatedInitial.toString();
@@ -10528,6 +10606,1265 @@ app.post('/api/buku-tamu-gas/sync', async (req, res) => {
       needsPublicAccess,
       error: err?.message || 'Gagal melakukan sinkronisasi 2 arah Buku Tamu.',
     });
+  }
+});
+
+// =====================================================================
+// TWO-WAY SIRKULASI SYNC WITH GOOGLE APPS SCRIPT (SIPERPUS_GAS_SIRKULASI)
+// =====================================================================
+const SIRKULASI_GAS_TIMEOUT_MS = 25000;
+const SIRKULASI_GAS_MAX_ROWS = 5000;
+
+function resolveConfiguredSirkulasiGasUrl(overrideUrl?: unknown): string {
+  if (typeof overrideUrl === 'string' && overrideUrl.trim()) {
+    return overrideUrl.trim();
+  }
+  const storedSettings = readSettings() || readDatabase()?.settings || {};
+  if (typeof storedSettings.sirkulasiGasUrl === 'string' && storedSettings.sirkulasiGasUrl.trim()) {
+    return storedSettings.sirkulasiGasUrl.trim();
+  }
+  return DEFAULT_SIRKULASI_GAS_URL;
+}
+
+function resolveConfiguredSirkulasiGasToken(overrideToken?: unknown): string {
+  if (typeof overrideToken === 'string') {
+    return overrideToken.trim();
+  }
+  const storedSettings = readSettings() || readDatabase()?.settings || {};
+  if (typeof storedSettings.sirkulasiGasToken === 'string') {
+    return storedSettings.sirkulasiGasToken.trim();
+  }
+  return '';
+}
+
+function verifyIncomingSirkulasiToken(req: express.Request): boolean {
+  const expected = resolveConfiguredSirkulasiGasToken();
+  if (!expected) return true;
+  const authHeader = String(req.headers['authorization'] || '');
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  const headerToken = String(req.headers['x-sync-token'] || req.headers['x-gas-token'] || '').trim();
+  const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  const bodyToken = req.body && typeof req.body.token === 'string' ? req.body.token.trim() : '';
+  const provided = bearerToken || headerToken || queryToken || bodyToken;
+  if (!provided) return false;
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  if (expectedBuf.length !== providedBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
+function normalizeSirkulasiIsoDate(raw: unknown, fallback = ''): string {
+  const s = cleanExternalField(raw, 40);
+  if (!s) return fallback;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const dmy = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  }
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 10);
+  }
+  return fallback;
+}
+
+function normalizeNonNegativeInt(raw: unknown, fallback = 0): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) return fallback;
+  return Math.round(num);
+}
+
+function normalizeLoanItemStatus(raw: unknown): 'DIPINJAM' | 'KEMBALI' | 'TERLAMBAT' | 'HILANG' {
+  const up = String(raw || '').trim().toUpperCase();
+  if (up === 'KEMBALI' || up === 'SELESAI' || up === 'DIKEMBALIKAN' || up === 'RETURNED') return 'KEMBALI';
+  if (up === 'HILANG' || up === 'LOST') return 'HILANG';
+  if (up === 'TERLAMBAT' || up === 'OVERDUE') return 'TERLAMBAT';
+  return 'DIPINJAM';
+}
+
+function normalizeFineStatus(raw: unknown, sisaDenda: number): 'BELUM LUNAS' | 'SEBAGIAN' | 'LUNAS' {
+  const up = String(raw || '').trim().toUpperCase();
+  if (up === 'LUNAS' || up === 'PAID' || sisaDenda <= 0) return 'LUNAS';
+  if (up === 'SEBAGIAN' || up === 'PARTIAL') return 'SEBAGIAN';
+  return 'BELUM LUNAS';
+}
+
+function normalizeFineType(raw: unknown): 'KETERLAMBATAN' | 'RUSAK' | 'HILANG' {
+  const up = String(raw || '').trim().toUpperCase();
+  if (up.includes('HILANG') || up === 'LOST') return 'HILANG';
+  if (up.includes('RUSAK') || up === 'DAMAGED') return 'RUSAK';
+  return 'KETERLAMBATAN';
+}
+
+function normalizeKondisiBuku(raw: unknown): 'BAIK' | 'RUSAK_RINGAN' | 'RUSAK_BERAT' | 'HILANG' {
+  const up = String(raw || '').trim().toUpperCase().replace(/\s+/g, '_');
+  if (up.includes('HILANG')) return 'HILANG';
+  if (up.includes('BERAT')) return 'RUSAK_BERAT';
+  if (up.includes('RUSAK')) return 'RUSAK_RINGAN';
+  return 'BAIK';
+}
+
+function flattenWebLoansForGas(peminjaman: any[]): Array<Record<string, any>> {
+  const rows: Array<Record<string, any>> = [];
+  for (const loan of Array.isArray(peminjaman) ? peminjaman : []) {
+    const items = Array.isArray(loan?.items) && loan.items.length > 0 ? loan.items : [null];
+    for (const item of items) {
+      rows.push({
+        id: loan?.id || loan?.nomorPeminjaman || '',
+        nomorPeminjaman: loan?.nomorPeminjaman || loan?.id || '',
+        idDetail: item?.idDetail || '',
+        anggotaId: loan?.anggotaId || '',
+        nomorAnggota: loan?.nomorAnggota || '',
+        nisNip: loan?.nisNip || '',
+        namaAnggota: loan?.namaAnggota || '',
+        kelas: loan?.kelas || '-',
+        eksemplarId: item?.eksemplarId || '',
+        bukuId: item?.bukuId || '',
+        barcode: item?.barcode || '',
+        judul: item?.judul || '',
+        judulBuku: item?.judul || '',
+        tanggalPinjam: item?.tanggalPinjam || loan?.tanggalPinjam || '',
+        tanggalJatuhTempo: item?.tanggalJatuhTempo || loan?.tanggalJatuhTempo || '',
+        tanggalKembali: item?.tanggalKembali || '',
+        status: item?.status || (loan?.status === 'SELESAI' ? 'KEMBALI' : 'DIPINJAM'),
+        statusPeminjaman: loan?.status || 'AKTIF',
+        jumlahPerpanjangan: Number(item?.jumlahPerpanjangan || 0),
+        denda: Number(item?.denda || 0),
+        petugasId: loan?.petugasId || '',
+        petugasNama: loan?.petugasNama || 'Petugas Web',
+        catatan: item?.catatan || loan?.catatan || '',
+        createdAt: loan?.createdAt || new Date().toISOString(),
+        source: 'WEB_SIPERPUS',
+      });
+    }
+  }
+  return rows;
+}
+
+function buildSirkulasiGasExportPayload(dbData: any, includeMaster = true): Record<string, any> {
+  const peminjaman = Array.isArray(dbData?.peminjaman) ? dbData.peminjaman.slice(0, SIRKULASI_GAS_MAX_ROWS) : [];
+  const pengembalian = Array.isArray(dbData?.pengembalian) ? dbData.pengembalian.slice(0, SIRKULASI_GAS_MAX_ROWS) : [];
+  const denda = Array.isArray(dbData?.denda) ? dbData.denda.slice(0, SIRKULASI_GAS_MAX_ROWS) : [];
+  const peminjamanRows = flattenWebLoansForGas(peminjaman);
+  const settings = dbData?.settings || {};
+
+  const enrichedLoans = peminjaman.map((loan: any) => ({
+    ...loan,
+    ID_PEMINJAMAN: loan.nomorPeminjaman || loan.id || '',
+    NOMOR_PEMINJAMAN: loan.nomorPeminjaman || loan.id || '',
+    ANGGOTA_ID: loan.anggotaId || '',
+    NOMOR_ANGGOTA: loan.nomorAnggota || '',
+    NIS_NIP: loan.nisNip || '',
+    NAMA_ANGGOTA: loan.namaAnggota || '',
+    KELAS: loan.kelas || '-',
+    TANGGAL_PINJAM: loan.tanggalPinjam || '',
+    TANGGAL_JATUH_TEMPO: loan.tanggalJatuhTempo || '',
+    STATUS: loan.status || 'AKTIF',
+    PETUGAS: loan.petugasNama || 'Petugas Web',
+    ITEMS: (Array.isArray(loan.items) ? loan.items : []).map((it: any) => ({
+      ...it,
+      ID_DETAIL: it.idDetail || '',
+      EKSEMPLAR_ID: it.eksemplarId || '',
+      BUKU_ID: it.bukuId || '',
+      BARCODE: it.barcode || '',
+      JUDUL: it.judul || '',
+      TANGGAL_PINJAM: it.tanggalPinjam || loan.tanggalPinjam || '',
+      TANGGAL_JATUH_TEMPO: it.tanggalJatuhTempo || loan.tanggalJatuhTempo || '',
+      TANGGAL_KEMBALI: it.tanggalKembali || '',
+      STATUS: it.status || 'DIPINJAM',
+      JUMLAH_PERPANJANGAN: Number(it.jumlahPerpanjangan || 0),
+      DENDA: Number(it.denda || 0),
+    })),
+  }));
+
+  const enrichedReturns = pengembalian.map((ret: any) => ({
+    ...ret,
+    ID_PENGEMBALIAN: ret.nomorPengembalian || ret.id || '',
+    ID_PEMINJAMAN: ret.peminjamanId || '',
+    BARCODE: ret.barcode || '',
+    JUDUL: ret.judulBuku || '',
+    NAMA_ANGGOTA: ret.namaAnggota || '',
+    TANGGAL_KEMBALI: ret.tanggalKembali || '',
+    KETERLAMBATAN_HARI: Number(ret.keterlambatanHari || 0),
+    TOTAL_DENDA: Number(ret.totalDenda || 0),
+    KONDISI_BUKU: ret.kondisiBuku || 'BAIK',
+    STATUS_DENDA: ret.statusDenda || 'TIDAK ADA',
+    PETUGAS: ret.petugasNama || 'Petugas Web',
+  }));
+
+  const enrichedFines = denda.map((f: any) => ({
+    ...f,
+    ID_DENDA: f.nomorDenda || f.id || '',
+    ID_PEMINJAMAN: f.peminjamanId || '',
+    NAMA_ANGGOTA: f.namaAnggota || '',
+    JENIS_DENDA: f.jenisDenda || 'KETERLAMBATAN',
+    JUMLAH_HARI: Number(f.jumlahHari || 0),
+    BESAR_DENDA: Number(f.besarDenda || 0),
+    DENDA_DIBAYAR: Number(f.dendaDibayar || 0),
+    SISA_DENDA: Number(f.sisaDenda || 0),
+    STATUS: f.status || 'BELUM LUNAS',
+    TANGGAL_DENDA: f.tanggalDenda || '',
+    TANGGAL_BAYAR: f.tanggalBayar || '',
+  }));
+
+  const rules = {
+    namaPerpustakaan: settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus',
+    namaSekolah: settings.namaSekolah || 'SMA Negeri 1 Kudus',
+    npp: settings.npp || '3319021E2000006',
+    npsn: settings.npsn || '20317494',
+    maksimalBukuPinjam: Number(settings.maksimalBukuPinjam || 3),
+    lamaPeminjamanHari: Number(settings.lamaPeminjamanHari || 7),
+    tarifDendaPerHari: Number(settings.tarifDendaPerHari || 1000),
+    toleransiKeterlambatanHari: Number(settings.toleransiKeterlambatanHari || 0),
+    maksimalPerpanjangan: Number(settings.maksimalPerpanjangan || 1),
+    dendaBukuRusak: Number(settings.dendaBukuRusak || 25000),
+    dendaBukuHilang: Number(settings.dendaBukuHilang || 75000),
+  };
+
+  const payload: Record<string, any> = {
+    success: true,
+    ok: true,
+    source: 'SIPERPUS_WEB_SIRKULASI',
+    app: 'SIPERPUS_SMASA_KUDUS',
+    school: rules.namaPerpustakaan,
+    npp: rules.npp,
+    npsn: rules.npsn,
+    timestamp: new Date().toISOString(),
+    counts: {
+      peminjaman: peminjaman.length,
+      peminjamanRows: peminjamanRows.length,
+      pengembalian: pengembalian.length,
+      denda: denda.length,
+      anggota: Array.isArray(dbData?.anggota) ? dbData.anggota.length : 0,
+      buku: Array.isArray(dbData?.buku) ? dbData.buku.length : 0,
+      eksemplar: Array.isArray(dbData?.eksemplar) ? dbData.eksemplar.length : 0,
+    },
+    rules,
+    settings: rules,
+    peminjaman: enrichedLoans,
+    peminjamanRows,
+    pengembalian: enrichedReturns,
+    denda: enrichedFines,
+  };
+
+  if (includeMaster) {
+    const pengarangMap = new Map<string, string>(
+      (Array.isArray(dbData?.pengarang) ? dbData.pengarang : []).map((p: any) => [String(p?.id || ''), String(p?.nama || '')])
+    );
+    const penerbitMap = new Map<string, string>(
+      (Array.isArray(dbData?.penerbit) ? dbData.penerbit : []).map((p: any) => [String(p?.id || ''), String(p?.nama || '')])
+    );
+    const kategoriMap = new Map<string, string>(
+      (Array.isArray(dbData?.kategori) ? dbData.kategori : []).map((k: any) => [String(k?.id || ''), String(k?.nama || '')])
+    );
+    const rakMap = new Map<string, string>(
+      (Array.isArray(dbData?.rak) ? dbData.rak : []).map((r: any) => [String(r?.id || ''), String(r?.nama || r?.kode || r?.id || '')])
+    );
+    const bukuMap = new Map<string, any>(
+      (Array.isArray(dbData?.buku) ? dbData.buku : []).map((b: any) => [String(b?.id || ''), b])
+    );
+
+    const anggotaList = (Array.isArray(dbData?.anggota) ? dbData.anggota : []).slice(0, 3000).map((a: any) => ({
+      id: a.id || '',
+      nomorAnggota: a.nomorAnggota || '',
+      nisNip: a.nisNip || '',
+      nisn: a.nisn || '',
+      nama: a.nama || '',
+      jenisAnggota: a.jenisAnggota || 'Siswa',
+      kelas: a.kelas || '-',
+      noHp: a.noHp || '',
+      status: a.status || 'AKTIF',
+      // Uppercase compatibility for SIPERPUS_GAS_SIRKULASI
+      ID_ANGGOTA: a.id || '',
+      NOMOR_ANGGOTA: a.nomorAnggota || '',
+      NIS_NIP: a.nisNip || '',
+      NISN: a.nisn || '',
+      NAMA: a.nama || '',
+      JENIS_ANGGOTA: a.jenisAnggota || 'Siswa',
+      KELAS: a.kelas || '-',
+      NO_HP: a.noHp || '',
+      STATUS: a.status || 'AKTIF',
+    }));
+
+    const bukuList = (Array.isArray(dbData?.buku) ? dbData.buku : []).slice(0, 4000).map((b: any) => {
+      const pengarangNama = pengarangMap.get(String(b.pengarangId || '')) || '-';
+      const penerbitNama = penerbitMap.get(String(b.penerbitId || '')) || '-';
+      const kategoriNama = kategoriMap.get(String(b.kategoriId || '')) || '-';
+      return {
+        id: b.id || '',
+        judul: b.judul || '',
+        isbn: b.isbn || '',
+        klasifikasiDdc: b.klasifikasiDdc || '',
+        pengarang: pengarangNama,
+        penerbit: penerbitNama,
+        kategori: kategoriNama,
+        tahunTerbit: b.tahunTerbit || '',
+        ID_BUKU: b.id || '',
+        JUDUL: b.judul || '',
+        ISBN: b.isbn || '',
+        DDC: b.klasifikasiDdc || '',
+        PENGARANG: pengarangNama,
+        PENERBIT: penerbitNama,
+        KATEGORI: kategoriNama,
+        TAHUN_TERBIT: b.tahunTerbit || '',
+      };
+    });
+
+    const eksemplarList = (Array.isArray(dbData?.eksemplar) ? dbData.eksemplar : []).slice(0, 6000).map((e: any) => {
+      const b = bukuMap.get(String(e.bukuId || '')) || {};
+      const pengarangNama = pengarangMap.get(String(b.pengarangId || '')) || '-';
+      const kategoriNama = kategoriMap.get(String(b.kategoriId || '')) || '-';
+      const rakNama = rakMap.get(String(e.rakId || '')) || e.rakId || '-';
+      return {
+        id: e.id || '',
+        bukuId: e.bukuId || '',
+        judul: b.judul || '',
+        pengarang: pengarangNama,
+        isbn: b.isbn || '',
+        kategori: kategoriNama,
+        nomorInduk: e.nomorInduk || '',
+        barcode: e.barcode || '',
+        rakId: e.rakId || '',
+        rak: rakNama,
+        kondisi: e.kondisi || 'BAIK',
+        status: e.status || 'TERSEDIA',
+        // Uppercase compatibility for SIPERPUS_GAS_SIRKULASI
+        ID_EKSEMPLAR: e.id || '',
+        ID_BUKU: e.bukuId || '',
+        JUDUL: b.judul || '',
+        PENGARANG: pengarangNama,
+        ISBN: b.isbn || '',
+        KATEGORI: kategoriNama,
+        NOMOR_INDUK: e.nomorInduk || '',
+        BARCODE: e.barcode || '',
+        RAK: rakNama,
+        KONDISI: e.kondisi || 'BAIK',
+        STATUS: e.status || 'TERSEDIA',
+      };
+    });
+
+    payload.anggota = anggotaList;
+    payload.buku = bukuList;
+    payload.eksemplar = eksemplarList;
+    payload.master = {
+      anggota: anggotaList,
+      buku: bukuList,
+      eksemplar: eksemplarList,
+    };
+  }
+
+  return payload;
+}
+
+function mergeGasSirkulasiIntoServerDb(incomingPayload: any): {
+  loansAdded: number;
+  loansUpdated: number;
+  returnsAdded: number;
+  finesAdded: number;
+  finesUpdated: number;
+  eksemplarReconciled: number;
+  changed: boolean;
+} {
+  const result = {
+    loansAdded: 0,
+    loansUpdated: 0,
+    returnsAdded: 0,
+    finesAdded: 0,
+    finesUpdated: 0,
+    eksemplarReconciled: 0,
+    changed: false,
+  };
+  if (!incomingPayload || typeof incomingPayload !== 'object') return result;
+
+  const dbData = readDatabase();
+  if (!dbData || typeof dbData !== 'object') return result;
+
+  const dataNode =
+    incomingPayload.data && typeof incomingPayload.data === 'object' && !Array.isArray(incomingPayload.data)
+      ? incomingPayload.data
+      : incomingPayload;
+
+  const rawLoans: any[] =
+    (Array.isArray(dataNode.peminjaman) && dataNode.peminjaman) ||
+    (Array.isArray(dataNode.PEMINJAMAN) && dataNode.PEMINJAMAN) ||
+    (Array.isArray(dataNode.peminjamanRows) && dataNode.peminjamanRows) ||
+    (Array.isArray(dataNode.loans) && dataNode.loans) ||
+    (Array.isArray(dataNode.sirkulasi) && dataNode.sirkulasi) ||
+    (Array.isArray(dataNode.transactions) && dataNode.transactions) ||
+    (Array.isArray(incomingPayload.peminjaman) && incomingPayload.peminjaman) ||
+    (Array.isArray(incomingPayload.PEMINJAMAN) && incomingPayload.PEMINJAMAN) ||
+    (Array.isArray(incomingPayload.loans) && incomingPayload.loans) ||
+    [];
+
+  const rawReturns: any[] =
+    (Array.isArray(dataNode.pengembalian) && dataNode.pengembalian) ||
+    (Array.isArray(dataNode.PENGEMBALIAN) && dataNode.PENGEMBALIAN) ||
+    (Array.isArray(dataNode.returns) && dataNode.returns) ||
+    (Array.isArray(incomingPayload.pengembalian) && incomingPayload.pengembalian) ||
+    (Array.isArray(incomingPayload.PENGEMBALIAN) && incomingPayload.PENGEMBALIAN) ||
+    [];
+
+  const rawFines: any[] =
+    (Array.isArray(dataNode.denda) && dataNode.denda) ||
+    (Array.isArray(dataNode.DENDA) && dataNode.DENDA) ||
+    (Array.isArray(dataNode.fines) && dataNode.fines) ||
+    (Array.isArray(incomingPayload.denda) && incomingPayload.denda) ||
+    (Array.isArray(incomingPayload.DENDA) && incomingPayload.DENDA) ||
+    [];
+
+  const existingLoans: any[] = Array.isArray(dbData.peminjaman) ? [...dbData.peminjaman] : [];
+  const existingReturns: any[] = Array.isArray(dbData.pengembalian) ? [...dbData.pengembalian] : [];
+  const existingFines: any[] = Array.isArray(dbData.denda) ? [...dbData.denda] : [];
+  const members: any[] = Array.isArray(dbData.anggota) ? dbData.anggota : [];
+  const books: any[] = Array.isArray(dbData.buku) ? dbData.buku : [];
+  const exemplars: any[] = Array.isArray(dbData.eksemplar) ? [...dbData.eksemplar] : [];
+
+  const today = new Date().toISOString().slice(0, 10);
+
+  const findMember = (raw: any) => {
+    const idS = cleanExternalField(raw?.anggotaId || raw?.ANGGOTA_ID || raw?.ID_ANGGOTA, 64).toLowerCase();
+    const noS = cleanExternalField(
+      raw?.nomorAnggota || raw?.NOMOR_ANGGOTA || raw?.noAnggota || raw?.nisNip || raw?.NIS_NIP || raw?.nis,
+      64
+    ).toLowerCase();
+    const nameS = cleanExternalField(
+      raw?.namaAnggota || raw?.NAMA_ANGGOTA || raw?.namaPeminjam || raw?.nama || raw?.NAMA,
+      120
+    ).toLowerCase();
+    return members.find(
+      (m) =>
+        (idS && String(m.id || '').toLowerCase() === idS) ||
+        (noS &&
+          (String(m.nomorAnggota || '').toLowerCase() === noS ||
+            String(m.nisNip || '').toLowerCase() === noS ||
+            String(m.nisn || '').toLowerCase() === noS)) ||
+        (nameS && String(m.nama || '').toLowerCase() === nameS)
+    );
+  };
+
+  const findExemplar = (raw: any) => {
+    const exId = cleanExternalField(raw?.eksemplarId || raw?.EKSEMPLAR_ID || raw?.ID_EKSEMPLAR, 64).toLowerCase();
+    const bc = cleanExternalField(
+      raw?.barcode || raw?.BARCODE || raw?.kodeBarcode || raw?.nomorInduk || raw?.NOMOR_INDUK,
+      80
+    ).toLowerCase();
+    return exemplars.find(
+      (e) =>
+        (exId && String(e.id || '').toLowerCase() === exId) ||
+        (bc &&
+          (String(e.barcode || '').toLowerCase() === bc ||
+            String(e.nomorInduk || '').toLowerCase() === bc))
+    );
+  };
+
+  const loanIndexByKey = new Map<string, number>();
+  existingLoans.forEach((l, idx) => {
+    if (l?.id) loanIndexByKey.set(String(l.id).toLowerCase(), idx);
+    if (l?.nomorPeminjaman) loanIndexByKey.set(String(l.nomorPeminjaman).toLowerCase(), idx);
+  });
+
+  // 1. Merge Loans (supports nested items[]/ITEMS[] and flat GAS rows, camelCase & UPPERCASE)
+  for (const raw of rawLoans.slice(0, SIRKULASI_GAS_MAX_ROWS)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const nomorPeminjaman = cleanExternalField(
+      raw.nomorPeminjaman ||
+        raw.NOMOR_PEMINJAMAN ||
+        raw.ID_PEMINJAMAN ||
+        raw.id ||
+        raw.kodeTransaksi ||
+        raw.idPeminjaman ||
+        raw.noTransaksi,
+      64
+    );
+    if (!nomorPeminjaman) continue;
+
+    const matchedMember = findMember(raw);
+    const tanggalPinjam = normalizeSirkulasiIsoDate(
+      raw.tanggalPinjam || raw.TANGGAL_PINJAM || raw.tglPinjam,
+      today
+    );
+    const tanggalJatuhTempo = normalizeSirkulasiIsoDate(
+      raw.tanggalJatuhTempo || raw.TANGGAL_JATUH_TEMPO || raw.jatuhTempo || raw.tglJatuhTempo,
+      tanggalPinjam
+    );
+
+    const incomingItemsRaw: any[] =
+      Array.isArray(raw.items) && raw.items.length > 0
+        ? raw.items
+        : Array.isArray(raw.ITEMS) && raw.ITEMS.length > 0
+        ? raw.ITEMS
+        : [raw];
+    const normalizedItems = incomingItemsRaw
+      .map((it: any, idx: number) => {
+        const matchedEx = findExemplar(it);
+        const rawJudul = cleanExternalField(it.judul || it.JUDUL || it.judulBuku || it.JUDUL_BUKU, 240);
+        const matchedBook =
+          books.find((b) => b.id === (it.bukuId || it.BUKU_ID || matchedEx?.bukuId)) ||
+          books.find((b) => String(b.judul || '').toLowerCase() === rawJudul.toLowerCase());
+        const barcode = cleanExternalField(it.barcode || it.BARCODE || it.kodeBarcode || matchedEx?.barcode, 80);
+        const judul = cleanExternalField(rawJudul || matchedBook?.judul, 240);
+        if (!barcode && !judul) return null;
+        const status = normalizeLoanItemStatus(it.status || it.STATUS || raw.statusItem || raw.status || raw.STATUS);
+        const itemTglPinjam = normalizeSirkulasiIsoDate(
+          it.tanggalPinjam || it.TANGGAL_PINJAM || raw.tanggalPinjam || raw.TANGGAL_PINJAM,
+          tanggalPinjam
+        );
+        const itemJatuhTempo = normalizeSirkulasiIsoDate(
+          it.tanggalJatuhTempo || it.TANGGAL_JATUH_TEMPO || raw.tanggalJatuhTempo || raw.TANGGAL_JATUH_TEMPO,
+          tanggalJatuhTempo
+        );
+        const itemTglKembali = normalizeSirkulasiIsoDate(
+          it.tanggalKembali || it.TANGGAL_KEMBALI || raw.tanggalKembali || raw.TANGGAL_KEMBALI,
+          ''
+        );
+        return {
+          idDetail: cleanExternalField(it.idDetail || it.ID_DETAIL || `${nomorPeminjaman}-IT-${idx + 1}`, 80),
+          eksemplarId: cleanExternalField(
+            it.eksemplarId || it.EKSEMPLAR_ID || matchedEx?.id || `GAS-EXP-${barcode || idx + 1}`,
+            80
+          ),
+          bukuId: cleanExternalField(it.bukuId || it.BUKU_ID || matchedEx?.bukuId || matchedBook?.id || '', 80),
+          judul: judul || 'Koleksi Perpustakaan',
+          barcode: barcode || '-',
+          tanggalPinjam: itemTglPinjam,
+          tanggalJatuhTempo: itemJatuhTempo,
+          ...(itemTglKembali ? { tanggalKembali: itemTglKembali } : {}),
+          status,
+          jumlahPerpanjangan: normalizeNonNegativeInt(
+            it.jumlahPerpanjangan ?? it.JUMLAH_PERPANJANGAN ?? raw.jumlahPerpanjangan ?? raw.JUMLAH_PERPANJANGAN,
+            0
+          ),
+          denda: normalizeNonNegativeInt(it.denda ?? it.DENDA ?? raw.denda ?? raw.DENDA, 0),
+          ...(it.catatan || it.CATATAN || raw.catatan || raw.CATATAN
+            ? { catatan: cleanExternalField(it.catatan || it.CATATAN || raw.catatan || raw.CATATAN, 240) }
+            : {}),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    if (normalizedItems.length === 0) continue;
+
+    const key = nomorPeminjaman.toLowerCase();
+    const existingIdx = loanIndexByKey.get(key);
+
+    if (existingIdx !== undefined) {
+      const target = { ...existingLoans[existingIdx] };
+      const targetItems: any[] = Array.isArray(target.items) ? target.items.map((x: any) => ({ ...x })) : [];
+      let loanChanged = false;
+
+      for (const incItem of normalizedItems) {
+        const itemIdx = targetItems.findIndex(
+          (ti) =>
+            (incItem.idDetail && ti.idDetail === incItem.idDetail) ||
+            (incItem.barcode && incItem.barcode !== '-' && String(ti.barcode || '').toLowerCase() === incItem.barcode.toLowerCase()) ||
+            (incItem.eksemplarId && ti.eksemplarId === incItem.eksemplarId)
+        );
+        if (itemIdx >= 0) {
+          const cur = targetItems[itemIdx];
+          const curTerminal = cur.status === 'KEMBALI' || cur.status === 'HILANG';
+          const incTerminal = incItem.status === 'KEMBALI' || incItem.status === 'HILANG';
+          const nextStatus = incTerminal ? incItem.status : curTerminal ? cur.status : incItem.status;
+          const nextDue =
+            incItem.tanggalJatuhTempo && incItem.tanggalJatuhTempo > (cur.tanggalJatuhTempo || '')
+              ? incItem.tanggalJatuhTempo
+              : cur.tanggalJatuhTempo;
+          const nextRenew = Math.max(Number(cur.jumlahPerpanjangan || 0), Number(incItem.jumlahPerpanjangan || 0));
+          const nextReturnDate = incItem.tanggalKembali || cur.tanggalKembali;
+          const nextFine = Math.max(Number(cur.denda || 0), Number(incItem.denda || 0));
+
+          if (
+            nextStatus !== cur.status ||
+            nextDue !== cur.tanggalJatuhTempo ||
+            nextRenew !== Number(cur.jumlahPerpanjangan || 0) ||
+            nextReturnDate !== cur.tanggalKembali ||
+            nextFine !== Number(cur.denda || 0)
+          ) {
+            targetItems[itemIdx] = {
+              ...cur,
+              status: nextStatus,
+              tanggalJatuhTempo: nextDue,
+              jumlahPerpanjangan: nextRenew,
+              ...(nextReturnDate ? { tanggalKembali: nextReturnDate } : {}),
+              denda: nextFine,
+            };
+            loanChanged = true;
+          }
+        } else {
+          targetItems.push(incItem);
+          loanChanged = true;
+        }
+      }
+
+      const allDone = targetItems.length > 0 && targetItems.every((i) => i.status === 'KEMBALI' || i.status === 'HILANG');
+      const hasOverdue = targetItems.some((i) => i.status === 'TERLAMBAT' || (i.status === 'DIPINJAM' && i.tanggalJatuhTempo < today));
+      const nextLoanStatus = allDone ? 'SELESAI' : hasOverdue ? 'TERLAMBAT' : 'AKTIF';
+
+      if (loanChanged || target.status !== nextLoanStatus || target.jumlahBuku !== targetItems.length) {
+        target.items = targetItems;
+        target.jumlahBuku = targetItems.length;
+        target.status = nextLoanStatus;
+        existingLoans[existingIdx] = target;
+        result.loansUpdated += 1;
+        result.changed = true;
+      }
+    } else {
+      const allDone = normalizedItems.every((i) => i.status === 'KEMBALI' || i.status === 'HILANG');
+      const hasOverdue = normalizedItems.some((i) => i.status === 'TERLAMBAT' || (i.status === 'DIPINJAM' && i.tanggalJatuhTempo < today));
+      const newLoan = {
+        id: nomorPeminjaman,
+        nomorPeminjaman,
+        anggotaId: cleanExternalField(raw.anggotaId || raw.ANGGOTA_ID || matchedMember?.id || `GAS-AGT-${nomorPeminjaman}`, 80),
+        namaAnggota: cleanExternalField(raw.namaAnggota || raw.NAMA_ANGGOTA || raw.namaPeminjam || matchedMember?.nama || 'Anggota GAS', 140),
+        nomorAnggota: cleanExternalField(raw.nomorAnggota || raw.NOMOR_ANGGOTA || raw.noAnggota || matchedMember?.nomorAnggota || '-', 64),
+        nisNip: cleanExternalField(raw.nisNip || raw.NIS_NIP || raw.nis || matchedMember?.nisNip || '-', 64),
+        kelas: cleanExternalField(raw.kelas || raw.KELAS || matchedMember?.kelas || '-', 64),
+        tanggalPinjam,
+        tanggalJatuhTempo,
+        jumlahBuku: normalizedItems.length,
+        status: allDone ? 'SELESAI' : hasOverdue ? 'TERLAMBAT' : 'AKTIF',
+        petugasId: cleanExternalField(raw.petugasId || 'GAS-SYNC', 64),
+        petugasNama: cleanExternalField(raw.petugasNama || raw.PETUGAS || raw.petugas || 'Sinkron GAS Sirkulasi', 100),
+        ...(raw.catatan || raw.CATATAN ? { catatan: cleanExternalField(raw.catatan || raw.CATATAN, 240) } : {}),
+        items: normalizedItems,
+        createdAt: cleanExternalField(raw.createdAt || raw.CREATED_AT || `${tanggalPinjam}T08:00:00.000Z`, 64),
+      };
+      existingLoans.unshift(newLoan);
+      loanIndexByKey.clear();
+      existingLoans.forEach((l, idx) => {
+        if (l?.id) loanIndexByKey.set(String(l.id).toLowerCase(), idx);
+        if (l?.nomorPeminjaman) loanIndexByKey.set(String(l.nomorPeminjaman).toLowerCase(), idx);
+      });
+      result.loansAdded += 1;
+      result.changed = true;
+    }
+  }
+
+  // 2. Merge Returns
+  const returnKeys = new Set<string>();
+  existingReturns.forEach((r) => {
+    if (r?.id) returnKeys.add(String(r.id).toLowerCase());
+    if (r?.nomorPengembalian) returnKeys.add(String(r.nomorPengembalian).toLowerCase());
+    returnKeys.add(`${String(r?.peminjamanId || '').toLowerCase()}|${String(r?.barcode || '').toLowerCase()}|${String(r?.tanggalKembali || '')}`);
+  });
+
+  for (const raw of rawReturns.slice(0, SIRKULASI_GAS_MAX_ROWS)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const nomorPengembalian = cleanExternalField(raw.nomorPengembalian || raw.ID_PENGEMBALIAN || raw.id || raw.idPengembalian, 64);
+    const peminjamanId = cleanExternalField(raw.peminjamanId || raw.ID_PEMINJAMAN || raw.nomorPeminjaman, 64);
+    const matchedEx = findExemplar(raw);
+    const barcode = cleanExternalField(raw.barcode || raw.BARCODE || matchedEx?.barcode, 80);
+    const tanggalKembali = normalizeSirkulasiIsoDate(raw.tanggalKembali || raw.TANGGAL_KEMBALI || raw.tglKembali, today);
+    if (!nomorPengembalian && !peminjamanId) continue;
+
+    const fp = `${peminjamanId.toLowerCase()}|${barcode.toLowerCase()}|${tanggalKembali}`;
+    if ((nomorPengembalian && returnKeys.has(nomorPengembalian.toLowerCase())) || returnKeys.has(fp)) {
+      continue;
+    }
+
+    const matchedMember = findMember(raw);
+    const dendaTerlambat = normalizeNonNegativeInt(raw.dendaTerlambat ?? raw.DENDA_TERLAMBAT, 0);
+    const dendaKerusakan = normalizeNonNegativeInt(raw.dendaKerusakan ?? raw.DENDA_KERUSAKAN, 0);
+    const totalDenda = normalizeNonNegativeInt(raw.totalDenda ?? raw.TOTAL_DENDA ?? raw.denda ?? raw.DENDA, dendaTerlambat + dendaKerusakan);
+    const newRet = {
+      id: nomorPengembalian || `KB-GAS-${Date.now()}-${result.returnsAdded + 1}`,
+      nomorPengembalian: nomorPengembalian || `KB-GAS-${Date.now()}-${result.returnsAdded + 1}`,
+      peminjamanId: peminjamanId || '-',
+      eksemplarId: cleanExternalField(raw.eksemplarId || raw.EKSEMPLAR_ID || matchedEx?.id || '', 80),
+      barcode: barcode || '-',
+      judulBuku: cleanExternalField(raw.judulBuku || raw.JUDUL || raw.judul || 'Koleksi Perpustakaan', 240),
+      anggotaId: cleanExternalField(raw.anggotaId || raw.ANGGOTA_ID || matchedMember?.id || '', 80),
+      namaAnggota: cleanExternalField(raw.namaAnggota || raw.NAMA_ANGGOTA || matchedMember?.nama || 'Anggota GAS', 140),
+      tanggalKembali,
+      keterlambatanHari: normalizeNonNegativeInt(raw.keterlambatanHari ?? raw.KETERLAMBATAN_HARI ?? raw.terlambatHari, 0),
+      dendaTerlambat,
+      dendaKerusakan,
+      totalDenda,
+      statusDenda:
+        totalDenda <= 0
+          ? 'TIDAK ADA'
+          : String(raw.statusDenda || raw.STATUS_DENDA || '').toUpperCase() === 'LUNAS'
+          ? 'LUNAS'
+          : 'BELUM LUNAS',
+      petugasId: cleanExternalField(raw.petugasId || 'GAS-SYNC', 64),
+      petugasNama: cleanExternalField(raw.petugasNama || raw.PETUGAS || raw.petugas || 'Sinkron GAS Sirkulasi', 100),
+      kondisiBuku: normalizeKondisiBuku(raw.kondisiBuku || raw.KONDISI_BUKU),
+      ...(raw.catatan || raw.CATATAN ? { catatan: cleanExternalField(raw.catatan || raw.CATATAN, 240) } : {}),
+      createdAt: cleanExternalField(raw.createdAt || raw.CREATED_AT || `${tanggalKembali}T09:00:00.000Z`, 64),
+    };
+    existingReturns.unshift(newRet);
+    returnKeys.add(newRet.id.toLowerCase());
+    returnKeys.add(fp);
+    result.returnsAdded += 1;
+    result.changed = true;
+  }
+
+  // 3. Merge Fines
+  const fineIdxByKey = new Map<string, number>();
+  existingFines.forEach((f, idx) => {
+    if (f?.id) fineIdxByKey.set(String(f.id).toLowerCase(), idx);
+    if (f?.nomorDenda) fineIdxByKey.set(String(f.nomorDenda).toLowerCase(), idx);
+  });
+
+  for (const raw of rawFines.slice(0, SIRKULASI_GAS_MAX_ROWS)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const nomorDenda = cleanExternalField(raw.nomorDenda || raw.ID_DENDA || raw.id || raw.idDenda, 64);
+    if (!nomorDenda) continue;
+
+    const besarDenda = normalizeNonNegativeInt(raw.besarDenda ?? raw.BESAR_DENDA ?? raw.totalDenda ?? raw.jumlah, 0);
+    const dendaDibayar = Math.min(besarDenda, normalizeNonNegativeInt(raw.dendaDibayar ?? raw.DENDA_DIBAYAR ?? raw.dibayar, 0));
+    const sisaDenda = Math.max(0, besarDenda - dendaDibayar);
+    const status = normalizeFineStatus(raw.status || raw.STATUS, sisaDenda);
+    const tanggalBayar = normalizeSirkulasiIsoDate(raw.tanggalBayar || raw.TANGGAL_BAYAR, '');
+
+    const key = nomorDenda.toLowerCase();
+    const existingIdx = fineIdxByKey.get(key);
+    if (existingIdx !== undefined) {
+      const cur = existingFines[existingIdx];
+      const nextPaid = Math.max(Number(cur.dendaDibayar || 0), dendaDibayar);
+      const nextTotal = Math.max(Number(cur.besarDenda || 0), besarDenda);
+      const nextSisa = Math.max(0, nextTotal - nextPaid);
+      const nextStatus = cur.status === 'LUNAS' || status === 'LUNAS' || nextSisa <= 0 ? 'LUNAS' : nextPaid > 0 ? 'SEBAGIAN' : 'BELUM LUNAS';
+      if (nextPaid !== cur.dendaDibayar || nextStatus !== cur.status) {
+        existingFines[existingIdx] = {
+          ...cur,
+          besarDenda: nextTotal,
+          dendaDibayar: nextStatus === 'LUNAS' ? nextTotal : nextPaid,
+          sisaDenda: nextStatus === 'LUNAS' ? 0 : nextSisa,
+          status: nextStatus,
+          ...(tanggalBayar || cur.tanggalBayar ? { tanggalBayar: tanggalBayar || cur.tanggalBayar } : {}),
+        };
+        result.finesUpdated += 1;
+        result.changed = true;
+      }
+    } else {
+      const matchedMember = findMember(raw);
+      const newFine = {
+        id: nomorDenda,
+        nomorDenda,
+        peminjamanId: cleanExternalField(raw.peminjamanId || raw.ID_PEMINJAMAN || raw.nomorPeminjaman || '-', 64),
+        ...(raw.pengembalianId || raw.ID_PENGEMBALIAN
+          ? { pengembalianId: cleanExternalField(raw.pengembalianId || raw.ID_PENGEMBALIAN, 64) }
+          : {}),
+        anggotaId: cleanExternalField(raw.anggotaId || raw.ANGGOTA_ID || matchedMember?.id || '', 80),
+        namaAnggota: cleanExternalField(raw.namaAnggota || raw.NAMA_ANGGOTA || matchedMember?.nama || 'Anggota GAS', 140),
+        jenisDenda: normalizeFineType(raw.jenisDenda || raw.JENIS_DENDA),
+        jumlahHari: normalizeNonNegativeInt(raw.jumlahHari ?? raw.JUMLAH_HARI ?? raw.keterlambatanHari, 0),
+        besarDenda,
+        dendaDibayar: status === 'LUNAS' ? besarDenda : dendaDibayar,
+        sisaDenda: status === 'LUNAS' ? 0 : sisaDenda,
+        status,
+        tanggalDenda: normalizeSirkulasiIsoDate(raw.tanggalDenda || raw.TANGGAL_DENDA, today),
+        ...(tanggalBayar ? { tanggalBayar } : {}),
+        petugasId: cleanExternalField(raw.petugasId || 'GAS-SYNC', 64),
+        petugasNama: cleanExternalField(raw.petugasNama || raw.PETUGAS || raw.petugas || 'Sinkron GAS Sirkulasi', 100),
+        ...(raw.keterangan || raw.KETERANGAN ? { keterangan: cleanExternalField(raw.keterangan || raw.KETERANGAN, 240) } : {}),
+      };
+      existingFines.unshift(newFine);
+      fineIdxByKey.clear();
+      existingFines.forEach((f, idx) => {
+        if (f?.id) fineIdxByKey.set(String(f.id).toLowerCase(), idx);
+        if (f?.nomorDenda) fineIdxByKey.set(String(f.nomorDenda).toLowerCase(), idx);
+      });
+      result.finesAdded += 1;
+      result.changed = true;
+    }
+  }
+
+  // 4. Reconcile Eksemplar statuses based on active/lost loan items when circulation changed
+  if (result.changed && exemplars.length > 0) {
+    const activeBorrowedBarcodes = new Set<string>();
+    const activeBorrowedIds = new Set<string>();
+    const lostBarcodes = new Set<string>();
+    const lostIds = new Set<string>();
+
+    for (const loan of existingLoans) {
+      for (const it of Array.isArray(loan?.items) ? loan.items : []) {
+        const bc = String(it?.barcode || '').toLowerCase();
+        const exId = String(it?.eksemplarId || '').toLowerCase();
+        if (it?.status === 'DIPINJAM' || it?.status === 'TERLAMBAT') {
+          if (bc && bc !== '-') activeBorrowedBarcodes.add(bc);
+          if (exId) activeBorrowedIds.add(exId);
+        } else if (it?.status === 'HILANG') {
+          if (bc && bc !== '-') lostBarcodes.add(bc);
+          if (exId) lostIds.add(exId);
+        }
+      }
+    }
+
+    for (let i = 0; i < exemplars.length; i++) {
+      const ex = exemplars[i];
+      const bc = String(ex?.barcode || '').toLowerCase();
+      const exId = String(ex?.id || '').toLowerCase();
+      const isBorrowed = (bc && activeBorrowedBarcodes.has(bc)) || (exId && activeBorrowedIds.has(exId));
+      const isLost = (bc && lostBarcodes.has(bc)) || (exId && lostIds.has(exId));
+
+      if (isBorrowed && ex.status !== 'DIPINJAM') {
+        exemplars[i] = { ...ex, status: 'DIPINJAM' };
+        result.eksemplarReconciled += 1;
+      } else if (!isBorrowed && isLost && ex.status !== 'HILANG') {
+        exemplars[i] = { ...ex, status: 'HILANG' };
+        result.eksemplarReconciled += 1;
+      } else if (!isBorrowed && !isLost && ex.status === 'DIPINJAM') {
+        exemplars[i] = { ...ex, status: 'TERSEDIA' };
+        result.eksemplarReconciled += 1;
+      }
+    }
+
+    dbData.peminjaman = existingLoans;
+    dbData.pengembalian = existingReturns;
+    dbData.denda = existingFines;
+    dbData.eksemplar = exemplars;
+    writeDatabase(dbData, false);
+    broadcastDatabaseUpdate(
+      'sirkulasi-gas-sync',
+      `SIRKULASI_GAS_${result.loansAdded}_${result.loansUpdated}_${result.returnsAdded}`
+    );
+  }
+
+  return result;
+}
+
+async function fetchSirkulasiGasJsonGet(
+  baseUrl: string,
+  params: Record<string, string>
+): Promise<{ parsed: any; rawText: string; finalHost: string }> {
+  const urlObj = new URL(baseUrl);
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== '') urlObj.searchParams.set(k, v);
+  }
+  const { text, contentType, finalHost } = await fetchBukuTamuGasGet(urlObj.toString());
+  const trimmed = text.trim();
+  if (!trimmed || (!contentType.includes('json') && !trimmed.startsWith('{') && !trimmed.startsWith('['))) {
+    return { parsed: null, rawText: trimmed, finalHost };
+  }
+  try {
+    return { parsed: JSON.parse(trimmed), rawText: trimmed, finalHost };
+  } catch {
+    return { parsed: null, rawText: trimmed, finalHost };
+  }
+}
+
+async function fetchSirkulasiGasJsonPost(
+  baseUrl: string,
+  payloadObj: Record<string, unknown>
+): Promise<{ parsed: any; rawText: string; status: number }> {
+  const { text, status } = await fetchBukuTamuGasPost(baseUrl, payloadObj, 5 * 1024 * 1024);
+  const trimmed = text.trim();
+  try {
+    return { parsed: JSON.parse(trimmed), rawText: trimmed, status };
+  } catch {
+    return { parsed: null, rawText: trimmed, status };
+  }
+}
+
+// GET /api/sirkulasi-gas/ping - Test live connection to GAS Sirkulasi Web App
+app.get('/api/sirkulasi-gas/ping', async (req, res) => {
+  try {
+    const rawUrl = resolveConfiguredSirkulasiGasUrl(req.query.url);
+    const token = resolveConfiguredSirkulasiGasToken(req.query.token);
+    if (!rawUrl) {
+      return res.status(400).json({ ok: false, error: 'URL Google Apps Script Sirkulasi belum diatur.' });
+    }
+    const { parsed, finalHost } = await fetchSirkulasiGasJsonGet(rawUrl, {
+      action: 'ping',
+      ...(token ? { token } : {}),
+    });
+    if (parsed && (parsed.success === true || parsed.ok === true || parsed.app)) {
+      return res.json({
+        ok: true,
+        connected: true,
+        sourceHost: finalHost,
+        gasInfo: parsed,
+        message: `Terhubung ke ${parsed.app || 'GAS Sirkulasi'} (${parsed.school || 'Perpustakaan SMA Negeri 1 Kudus'}).`,
+        checkedAt: new Date().toISOString(),
+      });
+    }
+    return res.status(400).json({
+      ok: false,
+      connected: false,
+      error: parsed?.error || 'Apps Script merespons, namun bukan format JSON ping Sirkulasi.',
+    });
+  } catch (err: any) {
+    return res.status(err?.needsPublicAccess ? 403 : 400).json({
+      ok: false,
+      connected: false,
+      needsPublicAccess: Boolean(err?.needsPublicAccess),
+      error: err?.message || 'Gagal menghubungi Google Apps Script Sirkulasi.',
+    });
+  }
+});
+
+// GET /api/sirkulasi-gas/pull - Pull circulation changes from GAS Sirkulasi and merge into server DB
+app.get('/api/sirkulasi-gas/pull', async (req, res) => {
+  try {
+    const rawUrl = resolveConfiguredSirkulasiGasUrl(req.query.url);
+    const token = resolveConfiguredSirkulasiGasToken(req.query.token);
+    if (!rawUrl) {
+      return res.status(400).json({ ok: false, error: 'URL Google Apps Script Sirkulasi belum diatur.' });
+    }
+
+    const pullActions = ['pull_sirkulasi', 'pull', 'sync_pull', 'get_sirkulasi', 'export_sirkulasi'];
+    let remotePayload: any = null;
+    let lastError = '';
+    let finalHost = '';
+
+    for (const act of pullActions) {
+      try {
+        const resp = await fetchSirkulasiGasJsonGet(rawUrl, {
+          action: act,
+          ...(token ? { token } : {}),
+        });
+        finalHost = resp.finalHost;
+        if (resp.parsed && typeof resp.parsed === 'object') {
+          if (resp.parsed.success === false && String(resp.parsed.error || '').toLowerCase().includes('token')) {
+            return res.status(401).json({
+              ok: false,
+              tokenMismatch: true,
+              error: 'Sync Secret Token pada Web belum cocok dengan token di pengaturan GAS Sirkulasi.',
+            });
+          }
+          if (
+            Array.isArray(resp.parsed.peminjaman) ||
+            Array.isArray(resp.parsed.pengembalian) ||
+            Array.isArray(resp.parsed.denda) ||
+            Array.isArray(resp.parsed.loans) ||
+            Array.isArray(resp.parsed.data?.peminjaman) ||
+            resp.parsed.success === true
+          ) {
+            remotePayload = resp.parsed;
+            break;
+          }
+          if (resp.parsed.error) lastError = String(resp.parsed.error);
+        }
+      } catch (err: any) {
+        if (err?.needsPublicAccess) throw err;
+        lastError = err?.message || lastError;
+      }
+    }
+
+    if (!remotePayload) {
+      // Fallback: check ping so we can inform user clearly if GAS is online and expects WEB_SYNC_URL trigger
+      const pingCheck = await fetchSirkulasiGasJsonGet(rawUrl, { action: 'ping' }).catch(() => null);
+      if (pingCheck?.parsed?.success) {
+        return res.json({
+          ok: true,
+          gasOnline: true,
+          webhookRecommended: true,
+          sourceHost: pingCheck.finalHost,
+          gasInfo: pingCheck.parsed,
+          merged: {
+            loansAdded: 0,
+            loansUpdated: 0,
+            returnsAdded: 0,
+            finesAdded: 0,
+            finesUpdated: 0,
+            eksemplarReconciled: 0,
+            changed: false,
+          },
+          syncedAt: new Date().toISOString(),
+          message:
+            'GAS Sirkulasi aktif & terhubung! Untuk menarik transaksi dari Spreadsheet ke Web, pastikan WEB_SYNC_URL di pengaturan GAS diisi endpoint webhook Web ini lalu klik "Sinkron 2 Arah" di GAS.',
+        });
+      }
+      return res.status(400).json({
+        ok: false,
+        error: lastError || 'Gagal menarik data Sirkulasi dari Google Apps Script.',
+      });
+    }
+
+    const shouldMerge = req.query.merge !== '0' && req.query.merge !== 'false';
+    const merged = shouldMerge
+      ? mergeGasSirkulasiIntoServerDb(remotePayload)
+      : {
+          loansAdded: 0,
+          loansUpdated: 0,
+          returnsAdded: 0,
+          finesAdded: 0,
+          finesUpdated: 0,
+          eksemplarReconciled: 0,
+          changed: false,
+        };
+
+    return res.json({
+      ok: true,
+      sourceHost: finalHost,
+      merged,
+      syncedAt: new Date().toISOString(),
+      message: merged.changed
+        ? `Data Sirkulasi dari GAS berhasil digabungkan (+${merged.loansAdded} pinjam baru, ${merged.loansUpdated} diperbarui, +${merged.returnsAdded} kembali, +${merged.finesAdded} denda).`
+        : 'Terhubung ke GAS Sirkulasi. Seluruh transaksi sudah mutakhir.',
+    });
+  } catch (err: any) {
+    return res.status(err?.needsPublicAccess ? 403 : 400).json({
+      ok: false,
+      needsPublicAccess: Boolean(err?.needsPublicAccess),
+      error: err?.message || 'Gagal menarik data Sirkulasi dari Google Apps Script.',
+    });
+  }
+});
+
+// POST /api/sirkulasi-gas/push - Push web circulation (and optional master snapshot) to GAS Sirkulasi
+app.post('/api/sirkulasi-gas/push', async (req, res) => {
+  try {
+    const rawUrl = resolveConfiguredSirkulasiGasUrl(req.body?.url);
+    const token = resolveConfiguredSirkulasiGasToken(req.body?.token);
+    if (!rawUrl) {
+      return res.status(400).json({ ok: false, error: 'URL Google Apps Script Sirkulasi belum diatur.' });
+    }
+    const dbData = readDatabase();
+    if (!dbData) {
+      return res.status(404).json({ ok: false, error: 'Database server belum tersedia.' });
+    }
+
+    const includeMaster = req.body?.includeMaster !== false;
+    const baseExport = buildSirkulasiGasExportPayload(dbData, includeMaster);
+    const candidateActions = [
+      typeof req.body?.action === 'string' && req.body.action.trim() ? req.body.action.trim() : 'sync_from_web',
+      'SYNC_SIRKULASI',
+      'push_sirkulasi',
+    ];
+
+    let finalParsed: any = null;
+    let lastError = '';
+
+    for (const act of candidateActions) {
+      const payload = {
+        ...baseExport,
+        action: act,
+        ...(token ? { token } : {}),
+      };
+      const resp = await fetchSirkulasiGasJsonPost(rawUrl, payload);
+      if (resp.parsed && typeof resp.parsed === 'object') {
+        const errText = String(resp.parsed.error || '');
+        if (resp.parsed.success === false && errText.toLowerCase().includes('token')) {
+          return res.status(401).json({
+            ok: false,
+            tokenMismatch: true,
+            error: 'Sync Secret Token ditolak oleh GAS Sirkulasi. Samakan token di Pengaturan Web dan Pengaturan GAS.',
+          });
+        }
+        if (resp.parsed.success === true || resp.parsed.ok === true) {
+          finalParsed = resp.parsed;
+          break;
+        }
+        lastError = errText || lastError;
+        if (!errText.toLowerCase().includes('action tidak dikenali')) {
+          break;
+        }
+      } else {
+        finalParsed = { rawPreview: cleanExternalField(resp.rawText, 200) };
+        break;
+      }
+    }
+
+    if (!finalParsed) {
+      const pingCheck = await fetchSirkulasiGasJsonGet(rawUrl, { action: 'ping' }).catch(() => null);
+      if (pingCheck?.parsed?.success) {
+        return res.json({
+          ok: true,
+          gasOnline: true,
+          webhookRecommended: true,
+          counts: baseExport.counts,
+          gasInfo: pingCheck.parsed,
+          syncedAt: new Date().toISOString(),
+          message:
+            'GAS Sirkulasi terhubung (online). Pastikan WEB_SYNC_URL di GAS mengarah ke endpoint webhook Web ini agar tombol "Sinkron 2 Arah" di GAS langsung menarik & mengirim data.',
+        });
+      }
+      return res.status(400).json({
+        ok: false,
+        error: lastError || 'Gagal mengirim data Sirkulasi ke Google Apps Script.',
+      });
+    }
+
+    // If GAS returned remote changes in its POST response, merge them immediately too!
+    const mergedFromResponse = mergeGasSirkulasiIntoServerDb(finalParsed);
+
+    return res.json({
+      ok: true,
+      counts: baseExport.counts,
+      merged: mergedFromResponse,
+      gasResponse: finalParsed,
+      syncedAt: new Date().toISOString(),
+      message: `Data Sirkulasi berhasil disinkronkan ke GAS (${baseExport.counts.peminjaman} peminjaman, ${baseExport.counts.pengembalian} pengembalian, ${baseExport.counts.denda} denda).`,
+    });
+  } catch (err: any) {
+    return res.status(err?.needsPublicAccess ? 403 : 400).json({
+      ok: false,
+      needsPublicAccess: Boolean(err?.needsPublicAccess),
+      error: err?.message || 'Gagal mengirim data Sirkulasi ke Google Apps Script.',
+    });
+  }
+});
+
+// POST /api/sirkulasi-gas/sync - Full bidirectional sync (Ping + Pull/Merge + Push)
+app.post('/api/sirkulasi-gas/sync', async (req, res) => {
+  try {
+    const rawUrl = resolveConfiguredSirkulasiGasUrl(req.body?.url);
+    const token = resolveConfiguredSirkulasiGasToken(req.body?.token);
+    if (!rawUrl) {
+      return res.status(400).json({ ok: false, error: 'URL Google Apps Script Sirkulasi belum diatur.' });
+    }
+    const dbData = readDatabase();
+    if (!dbData) {
+      return res.status(404).json({ ok: false, error: 'Database server belum tersedia.' });
+    }
+
+    // Step 1: Verify live ping
+    const pingResp = await fetchSirkulasiGasJsonGet(rawUrl, {
+      action: 'ping',
+      ...(token ? { token } : {}),
+    });
+    const gasOnline = Boolean(pingResp.parsed && (pingResp.parsed.success || pingResp.parsed.app));
+
+    // Step 2: Try pulling remote changes from GAS (GET)
+    let merged = {
+      loansAdded: 0,
+      loansUpdated: 0,
+      returnsAdded: 0,
+      finesAdded: 0,
+      finesUpdated: 0,
+      eksemplarReconciled: 0,
+      changed: false,
+    };
+    let pulledFromGas = false;
+    for (const act of ['pull_sirkulasi', 'pull', 'sync_pull', 'get_sirkulasi']) {
+      const pullResp = await fetchSirkulasiGasJsonGet(rawUrl, {
+        action: act,
+        ...(token ? { token } : {}),
+      }).catch(() => null);
+      if (pullResp?.parsed && typeof pullResp.parsed === 'object') {
+        if (pullResp.parsed.success === false && String(pullResp.parsed.error || '').toLowerCase().includes('token')) {
+          return res.status(401).json({
+            ok: false,
+            tokenMismatch: true,
+            error: 'Sync Secret Token tidak cocok dengan pengaturan di GAS Sirkulasi.',
+          });
+        }
+        if (
+          Array.isArray(pullResp.parsed.peminjaman) ||
+          Array.isArray(pullResp.parsed.pengembalian) ||
+          Array.isArray(pullResp.parsed.denda) ||
+          Array.isArray(pullResp.parsed.loans) ||
+          Array.isArray(pullResp.parsed.data?.peminjaman)
+        ) {
+          merged = mergeGasSirkulasiIntoServerDb(pullResp.parsed);
+          pulledFromGas = true;
+          break;
+        }
+      }
+    }
+
+    // Step 3: Push fresh web circulation (+ optional master) to GAS (POST)
+    const freshDb = readDatabase() || dbData;
+    const includeMaster = req.body?.includeMaster !== false;
+    const exportPayload = buildSirkulasiGasExportPayload(freshDb, includeMaster);
+    let pushedToGas = false;
+    let pushTokenMismatch = false;
+
+    for (const act of ['sync_from_web', 'SYNC_SIRKULASI', 'push_sirkulasi']) {
+      const postResp = await fetchSirkulasiGasJsonPost(rawUrl, {
+        ...exportPayload,
+        action: act,
+        ...(token ? { token } : {}),
+      }).catch(() => null);
+
+      if (postResp?.parsed && typeof postResp.parsed === 'object') {
+        const errText = String(postResp.parsed.error || '').toLowerCase();
+        if (postResp.parsed.success === false && errText.includes('token')) {
+          pushTokenMismatch = true;
+          break;
+        }
+        if (postResp.parsed.success === true || postResp.parsed.ok === true) {
+          pushedToGas = true;
+          const postMerged = mergeGasSirkulasiIntoServerDb(postResp.parsed);
+          if (postMerged.changed) {
+            merged.loansAdded += postMerged.loansAdded;
+            merged.loansUpdated += postMerged.loansUpdated;
+            merged.returnsAdded += postMerged.returnsAdded;
+            merged.finesAdded += postMerged.finesAdded;
+            merged.finesUpdated += postMerged.finesUpdated;
+            merged.eksemplarReconciled += postMerged.eksemplarReconciled;
+            merged.changed = true;
+          }
+          break;
+        }
+        if (!errText.includes('action tidak dikenali')) {
+          break;
+        }
+      }
+    }
+
+    if (pushTokenMismatch) {
+      return res.status(401).json({
+        ok: false,
+        tokenMismatch: true,
+        gasOnline,
+        gasInfo: pingResp.parsed,
+        error: 'Sync Secret Token ditolak oleh GAS Sirkulasi. Samakan Sync Secret Token di Pengaturan Web & GAS.',
+      });
+    }
+
+    const webhookRecommended = gasOnline && !pulledFromGas && !pushedToGas;
+    return res.json({
+      ok: gasOnline || pulledFromGas || pushedToGas,
+      gasOnline,
+      pulledFromGas,
+      pushedToGas,
+      webhookRecommended,
+      gasInfo: pingResp.parsed || null,
+      counts: exportPayload.counts,
+      merged,
+      syncedAt: new Date().toISOString(),
+      message: webhookRecommended
+        ? `GAS Sirkulasi terhubung (${pingResp.parsed?.app || 'Aktif'}). Salin Webhook URL Web ke kolom WEB_SYNC_URL di GAS lalu klik "Sinkron 2 Arah" di GAS untuk pertukaran data penuh.`
+        : `Sinkronisasi 2 arah Sirkulasi selesai: ${exportPayload.counts.peminjaman} peminjaman & ${exportPayload.counts.pengembalian} pengembalian diselaraskan (+${merged.loansAdded} baru dari GAS, ${merged.loansUpdated} diperbarui).`,
+    });
+  } catch (err: any) {
+    return res.status(err?.needsPublicAccess ? 403 : 400).json({
+      ok: false,
+      needsPublicAccess: Boolean(err?.needsPublicAccess),
+      error: err?.message || 'Gagal melakukan sinkronisasi 2 arah Sirkulasi.',
+    });
+  }
+});
+
+// Dedicated Webhook endpoints for GAS Sirkulasi -> Web (also mirrored on /api/gas-sync)
+app.get('/api/sirkulasi-gas/webhook', (req, res) => {
+  try {
+    if (!verifyIncomingSirkulasiToken(req)) {
+      return res.status(401).json({ success: false, ok: false, error: 'Unauthorized: Sync Secret Token tidak cocok.' });
+    }
+    const dbData = readDatabase();
+    if (!dbData) {
+      return res.status(404).json({ success: false, ok: false, error: 'Database belum tersedia.' });
+    }
+    const includeMaster = req.query.master !== '0' && req.query.master !== 'false';
+    return res.json(buildSirkulasiGasExportPayload(dbData, includeMaster));
+  } catch (err: any) {
+    return res.status(500).json({ success: false, ok: false, error: err?.message || 'Gagal mengambil data webhook.' });
+  }
+});
+
+app.post('/api/sirkulasi-gas/webhook', (req, res) => {
+  try {
+    if (!verifyIncomingSirkulasiToken(req)) {
+      return res.status(401).json({ success: false, ok: false, error: 'Unauthorized: Sync Secret Token tidak cocok.' });
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const merged = mergeGasSirkulasiIntoServerDb(body);
+    const freshDb = readDatabase();
+    const includeMaster = body.includeMaster !== false;
+    const exportPayload = freshDb ? buildSirkulasiGasExportPayload(freshDb, includeMaster) : {};
+    return res.json({
+      ...exportPayload,
+      success: true,
+      ok: true,
+      merged,
+      message: `Webhook Sirkulasi 2 arah berhasil diproses (+${merged.loansAdded} pinjam baru, ${merged.loansUpdated} diperbarui, +${merged.returnsAdded} kembali, +${merged.finesAdded} denda).`,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, ok: false, error: err?.message || 'Gagal memproses webhook Sirkulasi.' });
   }
 });
 

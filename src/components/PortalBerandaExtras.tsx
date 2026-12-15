@@ -590,7 +590,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                         {String(idx + 1).padStart(2, '0')}
                       </span>
 
-                      <div className="w-10 h-10 rounded-full overflow-hidden bg-slate-100 border border-slate-200/80 shrink-0">
+                      <div className="w-10 aspect-[3/4] rounded-lg overflow-hidden bg-slate-100 border border-slate-200/90 shadow-2xs shrink-0">
                         <MemberPhoto
                           foto={reader.foto}
                           jenisAnggota={reader.jenisAnggota}

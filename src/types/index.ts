@@ -579,7 +579,7 @@ export interface Settings {
   ruangBacaJudul?: string;
   ruangBacaSubjudul?: string;
   ruangBacaSumberUrl?: string;
-  ruangBacaJenjangDefault?: 'SMA_SMK' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'SMADA' | 'UIMEDAN' | 'ROWLAND' | 'NONTEKS' | 'SMP' | 'SD' | 'ALL';
+  ruangBacaJenjangDefault?: 'SMA_SMK' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'EBOOK_SUNNAH' | 'SMADA' | 'UIMEDAN' | 'ROWLAND' | 'NONTEKS' | 'SMP' | 'SD' | 'ALL';
   ruangBacaIzinkanBaca?: boolean;
   ruangBacaIzinkanUnduh?: boolean;
   ruangBacaTampilkanLinkSibi?: boolean;
@@ -612,7 +612,12 @@ export interface Settings {
   // Sinkronisasi 2 Arah Buku Tamu Bawaan Web (Tarik & Kirim ke Google Apps Script)
   bukuTamuGasUrl?: string;
   bukuTamuGasAutoSync?: boolean;
+  // Sinkronisasi 2 Arah Sirkulasi (Peminjaman, Pengembalian, Denda) dengan Google Apps Script
+  sirkulasiGasUrl?: string;
+  sirkulasiGasToken?: string;
+  sirkulasiGasAutoSync?: boolean;
   _settingsUpdatedAt?: number;
+  _guruStaffPhotoSyncVersion?: number;
 }
 
 export type VoicePersonaPreset =

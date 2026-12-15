@@ -57,6 +57,18 @@ const PageLoaderFallback: React.FC<{ fullScreen?: boolean }> = ({ fullScreen = f
   </div>
 );
 
+const STALE_REACT_RELOAD_KEY = 'siperpus_stale_react_reload_ts';
+
+function isStaleReactInstanceError(error: Error | null | undefined): boolean {
+  const msg = String(error?.message || '');
+  return (
+    msg.includes('Invalid hook call') ||
+    /Cannot read properties of null \(reading '(?:useState|useEffect|useContext|useMemo|useRef|useCallback|useReducer)'\)/.test(
+      msg
+    )
+  );
+}
+
 class ViewErrorBoundary extends React.Component<
   { children: React.ReactNode; onReset?: () => void },
   { hasError: boolean; message: string }
@@ -72,6 +84,15 @@ class ViewErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     console.error('[SIPERPUS ViewErrorBoundary]', error, info);
+    if (typeof window !== 'undefined' && isStaleReactInstanceError(error)) {
+      try {
+        const lastReload = Number(sessionStorage.getItem(STALE_REACT_RELOAD_KEY) || '0');
+        if (!Number.isFinite(lastReload) || Date.now() - lastReload > 15000) {
+          sessionStorage.setItem(STALE_REACT_RELOAD_KEY, String(Date.now()));
+          window.location.reload();
+        }
+      } catch {}
+    }
   }
 
   render() {

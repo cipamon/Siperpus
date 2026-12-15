@@ -37,6 +37,12 @@ import { voiceNotifier } from '../utils/voiceNotifier';
 import { parseRawSmasaLine, formatDriveCoverUrl } from './smasaCatalogSync';
 import { generateDummyCoverDataUrl, hasRealBookCover } from '../components/BookCover';
 import { getCuratedNonDriveCover } from '../data/curatedBookCovers';
+import { formatNamaGelarEYD } from '../utils/formatNamaEYD';
+import {
+  GURU_STAFF_PHOTO_SYNC_VERSION,
+  SHARED_OFFICIAL_GURU_STAFF_PHOTO_IDS,
+  getOfficialGuruStaffPhoto,
+} from '../data/guruStaffPhotos';
 import {
   STANDARD_KATEGORI,
   STANDARD_SUBJEK,
@@ -360,7 +366,7 @@ const DEFAULT_SETTINGS: Settings = {
   website: 'https://perpussmasaku.sch.id/',
   logoUrl: '',
   siteIconUrl: '/assets/aistudio/image_0dc2c5e9.png',
-  kepalaSekolah: 'Nur Afifuddin, S.Pd.,M.Pd.',
+  kepalaSekolah: 'Nur Afifuddin, S.Pd., M.Pd.',
   nipKepalaSekolah: '19691119 199512 1 003',
   jabatanKepalaSekolah: 'Kepala SMA Negeri 1 Kudus',
   ttdKepalaSekolahUrl: '',
@@ -374,7 +380,7 @@ const DEFAULT_SETTINGS: Settings = {
   kepsekStempelUkuran: 72,
   kepsekStempelOffsetX: -28,
   kepsekStempelOffsetY: 0,
-  kepalaPerpustakaan: 'Drs. Eko Nur Budi, M.Pd',
+  kepalaPerpustakaan: 'Drs. Eko Nur Budi, M.Pd.',
   nipKepalaPerpustakaan: '19690921 199802 1 001',
   jabatanKepalaPerpustakaan: 'Kepala Perpustakaan',
   ttdKepalaPerpustakaanUrl: '',
@@ -388,13 +394,13 @@ const DEFAULT_SETTINGS: Settings = {
   kepalaPerpusStempelUkuran: 72,
   kepalaPerpusStempelOffsetX: -28,
   kepalaPerpusStempelOffsetY: 0,
-  pustakawan: 'Moch. Solikhin, A.Md',
+  pustakawan: 'Moch. Solikhin, A.Md.',
   nipPustakawan: '19800525 202521 1 065',
   petugasPenandatangan: [
     {
       id: 'petugas_1',
       jabatan: 'Pustakawan',
-      nama: 'Moch. Solikhin, A.Md',
+      nama: 'Moch. Solikhin, A.Md.',
       nip: '19800525 202521 1 065',
       ttdUrl: '',
       stempelUrl: '',
@@ -478,7 +484,7 @@ const DEFAULT_SETTINGS: Settings = {
   ktaInisialLogo: 'SMASA',
   ktaKotaTitimangsa: 'Kudus',
   ktaJabatanPenandatangan: 'Kepala Perpustakaan,',
-  ktaNamaPenandatangan: 'Drs. Eko Nur Budi, M.Pd',
+  ktaNamaPenandatangan: 'Drs. Eko Nur Budi, M.Pd.',
   ktaNipPenandatangan: '19690921 199802 1 001',
   ktaJudulTataTertib: 'TATA TERTIB ANGGOTA PERPUSTAKAAN',
   ktaTataTertib: [
@@ -554,10 +560,18 @@ const DEFAULT_SETTINGS: Settings = {
   bukuTamuGasUrl:
     'https://script.google.com/macros/s/AKfycbwJRbAzl9cQ0sRUqr4Cezg8joRZorydEtJFYL5EPaOIG5jjvJHMUXBRgdXMD97ccsZE/exec',
   bukuTamuGasAutoSync: true,
+  // Sinkronisasi 2 Arah Sirkulasi (Peminjaman, Pengembalian, Denda) dengan Google Apps Script
+  sirkulasiGasUrl:
+    'https://script.google.com/macros/s/AKfycbyyUkp4iFyzY0JR-G_bZGkKxsf0OeUKGqhDZuX98QV930zfHah081QmkO0sQ1A-wm-_FA/exec',
+  sirkulasiGasToken: '',
+  sirkulasiGasAutoSync: true,
 };
 
 export const DEFAULT_BUKU_TAMU_GAS_URL =
   'https://script.google.com/macros/s/AKfycbwJRbAzl9cQ0sRUqr4Cezg8joRZorydEtJFYL5EPaOIG5jjvJHMUXBRgdXMD97ccsZE/exec';
+
+export const DEFAULT_SIRKULASI_GAS_URL =
+  'https://script.google.com/macros/s/AKfycbyyUkp4iFyzY0JR-G_bZGkKxsf0OeUKGqhDZuX98QV930zfHah081QmkO0sQ1A-wm-_FA/exec';
 
 const INITIAL_USERS: User[] = [
   {
@@ -1584,7 +1598,11 @@ class DatabaseService {
     // Ignore local dummy portraits when checking cross-member duplicate photos
     if (f.startsWith('/assets/avatars/') || f.startsWith('/assets/aistudio/')) return '';
     const m = f.match(/[?&]id=([a-zA-Z0-9_-]{15,})|\/d\/([a-zA-Z0-9_-]{15,})/);
-    if (m) return `drive:${m[1] || m[2]}`;
+    if (m) {
+      const driveId = m[1] || m[2];
+      if (SHARED_OFFICIAL_GURU_STAFF_PHOTO_IDS.has(driveId)) return '';
+      return `drive:${driveId}`;
+    }
     return f.toLowerCase();
   }
 
@@ -2322,6 +2340,10 @@ class DatabaseService {
               incomingSettings.googleAppsScriptUrl ||
               this.state.settings.googleAppsScriptUrl ||
               DEFAULT_SETTINGS.googleAppsScriptUrl,
+            sirkulasiGasUrl:
+              incomingSettings.sirkulasiGasUrl ||
+              this.state.settings.sirkulasiGasUrl ||
+              DEFAULT_SETTINGS.sirkulasiGasUrl,
           };
           changed = true;
         }
@@ -3856,7 +3878,7 @@ class DatabaseService {
             alamat: 'SMA Negeri 1 Kudus',
             noHp: gt.noHp,
             email: `${gt.nisNip.toLowerCase().replace(/\s+/g, '')}@sman1kudus.sch.id`,
-            foto: '',
+            foto: getOfficialGuruStaffPhoto(gt.nisNip, gt.nama) || '',
             tanggalDaftar: '2026-01-05',
             masaBerlaku: '2030-12-31',
             status: gt.status,
@@ -4329,6 +4351,82 @@ class DatabaseService {
         }
         if (!Array.isArray(raw.settings.ruangBacaExternalSources)) {
           raw.settings.ruangBacaExternalSources = [];
+        }
+        // Normalisasi penulisan gelar akademik sesuai EYD V pada data penandatangan
+        if (raw.settings.kepalaSekolah) {
+          raw.settings.kepalaSekolah = formatNamaGelarEYD(raw.settings.kepalaSekolah);
+        }
+        if (raw.settings.kepalaPerpustakaan) {
+          raw.settings.kepalaPerpustakaan = formatNamaGelarEYD(raw.settings.kepalaPerpustakaan);
+        }
+        if (raw.settings.pustakawan) {
+          raw.settings.pustakawan = formatNamaGelarEYD(raw.settings.pustakawan);
+        }
+        if (raw.settings.ktaNamaPenandatangan) {
+          raw.settings.ktaNamaPenandatangan = formatNamaGelarEYD(raw.settings.ktaNamaPenandatangan);
+        }
+        if (Array.isArray(raw.settings.petugasPenandatangan)) {
+          raw.settings.petugasPenandatangan = raw.settings.petugasPenandatangan.map((p) =>
+            p && p.nama ? { ...p, nama: formatNamaGelarEYD(p.nama) } : p
+          );
+        }
+      }
+
+      // Normalisasi penulisan gelar akademik sesuai EYD V & sinkronisasi foto resmi Guru/Tendik
+      const needsGuruStaffPhotoSync =
+        (raw.settings?._guruStaffPhotoSyncVersion || 0) < GURU_STAFF_PHOTO_SYNC_VERSION;
+      if (Array.isArray(raw.anggota)) {
+        for (let i = 0; i < raw.anggota.length; i++) {
+          let item = raw.anggota[i];
+          if (!item) continue;
+          let changed = false;
+          if (typeof item.nama === 'string' && /[,]|(?:^|\s)(?:dr|drs|dra|prof|ir|h|hj|kh|rr)\.?/i.test(item.nama)) {
+            const nextName = formatNamaGelarEYD(item.nama);
+            if (nextName !== item.nama) {
+              item = { ...item, nama: nextName };
+              changed = true;
+            }
+          }
+          if (
+            item.jenisAnggota === 'Guru' ||
+            item.jenisAnggota === 'Tenaga Kependidikan'
+          ) {
+            const officialPhoto = getOfficialGuruStaffPhoto(item.nisNip, item.nama);
+            if (officialPhoto && (needsGuruStaffPhotoSync || !item.foto || !item.foto.trim())) {
+              if (item.foto !== officialPhoto) {
+                item = { ...item, foto: officialPhoto };
+                changed = true;
+              }
+            }
+          }
+          if (changed) {
+            raw.anggota[i] = item;
+          }
+        }
+      }
+      if (needsGuruStaffPhotoSync && raw.settings) {
+        raw.settings._guruStaffPhotoSyncVersion = GURU_STAFF_PHOTO_SYNC_VERSION;
+      }
+      if (Array.isArray(raw.kunjungan)) {
+        for (let i = 0; i < raw.kunjungan.length; i++) {
+          const item = raw.kunjungan[i];
+          if (item && typeof item.nama === 'string' && /[,]|(?:^|\s)(?:dr|drs|dra|prof|ir|h|hj|kh|rr)\.?/i.test(item.nama)) {
+            const nextName = formatNamaGelarEYD(item.nama);
+            if (nextName !== item.nama) {
+              raw.kunjungan[i] = { ...item, nama: nextName };
+            }
+          }
+        }
+      }
+      if (Array.isArray(raw.users)) {
+        for (let i = 0; i < raw.users.length; i++) {
+          const item = raw.users[i];
+          if (item && typeof item.nama === 'string' && /[,]|(?:^|\s)(?:dr|drs|dra|prof|ir|h|hj|kh|rr)\.?/i.test(item.nama)) {
+            const nextName = formatNamaGelarEYD(item.nama);
+            if (nextName !== item.nama) {
+              raw.users[i] = { ...item, nama: nextName };
+            }
+          }
         }
       }
 
@@ -5836,6 +5934,7 @@ class DatabaseService {
 
       this.log('PINJAM_BUKU', 'SIRKULASI', `Transaksi peminjaman ${newLoan.nomorPeminjaman} (${items.length} buku) untuk ${member.nama}`, newLoan.id);
       this.saveToStorage();
+      this.scheduleSirkulasiGasAutoSync();
       return newLoan;
     } finally {
       this.releaseLock();
@@ -5995,6 +6094,7 @@ class DatabaseService {
 
       this.log('KEMBALIKAN_BUKU', 'SIRKULASI', `Pengembalian buku "${targetItem.judul}" (${exemplar.barcode}) oleh ${targetLoan.namaAnggota}. Denda: Rp${totalDenda.toLocaleString('id-ID')}`, returnRecord.id);
       this.saveToStorage();
+      this.scheduleSirkulasiGasAutoSync();
 
       return { pengembalian: returnRecord, dendaCreated };
     } finally {
@@ -6040,6 +6140,7 @@ class DatabaseService {
 
     this.log('PERPANJANG_PINJAMAN', 'SIRKULASI', `Perpanjangan buku "${item.judul}" (${item.barcode}) sampai ${item.tanggalJatuhTempo} (${item.jumlahPerpanjangan}x)`, loan.id);
     this.saveToStorage();
+    this.scheduleSirkulasiGasAutoSync();
     return item;
   }
 
@@ -6281,6 +6382,7 @@ class DatabaseService {
 
     this.log('BAYAR_DENDA', 'DENDA', `Pembayaran denda ${fine.nomorDenda} oleh ${fine.namaAnggota} sebesar Rp${bayarSekarang.toLocaleString('id-ID')}. Status: ${fine.status}`, fine.id);
     this.saveToStorage();
+    this.scheduleSirkulasiGasAutoSync();
     return fine;
   }
 
@@ -6335,7 +6437,7 @@ class DatabaseService {
         : anggotaIdentifier?.trim()
         ? { nomorAnggota: anggotaIdentifier.trim() }
         : {}),
-      nama: nama?.trim() ? nama.trim() : memberFound ? memberFound.nama : 'Pengunjung',
+      nama: formatNamaGelarEYD(nama?.trim() ? nama.trim() : memberFound ? memberFound.nama : 'Pengunjung'),
       ...(jenisKelamin || memberFound?.jenisKelamin
         ? { jenisKelamin: jenisKelamin || memberFound?.jenisKelamin }
         : {}),
@@ -6428,9 +6530,13 @@ class DatabaseService {
     const idx = this.state.kunjungan.findIndex((k) => k.id === id);
     if (idx === -1) throw new Error(`Data kunjungan ID ${id} tidak ditemukan.`);
     const nowIso = new Date().toISOString();
+    const normalizedUpdate =
+      typeof updateData.nama === 'string' && updateData.nama.trim()
+        ? { ...updateData, nama: formatNamaGelarEYD(updateData.nama) }
+        : updateData;
     this.state.kunjungan[idx] = {
       ...this.state.kunjungan[idx],
-      ...updateData,
+      ...normalizedUpdate,
       ...( { updatedAt: nowIso, manualEditedAt: nowIso } as any ),
     };
     this.log('UPDATE_KUNJUNGAN', 'KUNJUNGAN', `Memperbarui rekaman kunjungan: ${this.state.kunjungan[idx].nama}`, id);
@@ -6858,6 +6964,256 @@ class DatabaseService {
         pushed: 0,
         message: 'Koneksi ke server sinkronisasi 2 arah Buku Tamu gagal.',
       };
+    }
+  }
+
+  // =========================================================================
+  // SINKRONISASI 2 ARAH SIRKULASI <-> GOOGLE APPS SCRIPT (SIPERPUS_GAS_SIRKULASI)
+  // =========================================================================
+  private sirkulasiGasAutoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastSirkulasiGasPullAt = 0;
+
+  public scheduleSirkulasiGasAutoSync(): void {
+    const targetUrl = (this.state.settings.sirkulasiGasUrl ?? '').trim();
+    if (!targetUrl || this.state.settings.sirkulasiGasAutoSync === false) return;
+    if (this.sirkulasiGasAutoSyncTimer) {
+      clearTimeout(this.sirkulasiGasAutoSyncTimer);
+    }
+    this.sirkulasiGasAutoSyncTimer = setTimeout(() => {
+      this.sirkulasiGasAutoSyncTimer = null;
+      this.pushToServer()
+        .catch(() => false)
+        .finally(() => {
+          this.pushSirkulasiToGas({ includeMaster: false }).catch(() => {});
+        });
+    }, 2500);
+  }
+
+  public async pingSirkulasiGas(options?: {
+    customUrl?: string;
+    customToken?: string;
+  }): Promise<{
+    ok: boolean;
+    connected: boolean;
+    gasInfo?: Record<string, any>;
+    message: string;
+    checkedAt?: string;
+  }> {
+    const targetUrl = (options?.customUrl ?? this.state.settings.sirkulasiGasUrl ?? '').trim();
+    const token = (options?.customToken ?? this.state.settings.sirkulasiGasToken ?? '').trim();
+    if (!targetUrl) {
+      return {
+        ok: false,
+        connected: false,
+        message: 'URL Google Apps Script Sirkulasi belum diatur.',
+      };
+    }
+    try {
+      const qs = new URLSearchParams({ url: targetUrl });
+      if (token) qs.set('token', token);
+      const resp = await fetch(`/api/sirkulasi-gas/ping?${qs.toString()}`, { cache: 'no-store' });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok) {
+        return {
+          ok: false,
+          connected: false,
+          message: data?.error || 'Gagal terhubung ke Google Apps Script Sirkulasi.',
+        };
+      }
+      return {
+        ok: true,
+        connected: true,
+        gasInfo: data.gasInfo,
+        checkedAt: data.checkedAt || new Date().toISOString(),
+        message: data.message || 'Terhubung ke Google Apps Script Sirkulasi.',
+      };
+    } catch {
+      return {
+        ok: false,
+        connected: false,
+        message: 'Koneksi ke endpoint uji GAS Sirkulasi gagal.',
+      };
+    }
+  }
+
+  public async pullSirkulasiFromGas(options?: {
+    customUrl?: string;
+    customToken?: string;
+    force?: boolean;
+  }): Promise<{
+    ok: boolean;
+    gasOnline?: boolean;
+    webhookRecommended?: boolean;
+    tokenMismatch?: boolean;
+    merged?: {
+      loansAdded: number;
+      loansUpdated: number;
+      returnsAdded: number;
+      finesAdded: number;
+      finesUpdated: number;
+      eksemplarReconciled: number;
+      changed: boolean;
+    };
+    message: string;
+    syncedAt?: string;
+  }> {
+    const targetUrl = (options?.customUrl ?? this.state.settings.sirkulasiGasUrl ?? '').trim();
+    const token = (options?.customToken ?? this.state.settings.sirkulasiGasToken ?? '').trim();
+    if (!targetUrl) {
+      return { ok: false, message: 'URL Google Apps Script Sirkulasi belum diatur.' };
+    }
+    const now = Date.now();
+    if (!options?.force && now - this.lastSirkulasiGasPullAt < 45000) {
+      return { ok: true, message: 'Data sirkulasi baru saja disinkronkan.' };
+    }
+    this.lastSirkulasiGasPullAt = now;
+
+    try {
+      const qs = new URLSearchParams({ url: targetUrl, merge: '1' });
+      if (token) qs.set('token', token);
+      const resp = await fetch(`/api/sirkulasi-gas/pull?${qs.toString()}`, { cache: 'no-store' });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok) {
+        return {
+          ok: false,
+          tokenMismatch: Boolean(data?.tokenMismatch),
+          message: data?.error || 'Gagal menarik data Sirkulasi dari Google Apps Script.',
+        };
+      }
+      if (data?.merged?.changed) {
+        await this.pullFromServer().catch(() => false);
+      }
+      return {
+        ok: true,
+        gasOnline: Boolean(data?.gasOnline ?? true),
+        webhookRecommended: Boolean(data?.webhookRecommended),
+        merged: data.merged,
+        syncedAt: data.syncedAt || new Date().toISOString(),
+        message: data.message || 'Sinkronisasi tarik data Sirkulasi selesai.',
+      };
+    } catch {
+      return { ok: false, message: 'Koneksi ke server sinkronisasi Sirkulasi gagal.' };
+    }
+  }
+
+  public async pushSirkulasiToGas(options?: {
+    customUrl?: string;
+    customToken?: string;
+    includeMaster?: boolean;
+  }): Promise<{
+    ok: boolean;
+    gasOnline?: boolean;
+    webhookRecommended?: boolean;
+    tokenMismatch?: boolean;
+    message: string;
+    syncedAt?: string;
+  }> {
+    const targetUrl = (options?.customUrl ?? this.state.settings.sirkulasiGasUrl ?? '').trim();
+    const token = (options?.customToken ?? this.state.settings.sirkulasiGasToken ?? '').trim();
+    if (!targetUrl) {
+      return { ok: false, message: 'URL Google Apps Script Sirkulasi belum diatur.' };
+    }
+    try {
+      await this.pushToServer().catch(() => false);
+      const resp = await fetch('/api/sirkulasi-gas/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: targetUrl,
+          token,
+          includeMaster: options?.includeMaster !== false,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok) {
+        return {
+          ok: false,
+          tokenMismatch: Boolean(data?.tokenMismatch),
+          message: data?.error || 'Gagal mengirim data Sirkulasi ke Google Apps Script.',
+        };
+      }
+      if (data?.merged?.changed) {
+        await this.pullFromServer().catch(() => false);
+      }
+      return {
+        ok: true,
+        gasOnline: Boolean(data?.gasOnline ?? true),
+        webhookRecommended: Boolean(data?.webhookRecommended),
+        syncedAt: data.syncedAt || new Date().toISOString(),
+        message: data.message || 'Data Sirkulasi berhasil dikirim ke Google Apps Script.',
+      };
+    } catch {
+      return { ok: false, message: 'Koneksi ke server kirim Sirkulasi gagal.' };
+    }
+  }
+
+  public async syncSirkulasiGasBidirectional(options?: {
+    customUrl?: string;
+    customToken?: string;
+    includeMaster?: boolean;
+  }): Promise<{
+    ok: boolean;
+    gasOnline?: boolean;
+    pulledFromGas?: boolean;
+    pushedToGas?: boolean;
+    webhookRecommended?: boolean;
+    tokenMismatch?: boolean;
+    gasInfo?: Record<string, any>;
+    merged?: {
+      loansAdded: number;
+      loansUpdated: number;
+      returnsAdded: number;
+      finesAdded: number;
+      finesUpdated: number;
+      eksemplarReconciled: number;
+      changed: boolean;
+    };
+    message: string;
+    syncedAt?: string;
+  }> {
+    const targetUrl = (options?.customUrl ?? this.state.settings.sirkulasiGasUrl ?? '').trim();
+    const token = (options?.customToken ?? this.state.settings.sirkulasiGasToken ?? '').trim();
+    if (!targetUrl) {
+      return { ok: false, message: 'URL Google Apps Script Sirkulasi belum diatur.' };
+    }
+    try {
+      await this.pushToServer().catch(() => false);
+      const resp = await fetch('/api/sirkulasi-gas/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: targetUrl,
+          token,
+          includeMaster: options?.includeMaster !== false,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok) {
+        return {
+          ok: false,
+          gasOnline: Boolean(data?.gasOnline),
+          tokenMismatch: Boolean(data?.tokenMismatch),
+          gasInfo: data?.gasInfo,
+          message: data?.error || 'Gagal melakukan sinkronisasi 2 arah Sirkulasi.',
+        };
+      }
+      if (data?.merged?.changed) {
+        await this.pullFromServer().catch(() => false);
+      }
+      this.lastSirkulasiGasPullAt = Date.now();
+      return {
+        ok: true,
+        gasOnline: Boolean(data?.gasOnline),
+        pulledFromGas: Boolean(data?.pulledFromGas),
+        pushedToGas: Boolean(data?.pushedToGas),
+        webhookRecommended: Boolean(data?.webhookRecommended),
+        gasInfo: data?.gasInfo,
+        merged: data?.merged,
+        syncedAt: data.syncedAt || new Date().toISOString(),
+        message: data.message || 'Sinkronisasi 2 arah Sirkulasi selesai.',
+      };
+    } catch {
+      return { ok: false, message: 'Koneksi ke server sinkronisasi 2 arah Sirkulasi gagal.' };
     }
   }
 

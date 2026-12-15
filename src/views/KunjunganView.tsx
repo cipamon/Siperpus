@@ -34,9 +34,11 @@ import {
   RotateCcw,
   Globe,
   Camera,
+  QrCode,
+  History,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
-import { JenisAnggota, Kunjungan, Settings } from '../types';
+import { Anggota, JenisAnggota, Kunjungan, Settings } from '../types';
 import { exportToExcel, exportToCSV, parseUploadedFile } from '../utils/exportImport';
 import { ImportKunjunganModal } from '../components/ImportKunjunganModal';
 import {
@@ -50,6 +52,7 @@ import {
 import { CameraBarcodeScannerModal } from '../components/CameraBarcodeScannerModal';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { KopSurat } from '../components/KopSurat';
+import { MemberPhoto } from '../components/MemberPhoto';
 import {
   InteractiveSignatureBlock,
   resolveActiveSignatories,
@@ -57,6 +60,11 @@ import {
 import { HorizontalSubmenuBar } from '../components/HorizontalSubmenuBar';
 import { executeReliablePrint } from '../utils/printAndDownload';
 import { voiceNotifier } from '../utils/voiceNotifier';
+import {
+  formatNamaGelarEYD,
+  formatKategoriRingkas,
+  formatTanggalJamRiwayat,
+} from '../utils/formatNamaEYD';
 import {
   useEmbeddedGuestVisits,
   mergeKunjunganBySource,
@@ -103,12 +111,25 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
 
   // Quick Presensi State
   const [scanOrIdInput, setScanOrIdInput] = useState('');
+  const [selectedQuickMember, setSelectedQuickMember] = useState<Anggota | null>(null);
+  const [isQuickDropdownOpen, setIsQuickDropdownOpen] = useState(false);
+  const quickSearchRef = React.useRef<HTMLDivElement | null>(null);
   const [guestName, setGuestName] = useState('');
   const [guestType, setGuestType] = useState<JenisAnggota>('Siswa');
   const [guestPurpose, setGuestPurpose] = useState(AKTIVITAS_MANDIRI_OPTIONS[0]);
   const [guestPurposeCustom, setGuestPurposeCustom] = useState('');
   const [guestKelas, setGuestKelas] = useState('');
   const [isCameraScanOpen, setIsCameraScanOpen] = useState(false);
+
+  React.useEffect(() => {
+    const onOutsideClick = (e: MouseEvent) => {
+      if (quickSearchRef.current && !quickSearchRef.current.contains(e.target as Node)) {
+        setIsQuickDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutsideClick);
+    return () => document.removeEventListener('mousedown', onOutsideClick);
+  }, []);
 
   const quickPurposeOptions = useMemo(
     () =>
@@ -157,9 +178,11 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
     [allMergedKunjungan, kunjungan, embedded.embedVisits, visitSourceMode]
   );
 
-  // Table Filter & Search State
-  const [filterPeriod, setFilterPeriod] = useState<'today' | 'range' | 'all'>('all');
-  const [filterCategory, setFilterCategory] = useState<'ALL' | JenisAnggota>('ALL');
+  // Table / Card Filter & Search State
+  const [filterPeriod, setFilterPeriod] = useState<'today' | 'week' | 'month' | 'year' | 'range' | 'all'>('today');
+  const [filterCategory, setFilterCategory] = useState<'ALL' | 'Siswa' | 'Guru' | 'Staff' | 'PPL' | 'Umum'>('ALL');
+  const [filterClass, setFilterClass] = useState<string>('ALL');
+  const [isRiwayatFilterOpen, setIsRiwayatFilterOpen] = useState(false);
   const [filterStartDate, setFilterStartDate] = useState('');
   const [filterEndDate, setFilterEndDate] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -205,27 +228,119 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   })();
 
+  // Fast member lookup map for proportional portrait photos in Presensi & Riwayat
+  const memberLookupMap = useMemo(() => {
+    const map = new Map<string, Anggota>();
+    anggota.forEach((a) => {
+      if (a.id) map.set(a.id.toLowerCase(), a);
+      if (a.nomorAnggota) map.set(a.nomorAnggota.toLowerCase(), a);
+      if (a.nisNip) map.set(a.nisNip.toLowerCase(), a);
+      if (a.nama) map.set(`name:${a.nama.trim().toLowerCase()}`, a);
+    });
+    return map;
+  }, [anggota]);
+
+  const resolveQuickUnit = (m: Anggota): string => {
+    if (m.kelas && m.kelas.trim() && m.kelas.trim() !== '-') return m.kelas.trim();
+    if (m.keterangan && m.keterangan.trim()) return m.keterangan.trim();
+    if (m.jenisAnggota === 'Guru') return 'Guru Mata Pelajaran';
+    if (m.jenisAnggota === 'Tenaga Kependidikan') return 'Staff / Tata Usaha';
+    return 'Siswa SMASA';
+  };
+
+  // Live autocomplete suggestions for Quick Presensi
+  const quickSuggestions = useMemo(() => {
+    const raw = scanOrIdInput.trim();
+    if (!raw) return [];
+    const extracted = raw.startsWith('SMASA-KTA|') ? raw.split('|')[1] || raw : raw;
+    const q = extracted.trim().toLowerCase();
+    const qNoSpace = q.replace(/\s+/g, '');
+    if (!q) return [];
+
+    const scored: Array<{ member: Anggota; score: number }> = [];
+    for (const a of anggota) {
+      const namaLower = (a.nama || '').toLowerCase();
+      const nisLower = (a.nisNip || '').toLowerCase();
+      const nisNoSpace = nisLower.replace(/\s+/g, '');
+      const nisnLower = (a.nisn || '').toLowerCase();
+      const noAgtLower = (a.nomorAnggota || '').toLowerCase();
+      const kelasLower = (a.kelas || '').toLowerCase();
+
+      let score = 0;
+      if (nisLower === q || nisNoSpace === qNoSpace || nisnLower === q || noAgtLower === q) {
+        score = 100;
+      } else if (namaLower.startsWith(q)) {
+        score = 80;
+      } else if (namaLower.split(/\s+/).some((w) => w.startsWith(q))) {
+        score = 65;
+      } else if (nisLower.includes(q) || nisNoSpace.includes(qNoSpace) || nisnLower.includes(q) || noAgtLower.includes(q)) {
+        score = 55;
+      } else if (namaLower.includes(q)) {
+        score = 45;
+      } else if (kelasLower.includes(q)) {
+        score = 25;
+      }
+
+      if (score > 0) scored.push({ member: a, score });
+    }
+    scored.sort((a, b) =>
+      b.score !== a.score ? b.score - a.score : (a.member.nama || '').localeCompare(b.member.nama || '', 'id')
+    );
+    return scored.slice(0, 20).map((s) => s.member);
+  }, [scanOrIdInput, anggota]);
+
   // Matched member lookup for Quick Presensi
   const matchedMember = useMemo(() => {
-    const val = scanOrIdInput.trim().toLowerCase();
-    if (!val) return null;
+    if (selectedQuickMember) return selectedQuickMember;
+    const raw = scanOrIdInput.trim();
+    if (!raw) return null;
+    const extracted = raw.startsWith('SMASA-KTA|') ? raw.split('|')[1] || raw : raw;
+    const val = extracted.trim().toLowerCase();
+    const valNoSpace = val.replace(/\s+/g, '');
     return (
       anggota.find(
         (a) =>
           a.nomorAnggota.toLowerCase() === val ||
-          (a.nisNip && a.nisNip.toLowerCase() === val) ||
-          (a.nisn && a.nisn.toLowerCase() === val)
+          (a.nisNip && (a.nisNip.toLowerCase() === val || a.nisNip.replace(/\s+/g, '').toLowerCase() === valNoSpace)) ||
+          (a.nisn && a.nisn.toLowerCase() === val) ||
+          formatNamaGelarEYD(a.nama).toLowerCase() === val
       ) || null
     );
-  }, [scanOrIdInput, anggota]);
+  }, [scanOrIdInput, selectedQuickMember, anggota]);
+
+  const handleSelectQuickSuggestion = (m: Anggota) => {
+    const formatted = formatNamaGelarEYD(m.nama);
+    setSelectedQuickMember(m);
+    setScanOrIdInput(formatted);
+    setGuestName(formatted);
+    setGuestType(m.jenisAnggota);
+    setGuestKelas(resolveQuickUnit(m));
+    setIsQuickDropdownOpen(false);
+  };
+
+  const handleQuickCariClick = () => {
+    if (!scanOrIdInput.trim()) return;
+    const found = matchedMember || quickSuggestions[0] || null;
+    if (found) {
+      handleSelectQuickSuggestion(found);
+    }
+  };
 
   const handleScanOrSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const identifier = scanOrIdInput.trim();
-    const finalName = matchedMember ? matchedMember.nama : guestName.trim();
+    const identifier = matchedMember
+      ? matchedMember.nomorAnggota || matchedMember.nisNip
+      : scanOrIdInput.trim();
+    const finalName = matchedMember
+      ? formatNamaGelarEYD(matchedMember.nama)
+      : formatNamaGelarEYD(guestName.trim() || scanOrIdInput.trim());
 
     if (!identifier && !finalName) {
-      alert('Masukkan nomor anggota/NIS atau nama pengunjung.');
+      voiceNotifier.notify({
+        type: 'warning',
+        title: 'Identitas Belum Diisi',
+        message: 'Masukkan nomor anggota / NIS / NIP / NISN atau nama pengunjung terlebih dahulu.',
+      });
       return;
     }
 
@@ -239,16 +354,15 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
         finalName || 'Siswa SMASA',
         finalType,
         resolvedPurpose,
-        identifier || (matchedMember ? matchedMember.nomorAnggota : undefined)
+        matchedMember ? matchedMember.id : identifier || undefined,
+        settings?.namaSekolah || 'SMA Negeri 1 Kudus',
+        matchedMember?.noHp,
+        guestKelas.trim() || (matchedMember ? resolveQuickUnit(matchedMember) : undefined),
+        matchedMember?.jenisKelamin
       );
       setGuestPurposeCustom('');
 
-      // If custom class entered for non-member
-      if (!matchedMember && guestKelas.trim()) {
-        db.updateVisit(recorded.id, { kelas: guestKelas.trim() });
-      }
-
-      const welcomeText = `Selamat datang di Perpustakaan SMASA, ${recorded.nama}! Kunjungan Anda telah tercatat.`;
+      const welcomeText = `Selamat datang di Perpustakaan SMASA, ${formatNamaGelarEYD(recorded.nama)}! Kunjungan Anda telah tercatat.`;
       setSuccessMsg(welcomeText);
       try {
         const namaSekolahAtauPerpus = dbState.settings?.namaSekolah || 'SMA Negeri 1 Kudus';
@@ -258,36 +372,150 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
       }
 
       setScanOrIdInput('');
+      setSelectedQuickMember(null);
+      setIsQuickDropdownOpen(false);
       setGuestName('');
       setGuestKelas('');
       setTimeout(() => setSuccessMsg(''), 5000);
     } catch (err: any) {
-      alert(err.message || 'Gagal mencatat presensi kunjungan.');
+      voiceNotifier.notify({
+        type: 'warning',
+        title: 'Gagal Mencatat Presensi',
+        message: err.message || 'Gagal mencatat presensi kunjungan.',
+      });
     }
   };
 
-  const filteredKunjungan = activeKunjungan.filter((k) => {
-    let matchPeriod = true;
-    if (filterPeriod === 'today') {
-      matchPeriod = k.tanggal === todayStr;
-    } else if (filterPeriod === 'range') {
-      if (filterStartDate && (!k.tanggal || k.tanggal < filterStartDate)) matchPeriod = false;
-      if (filterEndDate && (!k.tanggal || k.tanggal > filterEndDate)) matchPeriod = false;
-    }
-    const matchCategory = filterCategory === 'ALL' ? true : k.jenisPengunjung === filterCategory;
-    const matchSearch =
-      !searchQuery ||
-      k.nama.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (k.nomorAnggota && k.nomorAnggota.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (k.kelas && k.kelas.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      k.keperluan.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchPeriod && matchCategory && matchSearch;
-  });
+  const riwayatClassOptions = useMemo(() => {
+    const clsSet = new Set<string>();
+    anggota.forEach((a) => {
+      if (a.jenisAnggota === 'Siswa' && a.kelas && a.kelas.trim() && a.kelas.trim() !== '-') {
+        clsSet.add(a.kelas.trim());
+      }
+    });
+    activeKunjungan.forEach((k) => {
+      const kls = (k.kelas || '').trim();
+      if (
+        k.jenisPengunjung === 'Siswa' &&
+        kls &&
+        kls !== '-' &&
+        !kls.toLowerCase().includes('guru') &&
+        !kls.toLowerCase().includes('staff') &&
+        !kls.toLowerCase().includes('tata usaha') &&
+        kls.toLowerCase() !== 'siswa' &&
+        kls.toLowerCase() !== 'umum'
+      ) {
+        clsSet.add(kls);
+      }
+    });
+    return Array.from(clsSet).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+  }, [anggota, activeKunjungan]);
+
+  const filteredKunjungan = useMemo(() => {
+    const now = new Date();
+    const startOfWeek = new Date(now);
+    startOfWeek.setDate(startOfWeek.getDate() - startOfWeek.getDay());
+    const endOfWeek = new Date(startOfWeek);
+    endOfWeek.setDate(startOfWeek.getDate() + 6);
+    const toIso = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const weekStartStr = toIso(startOfWeek);
+    const weekEndStr = toIso(endOfWeek);
+    const monthPrefix = todayStr.slice(0, 7);
+    const yearPrefix = todayStr.slice(0, 4);
+
+    return activeKunjungan
+      .filter((k) => {
+        let matchPeriod = true;
+        if (filterPeriod === 'today') {
+          matchPeriod = k.tanggal === todayStr;
+        } else if (filterPeriod === 'week') {
+          matchPeriod = Boolean(k.tanggal && k.tanggal >= weekStartStr && k.tanggal <= weekEndStr);
+        } else if (filterPeriod === 'month') {
+          matchPeriod = Boolean(k.tanggal && k.tanggal.startsWith(monthPrefix));
+        } else if (filterPeriod === 'year') {
+          matchPeriod = Boolean(k.tanggal && k.tanggal.startsWith(yearPrefix));
+        } else if (filterPeriod === 'range') {
+          if (filterStartDate && (!k.tanggal || k.tanggal < filterStartDate)) matchPeriod = false;
+          if (filterEndDate && (!k.tanggal || k.tanggal > filterEndDate)) matchPeriod = false;
+        }
+
+        let matchCategory = true;
+        if (filterCategory !== 'ALL') {
+          const rawJenis = String(k.jenisPengunjung || '').trim().toLowerCase();
+          const kelasLower = String(k.kelas || '').trim().toLowerCase();
+          const keperluanLower = String(k.keperluan || '').trim().toLowerCase();
+          const namaLower = String(k.nama || '').trim().toLowerCase();
+          const isPpl =
+            rawJenis === 'ppl' ||
+            kelasLower.includes('ppl') ||
+            keperluanLower.includes('ppl') ||
+            namaLower.includes('(ppl)') ||
+            namaLower.includes(' ppl');
+
+          if (filterCategory === 'Siswa') {
+            matchCategory = (rawJenis === 'siswa' || !rawJenis) && !isPpl;
+          } else if (filterCategory === 'Guru') {
+            matchCategory = rawJenis === 'guru';
+          } else if (filterCategory === 'Staff') {
+            matchCategory =
+              rawJenis === 'tenaga kependidikan' || rawJenis === 'tendik' || rawJenis === 'staff';
+          } else if (filterCategory === 'PPL') {
+            matchCategory = isPpl;
+          } else if (filterCategory === 'Umum') {
+            matchCategory = rawJenis === 'umum' || rawJenis === 'tamu' || rawJenis === 'alumni';
+          }
+        }
+
+        const matchClass =
+          filterClass === 'ALL'
+            ? true
+            : (k.kelas || '').trim().toLowerCase() === filterClass.trim().toLowerCase();
+
+        const q = searchQuery.trim().toLowerCase();
+        const matchSearch =
+          !q ||
+          k.nama.toLowerCase().includes(q) ||
+          (k.nomorAnggota && k.nomorAnggota.toLowerCase().includes(q)) ||
+          (k.kelas && k.kelas.toLowerCase().includes(q)) ||
+          k.keperluan.toLowerCase().includes(q);
+        return matchPeriod && matchCategory && matchClass && matchSearch;
+      })
+      .sort((a, b) => {
+        const dCmp = (b.tanggal || '').localeCompare(a.tanggal || '');
+        if (dCmp !== 0) return dCmp;
+        return (b.waktuMasuk || '').localeCompare(a.waktuMasuk || '');
+      });
+  }, [
+    activeKunjungan,
+    filterPeriod,
+    filterCategory,
+    filterClass,
+    filterStartDate,
+    filterEndDate,
+    searchQuery,
+    todayStr,
+  ]);
+
+  const riwayatPeriodBadgeLabel = useMemo(() => {
+    if (filterPeriod === 'today') return 'Hari Ini';
+    if (filterPeriod === 'week') return 'Minggu Ini';
+    if (filterPeriod === 'month') return 'Bulan Ini';
+    if (filterPeriod === 'year') return 'Tahun Ini';
+    if (filterPeriod === 'range') return 'Kustom';
+    return 'Total';
+  }, [filterPeriod]);
 
   const editableFilteredVisits = filteredKunjungan;
 
   const totalHariIni = activeKunjungan.filter((k) => k.tanggal === todayStr).length;
-  const recentTodayVisits = activeKunjungan.filter((k) => k.tanggal === todayStr).slice(0, 8);
+  const recentTodayVisits = useMemo(
+    () =>
+      activeKunjungan
+        .filter((k) => k.tanggal === todayStr)
+        .sort((a, b) => (b.waktuMasuk || '').localeCompare(a.waktuMasuk || '')),
+    [activeKunjungan, todayStr]
+  );
 
   // Stats calculation
   const stats = useMemo(() => {
@@ -398,7 +626,7 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
       k.nomorKunjungan,
       k.tanggal || '-',
       k.waktuMasuk || '-',
-      k.nama,
+      formatNamaGelarEYD(k.nama),
       k.jenisPengunjung,
       k.kelas || '-',
       k.keperluan,
@@ -756,213 +984,331 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
 
       {/* SUB-TAB 2: PRESENSI CEPAT / SCAN */}
       {activeSubTab === 'presensi' && (
-        <div className="space-y-6 animate-in fade-in duration-200">
-          {/* Form Card */}
-          <div className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-6 space-y-5">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center font-bold">
-                  <BarcodeIcon className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-extrabold text-slate-900">Presensi Cepat / Scan Barcode KTA</h3>
-                  <p className="text-xs text-slate-500">Scan kartu anggota, ketik NIS/NIP, atau masukkan nama tamu untuk presensi instan.</p>
-                </div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 animate-in fade-in duration-200">
+          {/* KIRI: Form Presensi Mandiri dengan Live Dropdown Foto */}
+          <div className="lg:col-span-5 bg-white rounded-3xl border border-slate-200/90 shadow-sm p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                <QrCode className="w-4 h-4 text-[#1d4ed8]" />
+                <span>Scan / Input NIS / NIP / NISN</span>
               </div>
-              <div className="text-right">
-                <span className="text-xs font-bold text-slate-600 block">Tanggal Hari Ini</span>
-                <span className="text-xs font-mono font-bold text-blue-700">{todayStr}</span>
-              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsCameraScanOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-blue-50/80 hover:bg-blue-100 text-[#1d4ed8] border border-blue-200 transition-all cursor-pointer shrink-0"
+                title="Scan QR / Barcode Kartu Anggota via Kamera"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>Buka Kamera</span>
+              </button>
             </div>
 
-            <form onSubmit={handleScanOrSubmit} className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-                {/* Scan / KTA Input */}
-                <div className="md:col-span-4 space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700">
-                    Scan Barcode / Nomor Anggota / NIS
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <div className="relative flex-1">
-                      <BarcodeIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={scanOrIdInput}
-                        onChange={(e) => setScanOrIdInput(e.target.value)}
-                        placeholder="Contoh: AGT-000001 atau NIS..."
-                        autoFocus
-                        className="w-full pl-9 pr-8 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-blue-500 focus:bg-white shadow-2xs"
-                      />
-                      {scanOrIdInput && (
-                        <button
-                          type="button"
-                          onClick={() => setScanOrIdInput('')}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsCameraScanOpen(true)}
-                      className="px-3 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 shrink-0 shadow-xs cursor-pointer"
-                      title="Scan QR / Barcode Kartu Anggota via Kamera"
-                    >
-                      <Camera className="w-4 h-4" />
-                      <span className="hidden sm:inline">Kamera</span>
-                    </button>
+            <form onSubmit={handleScanOrSubmit} className="space-y-3.5">
+              {/* Live Search Input + Dropdown */}
+              <div ref={quickSearchRef} className="relative">
+                <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                  NOMOR ANGGOTA / NIS / NIP / NISN
+                </label>
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <input
+                      type="text"
+                      value={scanOrIdInput}
+                      onFocus={() => {
+                        if (scanOrIdInput.trim()) setIsQuickDropdownOpen(true);
+                      }}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setScanOrIdInput(v);
+                        setSelectedQuickMember(null);
+                        if (!v.trim()) {
+                          setIsQuickDropdownOpen(false);
+                          setGuestName('');
+                          setGuestKelas('');
+                        } else {
+                          setIsQuickDropdownOpen(true);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          setIsQuickDropdownOpen(false);
+                        } else if (e.key === 'Enter' && isQuickDropdownOpen && quickSuggestions.length > 0 && !matchedMember) {
+                          e.preventDefault();
+                          handleSelectQuickSuggestion(quickSuggestions[0]);
+                        }
+                      }}
+                      placeholder="Scan Barcode Kartu / Ketik Nama, NIS, NIP, NISN..."
+                      autoFocus
+                      className="w-full pl-3.5 pr-9 py-2.5 bg-white border-2 border-slate-200 focus:border-[#2563eb] rounded-2xl text-xs sm:text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:ring-2 focus:ring-blue-100 transition-all"
+                    />
+                    {scanOrIdInput && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScanOrIdInput('');
+                          setSelectedQuickMember(null);
+                          setGuestName('');
+                          setGuestKelas('');
+                          setIsQuickDropdownOpen(false);
+                        }}
+                        aria-label="Hapus pencarian"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-slate-400 hover:bg-slate-600 text-white flex items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
                   </div>
-                  {matchedMember ? (
-                    <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs flex items-center gap-2 text-emerald-900 animate-in fade-in duration-150">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <div>
-                        <span className="font-extrabold">{matchedMember.nama}</span>
-                        <span className="text-[11px] text-emerald-700 ml-1.5">
-                          ({matchedMember.jenisAnggota} {matchedMember.kelas ? `• Kelas ${matchedMember.kelas}` : ''})
-                        </span>
+                  <button
+                    type="button"
+                    onClick={handleQuickCariClick}
+                    className="px-5 py-2.5 bg-gradient-to-r from-[#1e3a8a] to-[#2563eb] hover:brightness-110 text-white font-extrabold text-xs sm:text-sm rounded-2xl shadow-xs transition-all cursor-pointer shrink-0"
+                  >
+                    Cari
+                  </button>
+                </div>
+
+                {/* Live Autocomplete Dropdown */}
+                {isQuickDropdownOpen && scanOrIdInput.trim().length > 0 && (
+                  <div className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden">
+                    {quickSuggestions.length > 0 ? (
+                      <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                        {quickSuggestions.map((m) => {
+                          const formattedName = formatNamaGelarEYD(m.nama);
+                          const catRingkas = formatKategoriRingkas(m.jenisAnggota);
+                          const unitLabel = resolveQuickUnit(m);
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => handleSelectQuickSuggestion(m)}
+                              className="w-full text-left px-3.5 py-2.5 hover:bg-blue-50/75 transition-colors flex items-center gap-3 cursor-pointer"
+                            >
+                              <div className="w-10 h-11 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 shrink-0 shadow-2xs">
+                                <MemberPhoto
+                                  foto={m.foto}
+                                  jenisAnggota={m.jenisAnggota}
+                                  jenisKelamin={m.jenisKelamin}
+                                  alt={formattedName}
+                                  className="w-full h-full object-cover object-top"
+                                />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs sm:text-[13px] font-extrabold text-slate-900 truncate leading-snug">
+                                  {formattedName}
+                                </div>
+                                <div className="text-[11px] sm:text-xs text-slate-500 truncate mt-0.5">
+                                  • {catRingkas} ({unitLabel})
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="px-4 py-3 text-xs text-slate-500 text-center">
+                        Tidak ditemukan anggota yang cocok. Anda tetap bisa mengisi nama tamu di bawah.
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {matchedMember && (
+                  <div className="mt-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs flex items-center gap-2.5 text-emerald-900 animate-in fade-in duration-150">
+                    <div className="w-9 h-10 rounded-lg overflow-hidden border border-emerald-300 bg-white shrink-0">
+                      <MemberPhoto
+                        foto={matchedMember.foto}
+                        jenisAnggota={matchedMember.jenisAnggota}
+                        jenisKelamin={matchedMember.jenisKelamin}
+                        alt={formatNamaGelarEYD(matchedMember.nama)}
+                        className="w-full h-full object-cover object-top"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-extrabold truncate">{formatNamaGelarEYD(matchedMember.nama)}</div>
+                      <div className="text-[11px] text-emerald-700 truncate">
+                        • {formatKategoriRingkas(matchedMember.jenisAnggota)} ({resolveQuickUnit(matchedMember)})
                       </div>
                     </div>
-                  ) : scanOrIdInput.trim() ? (
-                    <p className="text-[11px] text-slate-400">
-                      ID tidak ditemukan di database anggota; nama tamu manual dapat diisi di samping.
-                    </p>
-                  ) : null}
-                </div>
+                  </div>
+                )}
+              </div>
 
-                {/* Nama Lengkap Tamu (Fallback jika bukan scan KTA) */}
-                <div className="md:col-span-3 space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700">
-                    Atau Nama Lengkap (Tamu/Umum)
+              <div>
+                <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                  NAMA LENGKAP <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={matchedMember ? formatNamaGelarEYD(matchedMember.nama) : guestName}
+                  onChange={(e) => setGuestName(e.target.value)}
+                  disabled={Boolean(matchedMember)}
+                  placeholder="Nama Siswa / Guru / Staff / Tamu"
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 disabled:bg-slate-50 disabled:text-slate-700 focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                    KATEGORI
                   </label>
-                  <input
-                    type="text"
-                    value={guestName}
-                    onChange={(e) => setGuestName(e.target.value)}
-                    disabled={Boolean(matchedMember)}
-                    placeholder={matchedMember ? matchedMember.nama : 'Ketik nama lengkap...'}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 disabled:bg-slate-100 disabled:text-slate-500 focus:outline-blue-500 focus:bg-white shadow-2xs"
-                  />
-                </div>
-
-                {/* Kategori Pengunjung */}
-                <div className="md:col-span-2 space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700">Kategori</label>
                   <select
                     value={matchedMember ? matchedMember.jenisAnggota : guestType}
                     onChange={(e) => setGuestType(e.target.value as JenisAnggota)}
                     disabled={Boolean(matchedMember)}
-                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 disabled:bg-slate-100 focus:outline-blue-500 focus:bg-white shadow-2xs"
+                    className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 disabled:bg-slate-50 focus:outline-none focus:border-[#2563eb]"
                   >
                     <option value="Siswa">Siswa</option>
                     <option value="Guru">Guru</option>
-                    <option value="Tenaga Kependidikan">Tendik</option>
+                    <option value="Tenaga Kependidikan">Staff / TU</option>
                     <option value="Umum">Umum / Tamu</option>
                   </select>
                 </div>
 
-                {/* Keperluan Kunjungan */}
-                <div className="md:col-span-3 space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700">Aktivitas / Keperluan</label>
-                  <select
-                    value={guestPurpose}
-                    onChange={(e) => {
-                      setGuestPurpose(e.target.value);
-                      if (e.target.value !== AKTIVITAS_LAINNYA_VALUE) setGuestPurposeCustom('');
-                    }}
-                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-blue-500 focus:bg-white shadow-2xs"
-                  >
-                    {quickPurposeOptions.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                    <option value={AKTIVITAS_LAINNYA_VALUE}>{AKTIVITAS_LAINNYA_LABEL}</option>
-                  </select>
-                  {guestPurpose === AKTIVITAS_LAINNYA_VALUE && (
-                    <input
-                      type="text"
-                      required
-                      value={guestPurposeCustom}
-                      onChange={(e) => setGuestPurposeCustom(e.target.value)}
-                      placeholder="Ketik aktivitas lainnya..."
-                      className="w-full px-3 py-2 bg-white border border-blue-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-blue-500"
-                    />
-                  )}
+                <div>
+                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                    KELAS / UNIT
+                  </label>
+                  <input
+                    type="text"
+                    value={matchedMember ? resolveQuickUnit(matchedMember) : guestKelas}
+                    onChange={(e) => setGuestKelas(e.target.value)}
+                    disabled={Boolean(matchedMember)}
+                    placeholder="Kelas / Unit"
+                    className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 disabled:bg-slate-50 focus:outline-none focus:border-[#2563eb]"
+                  />
                 </div>
               </div>
 
-              {/* Action row */}
-              <div className="flex items-center justify-between pt-2">
-                <span className="text-xs text-slate-500 flex items-center gap-1.5">
-                  <Volume2 className="w-3.5 h-3.5 text-blue-600" />
-                  Presensi dilengkapi dengan audio sapaan selamat datang otomatis.
-                </span>
-
-                <button
-                  type="submit"
-                  className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-xl text-xs shadow-md shadow-blue-600/20 transition-all flex items-center gap-2 cursor-pointer"
+              <div>
+                <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                  AKTIVITAS DI PERPUSTAKAAN <span className="text-rose-500">*</span>
+                </label>
+                <select
+                  value={guestPurpose}
+                  onChange={(e) => {
+                    setGuestPurpose(e.target.value);
+                    if (e.target.value !== AKTIVITAS_LAINNYA_VALUE) setGuestPurposeCustom('');
+                  }}
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100"
                 >
-                  <UserCheck className="w-4 h-4" />
-                  <span>Presensi Sekarang</span>
-                </button>
+                  {quickPurposeOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                  <option value={AKTIVITAS_LAINNYA_VALUE}>{AKTIVITAS_LAINNYA_LABEL}</option>
+                </select>
+                {guestPurpose === AKTIVITAS_LAINNYA_VALUE && (
+                  <input
+                    type="text"
+                    required
+                    value={guestPurposeCustom}
+                    onChange={(e) => setGuestPurposeCustom(e.target.value)}
+                    placeholder="Ketik aktivitas lainnya..."
+                    className="mt-2 w-full px-3.5 py-2.5 bg-blue-50/40 border border-blue-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:bg-white focus:border-[#2563eb]"
+                  />
+                )}
               </div>
+
+              <button
+                type="submit"
+                className="w-full py-3 px-5 bg-gradient-to-r from-[#1e3a8a] via-[#1d4ed8] to-[#2563eb] hover:brightness-110 text-white font-extrabold rounded-2xl text-xs sm:text-sm shadow-md shadow-blue-600/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <span className="w-5 h-5 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center font-black text-xs">
+                  ✓
+                </span>
+                <span>Simpan Presensi Mandiri</span>
+              </button>
+
+              <p className="text-[11px] text-slate-400 flex items-center justify-center gap-1.5 pt-0.5">
+                <Volume2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <span>Presensi dilengkapi audio sapaan selamat datang otomatis.</span>
+              </p>
             </form>
           </div>
 
-          {/* Recent Today Visitors */}
-          <div className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-extrabold text-slate-900">Presensi Hari Ini ({totalHariIni} Pengunjung)</h3>
-                <p className="text-xs text-slate-500">Daftar pengunjung terbaru yang melakukan presensi pada hari ini.</p>
+          {/* KANAN: Riwayat Kedatangan Hari Ini (Card List Identik Referensi) */}
+          <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200/90 shadow-sm p-5 sm:p-6 space-y-3.5 flex flex-col">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <History className="w-4 h-4 text-[#1d4ed8] shrink-0" />
+                <h3 className="text-sm font-extrabold text-slate-900 truncate">
+                  Riwayat Kedatangan Pengunjung &amp; Tamu
+                </h3>
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveSubTab('riwayat')}
-                className="text-xs font-bold text-blue-600 hover:text-blue-800 flex items-center gap-1"
-              >
-                <span>Lihat Seluruh Riwayat</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="px-3 py-0.5 rounded-full bg-[#1d4ed8] text-white font-extrabold text-[11px] whitespace-nowrap">
+                  {totalHariIni} Hari Ini
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveSubTab('riwayat')}
+                  className="text-xs font-bold text-[#1d4ed8] hover:text-blue-900 flex items-center gap-0.5 cursor-pointer"
+                >
+                  <span>Semua</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs text-slate-700">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[10px] tracking-wider font-semibold">
-                  <tr>
-                    <th className="py-2.5 px-3">Jam Masuk</th>
-                    <th className="py-2.5 px-3">Nama Pemustaka</th>
-                    <th className="py-2.5 px-3">Kategori &amp; Kelas</th>
-                    <th className="py-2.5 px-3">Keperluan</th>
-                    <th className="py-2.5 px-3">No. Anggota / NIS</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {recentTodayVisits.map((k) => (
-                    <tr key={k.id} className="hover:bg-slate-50/70">
-                      <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{k.waktuMasuk}</td>
-                      <td className="py-2.5 px-3 font-bold text-blue-900">{k.nama}</td>
-                      <td className="py-2.5 px-3">
-                        <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-semibold text-[10px]">
-                          {k.jenisPengunjung}
-                        </span>
-                        {k.kelas && <span className="ml-1.5 text-slate-600 font-medium">{k.kelas}</span>}
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-700">{k.keperluan}</td>
-                      <td className="py-2.5 px-3 font-mono text-slate-500">{k.nomorAnggota || '-'}</td>
-                    </tr>
-                  ))}
-                  {recentTodayVisits.length === 0 && (
-                    <tr>
-                      <td colSpan={5} className="py-8 text-center text-slate-400">
-                        Belum ada pengunjung presensi pada hari ini.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+            <p className="text-xs text-slate-400 -mt-1.5">
+              Menampilkan 5–6 kedatangan awal hari ini (Gulir ke bawah untuk melihat seluruhnya)
+            </p>
+
+            {recentTodayVisits.length === 0 ? (
+              <div className="flex-1 py-12 text-center rounded-2xl bg-slate-50/70 border border-dashed border-slate-200 flex flex-col items-center justify-center gap-1.5">
+                <Users className="w-7 h-7 text-slate-300" />
+                <p className="text-xs text-slate-500 font-medium">
+                  Belum ada pengunjung presensi pada hari ini.
+                </p>
+              </div>
+            ) : (
+              <div className="max-h-[460px] overflow-y-auto space-y-2.5 pr-1">
+                {recentTodayVisits.map((k) => {
+                  const matched =
+                    (k.anggotaId && memberLookupMap.get(k.anggotaId.toLowerCase())) ||
+                    (k.nomorAnggota && memberLookupMap.get(k.nomorAnggota.toLowerCase())) ||
+                    memberLookupMap.get(`name:${k.nama.trim().toLowerCase()}`);
+                  const displayName = formatNamaGelarEYD(k.nama);
+                  const catLabel = formatKategoriRingkas(k.jenisPengunjung);
+                  const kelasLabel = k.kelas || k.asalInstansi || '-';
+                  const dateTimePill = formatTanggalJamRiwayat(k.tanggal, k.waktuMasuk);
+
+                  return (
+                    <div
+                      key={k.id}
+                      className="bg-white border border-slate-200/85 hover:border-blue-200 rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3 shadow-2xs transition-colors"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div className="w-11 h-12 rounded-xl overflow-hidden border border-slate-200 bg-blue-50 shrink-0 shadow-2xs">
+                          <MemberPhoto
+                            foto={matched?.foto}
+                            jenisAnggota={matched?.jenisAnggota || k.jenisPengunjung}
+                            jenisKelamin={matched?.jenisKelamin || k.jenisKelamin}
+                            alt={displayName}
+                            className="w-full h-full object-cover object-top"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs sm:text-[13px] font-extrabold text-slate-900 truncate leading-snug">
+                            {displayName}
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                            {catLabel} • {kelasLabel} • {k.keperluan}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="px-3 py-1.5 rounded-xl bg-blue-50/85 border border-blue-100 text-[#1d4ed8] font-mono font-bold text-[11px] shrink-0 whitespace-nowrap">
+                        {dateTimePill}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1047,74 +1393,21 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
               </div>
             </div>
 
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
-                  <button
-                    type="button"
-                    onClick={() => setFilterPeriod('today')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      filterPeriod === 'today' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    Hari Ini ({totalHariIni})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFilterPeriod('range');
-                      if (!filterStartDate) setFilterStartDate(todayStr);
-                      if (!filterEndDate) setFilterEndDate(todayStr);
-                    }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      filterPeriod === 'range' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    Rentang Tanggal
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFilterPeriod('all')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      filterPeriod === 'all' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    Semua Riwayat ({activeKunjungan.length})
-                  </button>
+            {/* Header Riwayat + Badge + Action Buttons */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-1">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <History className="w-4 h-4 text-[#1d4ed8] shrink-0" />
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    Riwayat Kedatangan Pengunjung &amp; Tamu
+                  </h3>
+                  <span className="px-3 py-0.5 rounded-full bg-[#1d4ed8] text-white font-extrabold text-[11px] shadow-2xs whitespace-nowrap">
+                    {filteredKunjungan.length} {riwayatPeriodBadgeLabel}
+                  </span>
                 </div>
-
-                <select
-                  value={filterCategory}
-                  onChange={(e) => setFilterCategory(e.target.value as 'ALL' | JenisAnggota)}
-                  className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700"
-                >
-                  <option value="ALL">Semua Kategori</option>
-                  <option value="Siswa">Siswa</option>
-                  <option value="Guru">Guru</option>
-                  <option value="Tenaga Kependidikan">Tenaga Kependidikan</option>
-                  <option value="Umum">Umum</option>
-                </select>
-
-                <div className="relative min-w-[200px]">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Cari nama, kelas, NIS..."
-                    className="w-full pl-9 pr-8 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                      title="Hapus pencarian"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
+                <p className="text-[11px] text-slate-400">
+                  Menampilkan 5–6 kedatangan awal (Gulir ke bawah untuk melihat seluruhnya)
+                </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1188,6 +1481,127 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
                   </button>
                 )}
               </div>
+            </div>
+
+            {/* Filter Bar Identik Referensi: Periode + Filter + Kategori + Kelas */}
+            <div className="space-y-2 pt-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'today', label: 'Hari Ini' },
+                    { id: 'week', label: 'Mingguan' },
+                    { id: 'month', label: 'Bulanan' },
+                    { id: 'year', label: 'Tahunan' },
+                    { id: 'range', label: 'Kustom' },
+                    { id: 'all', label: 'Semua Riwayat' },
+                  ] as const
+                ).map((p) => {
+                  const isActive = filterPeriod === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setFilterPeriod(p.id);
+                        if (p.id === 'range') {
+                          if (!filterStartDate) setFilterStartDate(todayStr);
+                          if (!filterEndDate) setFilterEndDate(todayStr);
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap border ${
+                        isActive
+                          ? 'bg-[#1d4ed8] text-white border-[#1d4ed8] shadow-sm shadow-blue-600/25'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:text-slate-900 shadow-2xs'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  onClick={() => setIsRiwayatFilterOpen((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap border ${
+                    isRiwayatFilterOpen ||
+                    filterCategory !== 'ALL' ||
+                    filterClass !== 'ALL' ||
+                    searchQuery.trim()
+                      ? 'bg-[#1e3a8a] text-white border-[#1e3a8a] shadow-sm'
+                      : 'bg-slate-900 hover:bg-slate-800 text-white border-slate-900 shadow-xs'
+                  }`}
+                >
+                  <Filter className="w-3.5 h-3.5" />
+                  <span>Filter</span>
+                  {(filterCategory !== 'ALL' ||
+                    filterClass !== 'ALL' ||
+                    searchQuery.trim()) && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                  )}
+                </button>
+              </div>
+
+              {isRiwayatFilterOpen && (
+                <div className="space-y-2 pt-0.5 animate-in fade-in duration-150">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(['ALL', 'Siswa', 'Guru', 'Staff', 'PPL', 'Umum'] as const).map((cat) => {
+                      const isActive = filterCategory === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => {
+                            setFilterCategory(cat);
+                            if (cat !== 'ALL' && cat !== 'Siswa') setFilterClass('ALL');
+                          }}
+                          className={`px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap border ${
+                            isActive
+                              ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+                          }`}
+                        >
+                          {cat === 'ALL' ? 'Semua' : cat}
+                        </button>
+                      );
+                    })}
+
+                    <select
+                      value={filterClass}
+                      onChange={(e) => setFilterClass(e.target.value)}
+                      aria-label="Filter Kelas"
+                      className="px-3 py-1 rounded-xl text-xs font-bold bg-white border border-blue-200 text-[#1d4ed8] focus:outline-none focus:border-[#2563eb] cursor-pointer"
+                    >
+                      <option value="ALL">Kelas: Semua</option>
+                      {riwayatClassOptions.map((cls) => (
+                        <option key={cls} value={cls}>
+                          Kelas: {cls}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="relative max-w-md pt-0.5">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Cari nama, kelas, aktivitas, atau NIS/NIP..."
+                      className="w-full pl-9 pr-8 py-2 bg-slate-50 focus:bg-white border border-slate-200 focus:border-[#2563eb] rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        title="Hapus pencarian"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {gasSyncBanner && (
@@ -1331,103 +1745,123 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
             )}
           </div>
 
-          {/* Log Table */}
-          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs text-slate-700">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[10px] tracking-wider font-semibold">
-                  <tr>
-                    {isAdmin && (
-                      <th className="py-3 px-3 text-center w-10">
-                        <input
-                          type="checkbox"
-                          checked={
-                            editableFilteredVisits.length > 0 &&
-                            selectedVisitIds.length === editableFilteredVisits.length
-                          }
-                          onChange={handleSelectAll}
-                          className="w-4 h-4 rounded text-blue-600"
-                        />
-                      </th>
-                    )}
-                    <th className="py-3 px-3">Waktu &amp; Tanggal</th>
-                    <th className="py-3 px-3">Nama Pemustaka</th>
-                    <th className="py-3 px-3">Kategori &amp; Kelas</th>
-                    <th className="py-3 px-3">Keperluan Kunjungan</th>
-                    <th className="py-3 px-3">No. KTA / NIS</th>
-                    {isAdmin && <th className="py-3 px-3 text-right">Aksi</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-xs">
-                  {filteredKunjungan.map((k) => {
-                    const isEmbedRow = k.sumberData === 'embed';
-                    const isSelected = selectedVisitIds.includes(k.id);
-                    return (
-                      <tr key={k.id} className={`hover:bg-slate-50/80 ${isSelected ? 'bg-blue-50/40' : ''}`}>
+          {/* Visitor Card List (Identik Referensi + Aksi Admin) */}
+          <div className="bg-[#fbfcfe] rounded-3xl border border-slate-200/90 shadow-sm p-3.5 sm:p-4 space-y-2.5">
+            {isAdmin && editableFilteredVisits.length > 0 && (
+              <div className="flex items-center justify-between px-2 pb-1 text-xs text-slate-600">
+                <label className="inline-flex items-center gap-2 font-bold cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={
+                      editableFilteredVisits.length > 0 &&
+                      selectedVisitIds.length === editableFilteredVisits.length
+                    }
+                    onChange={handleSelectAll}
+                    className="w-4 h-4 rounded text-blue-600 cursor-pointer"
+                  />
+                  <span>Pilih Semua ({editableFilteredVisits.length} rekaman)</span>
+                </label>
+                <span className="text-[11px] text-slate-400 font-medium">
+                  Gulir ke bawah untuk melihat seluruh kedatangan
+                </span>
+              </div>
+            )}
+
+            {filteredKunjungan.length === 0 ? (
+              <div className="py-12 px-4 text-center rounded-2xl bg-white border border-dashed border-slate-200 space-y-1.5">
+                <Users className="w-7 h-7 text-slate-300 mx-auto" />
+                <p className="text-xs text-slate-500 font-medium">
+                  Tidak ditemukan rekaman presensi kunjungan untuk pencarian / filter ini.
+                </p>
+              </div>
+            ) : (
+              <div className="max-h-[540px] overflow-y-auto space-y-2.5 pr-1">
+                {filteredKunjungan.map((k) => {
+                  const isEmbedRow = k.sumberData === 'embed';
+                  const isSelected = selectedVisitIds.includes(k.id);
+                  const matched =
+                    (k.anggotaId && memberLookupMap.get(k.anggotaId.toLowerCase())) ||
+                    (k.nomorAnggota && memberLookupMap.get(k.nomorAnggota.toLowerCase())) ||
+                    memberLookupMap.get(`name:${k.nama.trim().toLowerCase()}`);
+                  const displayName = formatNamaGelarEYD(k.nama);
+                  const catLabel = formatKategoriRingkas(k.jenisPengunjung);
+                  const kelasLabel = k.kelas || k.asalInstansi || '-';
+                  const dateTimePill = formatTanggalJamRiwayat(k.tanggal, k.waktuMasuk);
+
+                  return (
+                    <div
+                      key={k.id}
+                      className={`bg-white border rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3 shadow-2xs transition-colors ${
+                        isSelected
+                          ? 'border-blue-400 bg-blue-50/40'
+                          : 'border-slate-200/85 hover:border-blue-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
                         {isAdmin && (
-                          <td className="py-3 px-3 text-center">
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              onChange={() => handleToggleSelect(k.id)}
-                              className="w-4 h-4 rounded text-blue-600 cursor-pointer"
-                            />
-                          </td>
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => handleToggleSelect(k.id)}
+                            className="w-4 h-4 rounded text-blue-600 cursor-pointer shrink-0"
+                          />
                         )}
-                        <td className="py-3 px-3 font-mono">
-                          <div className="font-bold text-slate-900">{k.waktuMasuk || '-'}</div>
-                          <div className="text-[10px] text-slate-400">{k.tanggal || '-'}</div>
-                        </td>
-                        <td className="py-3 px-3">
+                        <div className="w-11 h-12 rounded-xl overflow-hidden border border-slate-200 bg-blue-50 shrink-0 shadow-2xs">
+                          <MemberPhoto
+                            foto={matched?.foto}
+                            jenisAnggota={matched?.jenisAnggota || k.jenisPengunjung}
+                            jenisKelamin={matched?.jenisKelamin || k.jenisKelamin}
+                            alt={displayName}
+                            className="w-full h-full object-cover object-top"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-bold text-blue-900">{k.nama}</span>
+                            <span className="text-xs sm:text-[13px] font-extrabold text-slate-900 truncate leading-snug">
+                              {displayName}
+                            </span>
                             {isEmbedRow && (
-                              <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold">
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold shrink-0">
                                 Sematan
                               </span>
                             )}
                           </div>
-                        </td>
-                        <td className="py-3 px-3">
-                          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-medium text-[10px]">
-                            {k.jenisPengunjung}
-                          </span>
-                          {k.kelas && <span className="ml-1.5 font-semibold text-slate-600">{k.kelas}</span>}
-                        </td>
-                        <td className="py-3 px-3 text-slate-700">{k.keperluan}</td>
-                        <td className="py-3 px-3 font-mono text-slate-500">{k.nomorAnggota || '-'}</td>
+                          <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                            {catLabel} • {kelasLabel} • {k.keperluan}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="px-3 py-1.5 rounded-xl bg-blue-50/85 border border-blue-100 text-[#1d4ed8] font-mono font-bold text-[11px] whitespace-nowrap">
+                          {dateTimePill}
+                        </span>
                         {isAdmin && (
-                          <td className="py-3 px-3 text-right space-x-1 whitespace-nowrap">
+                          <div className="flex items-center gap-0.5 pl-1">
                             <button
+                              type="button"
                               onClick={() => setEditingVisit(k)}
-                              className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded cursor-pointer transition-colors"
+                              className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg cursor-pointer transition-colors"
                               title="Edit data presensi"
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
                             <button
-                              onClick={() => setVisitToDelete({ id: k.id, nama: k.nama })}
-                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded cursor-pointer transition-colors"
+                              type="button"
+                              onClick={() => setVisitToDelete({ id: k.id, nama: displayName })}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer transition-colors"
                               title="Hapus presensi"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
-                          </td>
+                          </div>
                         )}
-                      </tr>
-                    );
-                  })}
-
-                  {filteredKunjungan.length === 0 && (
-                    <tr>
-                      <td colSpan={isAdmin ? 7 : 5} className="py-10 text-center text-slate-400 text-xs">
-                        Tidak ditemukan rekaman presensi kunjungan untuk pencarian / filter ini.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -2112,7 +2546,7 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
                     {k.tanggal || '-'} {(k.waktuMasuk || '').slice(0, 5)}
                   </td>
                   <td className="py-1.5 px-2 border-r border-black font-mono">{k.nomorAnggota || '-'}</td>
-                  <td className="py-1.5 px-2 border-r border-black font-bold uppercase">{k.nama}</td>
+                  <td className="py-1.5 px-2 border-r border-black font-bold">{formatNamaGelarEYD(k.nama)}</td>
                   <td className="py-1.5 px-2 border-r border-black">{k.jenisPengunjung}</td>
                   <td className="py-1.5 px-2 border-r border-black">{k.kelas || '-'}</td>
                   <td className="py-1.5 px-2 border-r border-black">{k.keperluan}</td>

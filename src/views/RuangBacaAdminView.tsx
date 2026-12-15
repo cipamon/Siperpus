@@ -78,7 +78,7 @@ export const RuangBacaAdminView: React.FC<RuangBacaAdminViewProps> = ({ dbState 
     settings.ruangBacaSumberUrl || 'https://buku.kemendikdasmen.go.id/'
   );
   const [ruangBacaJenjangDefault, setRuangBacaJenjangDefault] = useState<
-    'SMA_SMK' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'SMADA' | 'UIMEDAN' | 'ROWLAND' | 'NONTEKS' | 'SMP' | 'SD' | 'ALL'
+    'SMA_SMK' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'EBOOK_SUNNAH' | 'SMADA' | 'UIMEDAN' | 'ROWLAND' | 'NONTEKS' | 'SMP' | 'SD' | 'ALL'
   >(settings.ruangBacaJenjangDefault || 'ALL');
   const [ruangBacaIzinkanBaca, setRuangBacaIzinkanBaca] = useState<boolean>(
     settings.ruangBacaIzinkanBaca !== false
@@ -688,14 +688,15 @@ export const RuangBacaAdminView: React.FC<RuangBacaAdminViewProps> = ({ dbState 
                       onChange={(e) => setRuangBacaJenjangDefault(e.target.value as any)}
                       className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl font-bold text-slate-900"
                     >
-                      <option value="ALL">Semua Koleksi (SIBI + D-Buku Isparmo + Sejarah Indonesia + SMAN 2 PPU + UI Medan + Rowland Pasaribu)</option>
+                      <option value="ALL">Semua Koleksi (Seluruh Sumber E-Book &amp; Koleksi Digital)</option>
                       <option value="DBUKU_ISPARMO">Koleksi D-BUKUSEKOLAH Isparmo (1.054 Buku PDF Kemendikdasmen)</option>
                       <option value="SEJARAH_INDONESIA">Koleksi Sejarah Indonesia (Dinamika Kebangsaan Jilid I–V &amp; SNI Jilid I–VI)</option>
+                      <option value="EBOOK_SUNNAH">Koleksi E-Book Sunnah &amp; Keislaman</option>
                       <option value="SMA_SMK">SIBI SMA / MA / SMK (Kelas X, XI, XII)</option>
-                      <option value="SMADA">Koleksi E-Book SMAN 2 PPU (255 Buku Mapel & Novel)</option>
-                      <option value="UIMEDAN">Koleksi E-Book Fiksi & Literasi UI Medan (104 Buku)</option>
+                      <option value="SMADA">Koleksi E-Book SMAN 2 PPU (255 Buku Mapel &amp; Novel)</option>
+                      <option value="UIMEDAN">Koleksi E-Book Fiksi &amp; Literasi UI Medan (104 Buku)</option>
                       <option value="ROWLAND">Koleksi E-Book Rowland Pasaribu (572 Buku)</option>
-                      <option value="NONTEKS">SIBI Buku Nonteks & Literasi Umum</option>
+                      <option value="NONTEKS">SIBI Buku Nonteks &amp; Literasi Umum</option>
                       <option value="SMP">SIBI SMP / MTs</option>
                       <option value="SD">SIBI SD / MI</option>
                     </select>

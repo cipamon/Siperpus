@@ -33,6 +33,8 @@ import {
   ChevronUp,
   PanelLeftClose,
   PanelLeftOpen,
+  RefreshCw,
+  ExternalLink,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { Anggota, Buku, Denda, Eksemplar, KondisiBuku, Peminjaman, PeminjamanItem, Pengembalian, ReservasiBuku, StatusReservasiBuku } from '../types';
@@ -96,6 +98,50 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
   // Notification states
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+
+  // Two-Way GAS Sirkulasi Sync states
+  const [isGasSyncing, setIsGasSyncing] = useState(false);
+  const [gasSyncNotice, setGasSyncNotice] = useState<{
+    type: 'success' | 'info' | 'error';
+    message: string;
+    time?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (settings.sirkulasiGasUrl && settings.sirkulasiGasAutoSync !== false) {
+      db.pullSirkulasiFromGas({ force: false }).catch(() => {});
+    }
+  }, [settings.sirkulasiGasUrl, settings.sirkulasiGasAutoSync]);
+
+  const handleBidirectionalGasSync = async () => {
+    setIsGasSyncing(true);
+    setGasSyncNotice(null);
+    try {
+      const res = await db.syncSirkulasiGasBidirectional({ includeMaster: true });
+      setGasSyncNotice({
+        type: !res.ok ? 'error' : res.webhookRecommended ? 'info' : 'success',
+        message: res.message,
+        time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+      });
+    } finally {
+      setIsGasSyncing(false);
+    }
+  };
+
+  const handlePullGasOnly = async () => {
+    setIsGasSyncing(true);
+    setGasSyncNotice(null);
+    try {
+      const res = await db.pullSirkulasiFromGas({ force: true });
+      setGasSyncNotice({
+        type: !res.ok ? 'error' : res.webhookRecommended ? 'info' : 'success',
+        message: res.message,
+        time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+      });
+    } finally {
+      setIsGasSyncing(false);
+    }
+  };
 
   useEffect(() => {
     if (errorMsg) {
@@ -902,6 +948,73 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
         <div className="p-3 bg-rose-50 border border-rose-300 text-rose-800 rounded-xl text-xs flex items-center gap-2 shadow-xs">
           <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
           <span className="font-semibold">{errorMsg}</span>
+        </div>
+      )}
+
+      {/* Bar Sinkronisasi 2 Arah Sirkulasi <-> Google Apps Script */}
+      {settings.sirkulasiGasUrl && (
+        <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 no-print">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+              <ArrowLeftRight className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-slate-800 flex items-center gap-2 flex-wrap">
+                <span>Sinkron 2 Arah GAS Sirkulasi</span>
+                {gasSyncNotice?.time && (
+                  <span className="text-[10px] font-mono text-slate-400 font-normal">
+                    ({gasSyncNotice.time})
+                  </span>
+                )}
+              </div>
+              <p
+                className={`text-[11px] truncate ${
+                  gasSyncNotice?.type === 'error'
+                    ? 'text-rose-600'
+                    : gasSyncNotice?.type === 'success'
+                    ? 'text-emerald-700'
+                    : 'text-slate-500'
+                }`}
+                title={gasSyncNotice?.message || 'Terhubung ke Google Apps Script Sirkulasi'}
+              >
+                {gasSyncNotice?.message ||
+                  'Peminjaman, pengembalian, perpanjangan & denda diselaraskan 2 arah dengan Google Apps Script.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={handlePullGasOnly}
+              disabled={isGasSyncing}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isGasSyncing ? 'animate-spin' : ''}`} />
+              <span>Tarik GAS</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleBidirectionalGasSync}
+              disabled={isGasSyncing}
+              className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>{isGasSyncing ? 'Menyinkronkan...' : 'Sinkron 2 Arah'}</span>
+            </button>
+            {settings.sirkulasiGasUrl.startsWith('https://') && (
+              <a
+                href={settings.sirkulasiGasUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold inline-flex items-center gap-1"
+                title="Buka Web App GAS Sirkulasi"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Buka GAS</span>
+              </a>
+            )}
+          </div>
         </div>
       )}
 

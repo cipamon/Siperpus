@@ -123,12 +123,14 @@ export default defineConfig(() => {
       }),
     ],
     resolve: {
-      dedupe: ['react', 'react-dom'],
+      dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
       alias: {
         '@': path.resolve(process.cwd(), '.'),
       },
     },
     optimizeDeps: {
+      entries: ['index.html', 'src/**/*.{ts,tsx}'],
+      holdUntilCrawlEnd: true,
       include: [
         'react',
         'react-dom',
@@ -136,6 +138,16 @@ export default defineConfig(() => {
         'react/jsx-runtime',
         'react/jsx-dev-runtime',
         'lucide-react',
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+        'recharts',
+        'xlsx',
+        'jspdf',
+        'jspdf-autotable',
+        'jsbarcode',
+        'qrcode',
+        'html5-qrcode',
       ],
     },
     build: {

@@ -38,8 +38,10 @@ import {
   ChevronUp,
   PanelLeftClose,
   PanelLeftOpen,
+  Copy,
+  ArrowLeftRight,
 } from 'lucide-react';
-import { DatabaseState, db, formatMasaBerlakuDisplay } from '../services/db';
+import { DatabaseState, db, DEFAULT_SIRKULASI_GAS_URL, formatMasaBerlakuDisplay } from '../services/db';
 import { Settings, SocialMediaPlatform } from '../types';
 import { applyDynamicFavicon } from '../utils/siteIconHelper';
 import { KopSurat, LogoJawaTengah, LogoSmasaKudus, LogoKabupatenKudus, LogoPerpustakaanSmasa } from '../components/KopSurat';
@@ -143,6 +145,9 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
       dbState.settings.bukuTamuGasUrl ??
       'https://script.google.com/macros/s/AKfycbwJRbAzl9cQ0sRUqr4Cezg8joRZorydEtJFYL5EPaOIG5jjvJHMUXBRgdXMD97ccsZE/exec',
     bukuTamuGasAutoSync: dbState.settings.bukuTamuGasAutoSync ?? true,
+    sirkulasiGasUrl: dbState.settings.sirkulasiGasUrl ?? DEFAULT_SIRKULASI_GAS_URL,
+    sirkulasiGasToken: dbState.settings.sirkulasiGasToken ?? '',
+    sirkulasiGasAutoSync: dbState.settings.sirkulasiGasAutoSync ?? true,
     jabatanKepalaSekolah: dbState.settings.jabatanKepalaSekolah || 'Kepala SMA Negeri 1 Kudus',
     ttdKepalaSekolahUrl: dbState.settings.ttdKepalaSekolahUrl ?? '',
     stempelKepalaSekolahUrl: dbState.settings.stempelKepalaSekolahUrl ?? '',
@@ -252,6 +257,65 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
   const [activeSettingsSection, setActiveSettingsSection] = useState<string>('pengaturan-identitas');
   const [isSubmenuCollapsed, setIsSubmenuCollapsed] = useState(false);
   const settingsContentRef = React.useRef<HTMLDivElement | null>(null);
+  const [isSirkulasiGasTesting, setIsSirkulasiGasTesting] = useState(false);
+  const [isSirkulasiGasSyncing, setIsSirkulasiGasSyncing] = useState(false);
+  const [showSirkulasiToken, setShowSirkulasiToken] = useState(false);
+  const [copiedSirkulasiWebhook, setCopiedSirkulasiWebhook] = useState(false);
+  const [sirkulasiGasNotice, setSirkulasiGasNotice] = useState<{
+    type: 'success' | 'info' | 'error';
+    message: string;
+  } | null>(null);
+
+  const webSirkulasiWebhookUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/api/gas-sync` : '/api/gas-sync';
+
+  const handleTestSirkulasiGas = async () => {
+    setIsSirkulasiGasTesting(true);
+    setSirkulasiGasNotice(null);
+    try {
+      const res = await db.pingSirkulasiGas({
+        customUrl: formSettings.sirkulasiGasUrl,
+        customToken: formSettings.sirkulasiGasToken,
+      });
+      setSirkulasiGasNotice({
+        type: res.ok ? 'success' : 'error',
+        message: res.message,
+      });
+    } finally {
+      setIsSirkulasiGasTesting(false);
+    }
+  };
+
+  const handleSyncSirkulasiGasNow = async () => {
+    setIsSirkulasiGasSyncing(true);
+    setSirkulasiGasNotice(null);
+    try {
+      db.updateSettings({
+        sirkulasiGasUrl: (formSettings.sirkulasiGasUrl || '').trim(),
+        sirkulasiGasToken: (formSettings.sirkulasiGasToken || '').trim(),
+        sirkulasiGasAutoSync: formSettings.sirkulasiGasAutoSync ?? true,
+      });
+      const res = await db.syncSirkulasiGasBidirectional({
+        customUrl: formSettings.sirkulasiGasUrl,
+        customToken: formSettings.sirkulasiGasToken,
+        includeMaster: true,
+      });
+      setSirkulasiGasNotice({
+        type: !res.ok ? 'error' : res.webhookRecommended ? 'info' : 'success',
+        message: res.message,
+      });
+    } finally {
+      setIsSirkulasiGasSyncing(false);
+    }
+  };
+
+  const handleCopySirkulasiWebhook = async () => {
+    try {
+      await navigator.clipboard.writeText(webSirkulasiWebhookUrl);
+      setCopiedSirkulasiWebhook(true);
+      setTimeout(() => setCopiedSirkulasiWebhook(false), 2500);
+    } catch {}
+  };
 
   const settingsMenuItems = [
     { id: 'pengaturan-identitas', num: '1', label: 'Identitas Sekolah', icon: Building2 },
@@ -3206,7 +3270,10 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                     }
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900"
                   >
-                    <option value="ALL">Semua Koleksi (SIBI + SMAN 2 PPU + UI Medan + Rowland Pasaribu)</option>
+                    <option value="ALL">Semua Koleksi (Seluruh Sumber E-Book &amp; Koleksi Digital)</option>
+                    <option value="DBUKU_ISPARMO">Koleksi D-BUKUSEKOLAH Isparmo (1.054 Buku PDF Kemendikdasmen)</option>
+                    <option value="SEJARAH_INDONESIA">Koleksi Sejarah Indonesia (Dinamika Kebangsaan Jilid I–V &amp; SNI Jilid I–VI)</option>
+                    <option value="EBOOK_SUNNAH">Koleksi E-Book Sunnah &amp; Keislaman</option>
                     <option value="SMA_SMK">SIBI SMA / MA / SMK (Kelas X, XI, XII)</option>
                     <option value="SMADA">Koleksi E-Book SMAN 2 PPU (255 Buku Mapel &amp; Novel)</option>
                     <option value="UIMEDAN">Koleksi E-Book Fiksi &amp; Literasi UI Medan (104 Buku)</option>
@@ -4618,6 +4685,154 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                 placeholder="https://docs.google.com/spreadsheets/d/..."
                 className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-xs font-mono text-slate-800"
               />
+            </div>
+          </div>
+
+          {/* Integrasi Khusus Sinkronisasi 2 Arah Sirkulasi <-> Google Apps Script */}
+          <div className="mt-5 pt-5 border-t border-slate-200 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                  <ArrowLeftRight className="w-4 h-4 text-blue-600" />
+                  <span>Sinkronisasi 2 Arah Sirkulasi ↔ Google Apps Script</span>
+                </h4>
+                <p className="text-slate-500 text-[11px] mt-0.5">
+                  Menyelaraskan transaksi Peminjaman, Pengembalian, Perpanjangan, Denda, dan status Eksemplar antara Web SIPERPUS dengan aplikasi GAS Sirkulasi.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={formSettings.sirkulasiGasAutoSync ?? true}
+                  onChange={(e) =>
+                    setFormSettings({ ...formSettings, sirkulasiGasAutoSync: e.target.checked })
+                  }
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+                <span>Auto-Sync saat Transaksi</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  URL Web App GAS Sirkulasi (<code className="font-mono">/exec</code>)
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={formSettings.sirkulasiGasUrl || ''}
+                    onChange={(e) =>
+                      setFormSettings({ ...formSettings, sirkulasiGasUrl: e.target.value })
+                    }
+                    placeholder="https://script.google.com/macros/s/AKfycb.../exec"
+                    className="flex-1 px-3.5 py-2.5 border border-slate-300 rounded-xl text-xs font-mono text-slate-800"
+                  />
+                  {formSettings.sirkulasiGasUrl?.startsWith('https://') && (
+                    <a
+                      href={formSettings.sirkulasiGasUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors shrink-0"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Buka GAS</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Sync Secret Token (Opsional — Samakan dengan Token di GAS)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type={showSirkulasiToken ? 'text' : 'password'}
+                      value={formSettings.sirkulasiGasToken || ''}
+                      onChange={(e) =>
+                        setFormSettings({ ...formSettings, sirkulasiGasToken: e.target.value })
+                      }
+                      placeholder="Kosongkan jika belum diatur di GAS"
+                      className="flex-1 px-3.5 py-2 border border-slate-300 rounded-xl text-xs font-mono text-slate-800"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSirkulasiToken((v) => !v)}
+                      className="px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-600 text-xs font-semibold cursor-pointer"
+                      title={showSirkulasiToken ? 'Sembunyikan token' : 'Tampilkan token'}
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Endpoint Webhook Web (Isi ke kolom <code className="font-mono">WEB_SYNC_URL</code> di GAS)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={webSirkulasiWebhookUrl}
+                      className="flex-1 px-3 py-2 border border-slate-200 bg-slate-50 rounded-xl text-xs font-mono text-slate-700 select-all"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCopySirkulasiWebhook}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer shrink-0"
+                    >
+                      {copiedSirkulasiWebhook ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedSirkulasiWebhook ? 'Tersalin' : 'Salin'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleTestSirkulasiGas}
+                  disabled={isSirkulasiGasTesting || isSirkulasiGasSyncing}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {isSirkulasiGasTesting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Globe className="w-3.5 h-3.5 text-emerald-600" />
+                  )}
+                  <span>Uji Koneksi GAS (Ping)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSyncSirkulasiGasNow}
+                  disabled={isSirkulasiGasTesting || isSirkulasiGasSyncing}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {isSirkulasiGasSyncing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  <span>Sinkronkan Sirkulasi 2 Arah Sekarang</span>
+                </button>
+              </div>
+
+              {sirkulasiGasNotice && (
+                <div
+                  className={`p-3 rounded-xl text-xs border ${
+                    sirkulasiGasNotice.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : sirkulasiGasNotice.type === 'info'
+                      ? 'bg-blue-50 border-blue-200 text-blue-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  {sirkulasiGasNotice.message}
+                </div>
+              )}
             </div>
           </div>
         </div>
