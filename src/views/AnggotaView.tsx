@@ -539,6 +539,13 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
         m.nomorAnggota.toLowerCase().includes(q) ||
         m.nisNip.includes(searchQuery) ||
         (m.nisn || '').includes(searchQuery) ||
+        (m.nik || '').includes(searchQuery) ||
+        (m.noKk || '').includes(searchQuery) ||
+        (m.sekolahAsal || '').toLowerCase().includes(q) ||
+        (m.kelurahan || '').toLowerCase().includes(q) ||
+        (m.kecamatan || '').toLowerCase().includes(q) ||
+        (m.dataAyah?.nama || '').toLowerCase().includes(q) ||
+        (m.dataIbu?.nama || '').toLowerCase().includes(q) ||
         (m.waliKelas || '').toLowerCase().includes(q);
       const matchJenis = !filterJenis || m.jenisAnggota === filterJenis;
       const matchKelas =
@@ -616,7 +623,66 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
       return;
     }
 
-    const headers = [...MEMBER_TEMPLATE_HEADERS];
+    const headers = [
+      ...MEMBER_TEMPLATE_HEADERS,
+      'NIK',
+      'Agama',
+      'RT',
+      'RW',
+      'Dusun',
+      'Kelurahan/Desa',
+      'Kecamatan',
+      'Kode Pos',
+      'Jenis Tinggal',
+      'Alat Transportasi',
+      'Telepon',
+      'E-Mail Pribadi',
+      'SKHUN',
+      'Penerima KPS',
+      'No. KPS',
+      'Nama Ayah',
+      'Tahun Lahir Ayah',
+      'Pendidikan Ayah',
+      'Pekerjaan Ayah',
+      'Penghasilan Ayah',
+      'NIK Ayah',
+      'Nama Ibu',
+      'Tahun Lahir Ibu',
+      'Pendidikan Ibu',
+      'Pekerjaan Ibu',
+      'Penghasilan Ibu',
+      'NIK Ibu',
+      'Nama Wali',
+      'Tahun Lahir Wali',
+      'Pendidikan Wali',
+      'Pekerjaan Wali',
+      'Penghasilan Wali',
+      'NIK Wali',
+      'Rombel Saat Ini',
+      'No. Peserta UN',
+      'No. Seri Ijazah',
+      'Penerima KIP',
+      'Nomor KIP',
+      'Nama di KIP',
+      'Nomor KKS',
+      'No. Registrasi Akta Lahir',
+      'Bank',
+      'Nomor Rekening Bank',
+      'Rekening Atas Nama',
+      'Layak PIP',
+      'Alasan Layak PIP',
+      'Kebutuhan Khusus',
+      'Sekolah Asal',
+      'Anak Ke-',
+      'Lintang',
+      'Bujur',
+      'No. KK',
+      'Berat Badan (kg)',
+      'Tinggi Badan (cm)',
+      'Lingkar Kepala (cm)',
+      'Jumlah Saudara Kandung',
+      'Jarak Rumah ke Sekolah (km)',
+    ];
     const data = targetList.map((m) => [
       m.nomorAnggota || '',
       m.nisNip || '',
@@ -638,6 +704,63 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
       m.tanggalDaftar || '',
       m.masaBerlaku || '',
       m.tahunAjaran || '',
+      m.nik || '',
+      m.agama || '',
+      m.rt || '',
+      m.rw || '',
+      m.dusun || '',
+      m.kelurahan || '',
+      m.kecamatan || '',
+      m.kodePos || '',
+      m.jenisTinggal || '',
+      m.alatTransportasi || '',
+      m.telepon || '',
+      m.emailPribadi || '',
+      m.skhun || '',
+      m.penerimaKps || '',
+      m.noKps || '',
+      m.dataAyah?.nama || '',
+      m.dataAyah?.tahunLahir || '',
+      m.dataAyah?.jenjangPendidikan || '',
+      m.dataAyah?.pekerjaan || '',
+      m.dataAyah?.penghasilan || '',
+      m.dataAyah?.nik || '',
+      m.dataIbu?.nama || '',
+      m.dataIbu?.tahunLahir || '',
+      m.dataIbu?.jenjangPendidikan || '',
+      m.dataIbu?.pekerjaan || '',
+      m.dataIbu?.penghasilan || '',
+      m.dataIbu?.nik || '',
+      m.dataWali?.nama || '',
+      m.dataWali?.tahunLahir || '',
+      m.dataWali?.jenjangPendidikan || '',
+      m.dataWali?.pekerjaan || '',
+      m.dataWali?.penghasilan || '',
+      m.dataWali?.nik || '',
+      m.rombelSaatIni || '',
+      m.noPesertaUn || '',
+      m.noSeriIjazah || '',
+      m.penerimaKip || '',
+      m.nomorKip || '',
+      m.namaDiKip || '',
+      m.nomorKks || '',
+      m.noRegistrasiAktaLahir || '',
+      m.bank || '',
+      m.nomorRekeningBank || '',
+      m.rekeningAtasNama || '',
+      m.layakPip || '',
+      m.alasanLayakPip || '',
+      m.kebutuhanKhusus || '',
+      m.sekolahAsal || '',
+      m.anakKe || '',
+      m.lintang || '',
+      m.bujur || '',
+      m.noKk || '',
+      m.beratBadan || '',
+      m.tinggiBadan || '',
+      m.lingkarKepala || '',
+      m.jumlahSaudaraKandung || '',
+      m.jarakRumahKm || '',
     ]);
 
     const filename = `Data_Anggota_SMASA_${new Date().toISOString().split('T')[0]}`;
@@ -1868,9 +1991,32 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
                         <dt className="text-slate-500">NISN</dt>
                         <dd className="font-mono font-semibold text-indigo-700 text-right">{detailMember.nisn || '-'}</dd>
                       </div>
+                      {detailMember.nik && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">NIK</dt>
+                          <dd className="font-mono font-semibold text-slate-800 text-right">{detailMember.nik}</dd>
+                        </div>
+                      )}
+                      {detailMember.noKk && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">No. KK</dt>
+                          <dd className="font-mono text-slate-800 text-right">{detailMember.noKk}</dd>
+                        </div>
+                      )}
+                      {detailMember.noRegistrasiAktaLahir && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">No. Reg. Akta Lahir</dt>
+                          <dd className="font-mono text-slate-800 text-right break-all">{detailMember.noRegistrasiAktaLahir}</dd>
+                        </div>
+                      )}
                       <div className="flex justify-between gap-2">
-                        <dt className="text-slate-500">Kelas / Unit</dt>
-                        <dd className="font-semibold text-slate-800 text-right">{detailMember.kelas || '-'}</dd>
+                        <dt className="text-slate-500">Kelas / Rombel</dt>
+                        <dd className="font-semibold text-slate-800 text-right">
+                          {detailMember.kelas || '-'}
+                          {detailMember.rombelSaatIni && detailMember.rombelSaatIni !== detailMember.kelas
+                            ? ` (${detailMember.rombelSaatIni})`
+                            : ''}
+                        </dd>
                       </div>
                       <div className="flex justify-between gap-2">
                         <dt className="text-slate-500">No. Absen</dt>
@@ -1914,14 +2060,32 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
                         <dt className="text-slate-500">Agama</dt>
                         <dd className="font-medium text-slate-800 text-right">{detailMember.agama || '-'}</dd>
                       </div>
+                      {detailMember.telepon && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">Telepon Rumah</dt>
+                          <dd className="font-mono text-slate-800 text-right">{detailMember.telepon}</dd>
+                        </div>
+                      )}
                       <div className="flex justify-between gap-2">
                         <dt className="text-slate-500">No. HP / WA</dt>
                         <dd className="font-mono font-semibold text-slate-800 text-right">{detailMember.noHp || '-'}</dd>
                       </div>
                       <div className="flex justify-between gap-2">
-                        <dt className="text-slate-500">Email</dt>
+                        <dt className="text-slate-500">E-Mail Sekolah</dt>
                         <dd className="text-blue-700 font-medium text-right break-all">{detailMember.email || '-'}</dd>
                       </div>
+                      {detailMember.emailPribadi && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">E-Mail Pribadi</dt>
+                          <dd className="text-slate-700 font-medium text-right break-all">{detailMember.emailPribadi}</dd>
+                        </div>
+                      )}
+                      {detailMember.kebutuhanKhusus && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">Kebutuhan Khusus</dt>
+                          <dd className="font-medium text-slate-800 text-right">{detailMember.kebutuhanKhusus}</dd>
+                        </div>
+                      )}
                       <div className="flex justify-between gap-2">
                         <dt className="text-slate-500">Tanggal Daftar</dt>
                         <dd className="font-mono text-slate-800 text-right">{detailMember.tanggalDaftar || '-'}</dd>
@@ -1940,18 +2104,273 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
                     </dl>
                   </div>
 
-                  {/* Alamat & Keterangan */}
-                  <div className="sm:col-span-2 p-4 bg-white border border-slate-200 rounded-xl space-y-2">
-                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-900 border-b border-slate-100 pb-1.5">
-                      Alamat & Keterangan
+                  {/* Alamat & Domisili */}
+                  <div className="sm:col-span-2 p-4 bg-white border border-slate-200 rounded-xl space-y-3">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-900 border-b border-slate-100 pb-1.5 flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-blue-600" />
+                      <span>Alamat, Domisili & Transportasi</span>
                     </div>
-                    <div className="text-slate-800 leading-relaxed">{detailMember.alamat || '-'}</div>
+                    <div className="text-slate-800 font-medium leading-relaxed">{detailMember.alamat || '-'}</div>
+                    {(detailMember.rt ||
+                      detailMember.rw ||
+                      detailMember.dusun ||
+                      detailMember.kelurahan ||
+                      detailMember.kecamatan ||
+                      detailMember.kodePos ||
+                      detailMember.jenisTinggal ||
+                      detailMember.alatTransportasi ||
+                      detailMember.jarakRumahKm !== undefined ||
+                      detailMember.lintang ||
+                      detailMember.bujur) && (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2.5 pt-2 border-t border-slate-100 text-xs">
+                        <div>
+                          <div className="text-[10px] text-slate-400 font-semibold uppercase">RT / RW</div>
+                          <div className="font-medium text-slate-800">
+                            {detailMember.rt || detailMember.rw
+                              ? `RT ${detailMember.rt || '-'} / RW ${detailMember.rw || '-'}`
+                              : '-'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400 font-semibold uppercase">Dusun</div>
+                          <div className="font-medium text-slate-800">{detailMember.dusun || '-'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400 font-semibold uppercase">Kelurahan / Desa</div>
+                          <div className="font-medium text-slate-800">{detailMember.kelurahan || '-'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400 font-semibold uppercase">Kecamatan</div>
+                          <div className="font-medium text-slate-800">{detailMember.kecamatan || '-'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400 font-semibold uppercase">Kode Pos</div>
+                          <div className="font-mono text-slate-800">{detailMember.kodePos || '-'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400 font-semibold uppercase">Jenis Tinggal</div>
+                          <div className="font-medium text-slate-800">{detailMember.jenisTinggal || '-'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400 font-semibold uppercase">Alat Transportasi</div>
+                          <div className="font-medium text-slate-800">{detailMember.alatTransportasi || '-'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400 font-semibold uppercase">Jarak ke Sekolah</div>
+                          <div className="font-medium text-slate-800">
+                            {detailMember.jarakRumahKm !== undefined && detailMember.jarakRumahKm !== ''
+                              ? `${detailMember.jarakRumahKm} km`
+                              : '-'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400 font-semibold uppercase">Koordinat (Lintang, Bujur)</div>
+                          <div className="font-mono text-[11px] text-slate-700 break-all">
+                            {detailMember.lintang && detailMember.bujur
+                              ? `${detailMember.lintang}, ${detailMember.bujur}`
+                              : '-'}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                     {detailMember.keterangan && (
-                      <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-100">
+                      <div className="text-[11px] text-slate-500 pt-1.5 border-t border-slate-100">
                         <span className="font-semibold text-slate-600">Keterangan:</span> {detailMember.keterangan}
                       </div>
                     )}
                   </div>
+
+                  {/* Data Orang Tua & Wali (Kolom Y - AP) */}
+                  {(detailMember.dataAyah || detailMember.dataIbu || detailMember.dataWali) && (
+                    <div className="sm:col-span-2 p-4 bg-white border border-slate-200 rounded-xl space-y-3">
+                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-900 border-b border-slate-100 pb-1.5 flex items-center gap-1.5">
+                        <Users className="w-3.5 h-3.5 text-blue-600" />
+                        <span>Data Orang Tua & Wali</span>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {[
+                          { label: 'Data Ayah', data: detailMember.dataAyah },
+                          { label: 'Data Ibu', data: detailMember.dataIbu },
+                          ...(detailMember.dataWali?.nama ? [{ label: 'Data Wali', data: detailMember.dataWali }] : []),
+                        ].map((group) => (
+                          <div
+                            key={group.label}
+                            className="p-3 bg-slate-50/80 border border-slate-200/80 rounded-lg space-y-1.5"
+                          >
+                            <div className="text-[11px] font-bold text-slate-800 border-b border-slate-200/70 pb-1">
+                              {group.label}
+                            </div>
+                            <dl className="space-y-1 text-[11px]">
+                              <div className="flex justify-between gap-2">
+                                <dt className="text-slate-500">Nama</dt>
+                                <dd className="font-semibold text-slate-900 text-right">{group.data?.nama || '-'}</dd>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <dt className="text-slate-500">Tahun Lahir</dt>
+                                <dd className="font-mono text-slate-700 text-right">{group.data?.tahunLahir || '-'}</dd>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <dt className="text-slate-500">Jenjang Pendidikan</dt>
+                                <dd className="text-slate-800 text-right">{group.data?.jenjangPendidikan || '-'}</dd>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <dt className="text-slate-500">Pekerjaan</dt>
+                                <dd className="text-slate-800 text-right">{group.data?.pekerjaan || '-'}</dd>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <dt className="text-slate-500">Penghasilan</dt>
+                                <dd className="font-medium text-slate-800 text-right">{group.data?.penghasilan || '-'}</dd>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <dt className="text-slate-500">NIK</dt>
+                                <dd className="font-mono text-slate-700 text-right">{group.data?.nik || '-'}</dd>
+                              </div>
+                            </dl>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Pendidikan Sebelumnya & Data Fisik (Kolom V, AQ-AS, BE-BN) */}
+                  {(detailMember.jenisAnggota === 'Siswa' &&
+                    (detailMember.sekolahAsal ||
+                      detailMember.anakKe ||
+                      detailMember.beratBadan ||
+                      detailMember.tinggiBadan ||
+                      detailMember.lingkarKepala ||
+                      detailMember.jumlahSaudaraKandung !== undefined ||
+                      detailMember.skhun ||
+                      detailMember.noPesertaUn ||
+                      detailMember.noSeriIjazah)) && (
+                    <div className="p-4 bg-white border border-slate-200 rounded-xl space-y-2.5">
+                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-900 border-b border-slate-100 pb-1.5 flex items-center gap-1.5">
+                        <GraduationCap className="w-3.5 h-3.5 text-blue-600" />
+                        <span>Riwayat Pendidikan & Data Fisik</span>
+                      </div>
+                      <dl className="space-y-2 text-xs">
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">Sekolah Asal</dt>
+                          <dd className="font-semibold text-slate-800 text-right">{detailMember.sekolahAsal || '-'}</dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">Rombel Saat Ini</dt>
+                          <dd className="font-mono font-semibold text-slate-800 text-right">
+                            {detailMember.rombelSaatIni || detailMember.kelas || '-'}
+                          </dd>
+                        </div>
+                        {detailMember.skhun && (
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">SKHUN</dt>
+                            <dd className="font-mono text-slate-800 text-right">{detailMember.skhun}</dd>
+                          </div>
+                        )}
+                        {detailMember.noPesertaUn && (
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">No. Peserta UN</dt>
+                            <dd className="font-mono text-slate-800 text-right">{detailMember.noPesertaUn}</dd>
+                          </div>
+                        )}
+                        {detailMember.noSeriIjazah && (
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">No. Seri Ijazah</dt>
+                            <dd className="font-mono text-slate-800 text-right">{detailMember.noSeriIjazah}</dd>
+                          </div>
+                        )}
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">Anak Ke- / Jml. Saudara</dt>
+                          <dd className="font-medium text-slate-800 text-right">
+                            {detailMember.anakKe ? `Anak ke-${detailMember.anakKe}` : '-'}
+                            {detailMember.jumlahSaudaraKandung !== undefined && detailMember.jumlahSaudaraKandung !== ''
+                              ? ` • ${detailMember.jumlahSaudaraKandung} saudara kandung`
+                              : ''}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">Berat / Tinggi Badan</dt>
+                          <dd className="font-medium text-slate-800 text-right">
+                            {detailMember.beratBadan ? `${detailMember.beratBadan} kg` : '-'} /{' '}
+                            {detailMember.tinggiBadan ? `${detailMember.tinggiBadan} cm` : '-'}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">Lingkar Kepala</dt>
+                          <dd className="font-medium text-slate-800 text-right">
+                            {detailMember.lingkarKepala ? `${detailMember.lingkarKepala} cm` : '-'}
+                          </dd>
+                        </div>
+                      </dl>
+                    </div>
+                  )}
+
+                  {/* Bantuan Sosial & Rekening Bank (Kolom W-X, AT-BC) */}
+                  {(detailMember.jenisAnggota === 'Siswa' &&
+                    (detailMember.penerimaKps ||
+                      detailMember.penerimaKip ||
+                      detailMember.layakPip ||
+                      detailMember.bank ||
+                      detailMember.nomorRekeningBank)) && (
+                    <div className="p-4 bg-white border border-slate-200 rounded-xl space-y-2.5">
+                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-900 border-b border-slate-100 pb-1.5 flex items-center gap-1.5">
+                        <CreditCard className="w-3.5 h-3.5 text-blue-600" />
+                        <span>Bantuan Pendidikan & Rekening</span>
+                      </div>
+                      <dl className="space-y-2 text-xs">
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">Penerima KPS</dt>
+                          <dd className="font-semibold text-slate-800 text-right">
+                            {detailMember.penerimaKps || '-'}
+                            {detailMember.noKps ? ` (${detailMember.noKps})` : ''}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">Penerima KIP</dt>
+                          <dd className="font-semibold text-slate-800 text-right">
+                            {detailMember.penerimaKip || '-'}
+                            {detailMember.nomorKip ? ` (${detailMember.nomorKip})` : ''}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">Terdaftar di KIP</dt>
+                          <dd className="font-medium text-slate-800 text-right">{detailMember.namaDiKip || '-'}</dd>
+                        </div>
+                        {detailMember.nomorKks && (
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">Nomor KKS</dt>
+                            <dd className="font-mono text-slate-800 text-right">{detailMember.nomorKks}</dd>
+                          </div>
+                        )}
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-500">Layak PIP</dt>
+                          <dd className="font-semibold text-slate-800 text-right">{detailMember.layakPip || '-'}</dd>
+                        </div>
+                        {detailMember.alasanLayakPip && (
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">Alasan Layak PIP</dt>
+                            <dd className="font-medium text-slate-800 text-right">{detailMember.alasanLayakPip}</dd>
+                          </div>
+                        )}
+                        {detailMember.bank && (
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">Bank</dt>
+                            <dd className="font-semibold text-slate-800 text-right">{detailMember.bank}</dd>
+                          </div>
+                        )}
+                        {detailMember.nomorRekeningBank && (
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">No. Rekening</dt>
+                            <dd className="font-mono text-slate-800 text-right">{detailMember.nomorRekeningBank}</dd>
+                          </div>
+                        )}
+                        {detailMember.rekeningAtasNama && (
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">Atas Nama</dt>
+                            <dd className="font-medium text-slate-800 text-right">{detailMember.rekeningAtasNama}</dd>
+                          </div>
+                        )}
+                      </dl>
+                    </div>
+                  )}
                 </div>
               )}
 

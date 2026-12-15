@@ -1823,6 +1823,14 @@ app.post('/api/db', (req, res) => {
           true
         );
       }
+      if (Array.isArray(existing.chatPesan) || Array.isArray(payload.chatPesan)) {
+        payload.chatPesan = mergeCollectionWithTombstonesServer(
+          existing.chatPesan || [],
+          payload.chatPesan || [],
+          mergedDeletedRecords.chatPesan,
+          true
+        );
+      }
       if (Array.isArray(existing.logs) && existing.logs.length > 0) {
         payload.logs = mergeCollectionWithTombstonesServer(existing.logs, payload.logs || [], undefined, true);
         payload.logs.sort((a: any, b: any) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
@@ -1894,6 +1902,9 @@ app.post('/api/db', (req, res) => {
       delete payload._cloudSyncOverride;
       payload._revision = Math.max(Number(payload._revision || 0), Date.now());
     }
+
+    // Keep all member & staff user accounts strictly synchronized with authoritative `anggota`
+    reconcileMemberUsersInDb(payload);
 
     writeDatabase(payload, true);
     broadcastDatabaseUpdate('client-sync', 'FULL_SYNC', payload._revision);
@@ -2139,41 +2150,99 @@ function reconcileMemberUsersInDb(dbData: any): { changed: boolean; created: num
     changed = true;
   }
 
-  // Also ensure every Guru & Tenaga Kependidikan in anggota has a user entry (without overwriting staff roles)
+  // Also reconcile EVERY Guru, Tenaga Kependidikan, and linked Staff (ADMIN/PETUGAS/PIMPINAN) user
+  // against authoritative non-Siswa `anggota` (matching strictly by NIP first to avoid Siswa ID collisions)
   const rebuiltUsers = [...nonSiswaUsers, ...canonicalSiswaUsers];
-  const existingNonSiswaKeys = new Set<string>();
-  for (const u of nonSiswaUsers) {
-    const uname = String(u.username || '').replace(/\s+/g, '').trim().toLowerCase();
-    const nip = String(u.nisNip || '').replace(/\s+/g, '').trim().toLowerCase();
-    const aId = String(u.anggotaId || '').trim();
-    if (uname) existingNonSiswaKeys.add(uname);
-    if (nip) existingNonSiswaKeys.add(nip);
-    if (aId) existingNonSiswaKeys.add(aId);
-  }
+  const nonSiswaIndices = nonSiswaUsers.map((_, idx) => idx);
 
   for (const member of dbData.anggota) {
     if (!member || (member.jenisAnggota !== 'Guru' && member.jenisAnggota !== 'Tenaga Kependidikan')) continue;
     const cleanNip = String(member.nisNip || '').replace(/\s+/g, '').trim();
     if (!cleanNip) continue;
     const nipLower = cleanNip.toLowerCase();
-    if (existingNonSiswaKeys.has(nipLower) || existingNonSiswaKeys.has(String(member.id || ''))) {
+    const expectedRole = member.jenisAnggota === 'Guru' ? 'GURU' : 'TENDIK';
+    const desiredStatus = member.status === 'AKTIF' ? 'AKTIF' : 'NONAKTIF';
+    const memberNisn = String(member.nisn || '').replace(/\s+/g, '').trim();
+
+    // 1. Match by NIP/username first (immune to stale shifted anggotaId)
+    let matchedIdx = nonSiswaIndices.find((idx) => {
+      const u = rebuiltUsers[idx];
+      if (!u) return false;
+      const uNip = String(u.nisNip || '').replace(/\s+/g, '').trim().toLowerCase();
+      const uName = String(u.username || '').replace(/\s+/g, '').trim().toLowerCase();
+      return (uNip && uNip === nipLower) || (uName && uName === nipLower);
+    });
+
+    // 2. Fallback: match by anggotaId only if user has no conflicting NIP
+    if (matchedIdx === undefined) {
+      matchedIdx = nonSiswaIndices.find((idx) => {
+        const u = rebuiltUsers[idx];
+        if (!u) return false;
+        const uNip = String(u.nisNip || '').replace(/\s+/g, '').trim().toLowerCase();
+        return u.anggotaId === member.id && (!uNip || uNip === nipLower);
+      });
+    }
+
+    if (matchedIdx !== undefined) {
+      const existing = rebuiltUsers[matchedIdx];
+      const isElevated = ['ADMIN', 'PETUGAS', 'PIMPINAN'].includes(String(existing.role || ''));
+      const nextRole = isElevated ? existing.role : expectedRole;
+      const nextUsername = isElevated ? existing.username : cleanNip;
+      const nextPassword =
+        isElevated || (existing.customPasswordChangedAt && existing.password)
+          ? existing.password
+          : cleanNip;
+      const nextEmail = member.email || existing.email || '';
+      const nextKelas = member.kelas || existing.kelas || '';
+
+      const needsUpdate =
+        existing.anggotaId !== member.id ||
+        existing.nama !== member.nama ||
+        existing.role !== nextRole ||
+        existing.nisNip !== cleanNip ||
+        (memberNisn && String(existing.nisn || '') !== memberNisn) ||
+        existing.kelas !== nextKelas ||
+        existing.email !== nextEmail ||
+        existing.status !== desiredStatus ||
+        existing.username !== nextUsername ||
+        existing.password !== nextPassword;
+
+      if (needsUpdate) {
+        rebuiltUsers[matchedIdx] = {
+          ...existing,
+          anggotaId: member.id,
+          nama: member.nama,
+          role: nextRole,
+          username: nextUsername,
+          password: nextPassword,
+          nisNip: cleanNip,
+          ...(memberNisn ? { nisn: memberNisn } : {}),
+          kelas: nextKelas,
+          email: nextEmail,
+          status: desiredStatus,
+        };
+        updated++;
+        changed = true;
+      }
       continue;
     }
-    existingNonSiswaKeys.add(nipLower);
-    const role = member.jenisAnggota === 'Guru' ? 'GURU' : 'TENDIK';
+
+    const newIdx = rebuiltUsers.length;
     rebuiltUsers.push({
       id: `USR-${member.id}`,
       username: cleanNip,
       password: cleanNip,
       nama: member.nama,
-      role,
+      role: expectedRole,
       anggotaId: member.id,
       nisNip: cleanNip,
+      ...(memberNisn ? { nisn: memberNisn } : {}),
       kelas: member.kelas || '',
       email: member.email || '',
-      status: member.status === 'AKTIF' ? 'AKTIF' : 'NONAKTIF',
+      status: desiredStatus,
       createdAt: member.createdAt || new Date().toISOString(),
     });
+    nonSiswaIndices.push(newIdx);
     created++;
     changed = true;
   }
@@ -2350,6 +2419,29 @@ app.post('/api/auth/login', (req, res) => {
         success: false,
         error: 'Akun tidak ditemukan. Siswa gunakan NIS sebagai Username, Guru/Karyawan gunakan NIP, atau gunakan Username terdaftar.',
       });
+    }
+
+    // Keep linked non-Siswa user synchronized with authoritative anggota record before auth checks
+    if (user.role !== 'SISWA' && Array.isArray(dbData.anggota)) {
+      const userNipNorm = String(user.nisNip || user.username || '').replace(/\s+/g, '').trim().toLowerCase();
+      const linkedMember =
+        dbData.anggota.find(
+          (a: any) =>
+            a &&
+            a.jenisAnggota !== 'Siswa' &&
+            userNipNorm &&
+            String(a.nisNip || '').replace(/\s+/g, '').trim().toLowerCase() === userNipNorm
+        ) ||
+        dbData.anggota.find(
+          (a: any) => a && a.jenisAnggota !== 'Siswa' && user.anggotaId && a.id === user.anggotaId
+        );
+      if (linkedMember) {
+        user.anggotaId = linkedMember.id;
+        user.nama = linkedMember.nama;
+        if (linkedMember.kelas) user.kelas = linkedMember.kelas;
+        if (linkedMember.email && !user.email) user.email = linkedMember.email;
+        user.status = linkedMember.status === 'AKTIF' ? 'AKTIF' : 'NONAKTIF';
+      }
     }
 
     if (user.status !== 'AKTIF') {

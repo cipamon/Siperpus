@@ -37,7 +37,7 @@ import { voiceNotifier } from '../utils/voiceNotifier';
 import { parseRawSmasaLine, formatDriveCoverUrl } from './smasaCatalogSync';
 import { generateDummyCoverDataUrl, hasRealBookCover } from '../components/BookCover';
 import { getCuratedNonDriveCover } from '../data/curatedBookCovers';
-import { formatNamaGelarEYD } from '../utils/formatNamaEYD';
+import { formatNamaGelarEYD, formatNamaSiswaEYD } from '../utils/formatNamaEYD';
 import {
   GURU_STAFF_PHOTO_SYNC_VERSION,
   SHARED_OFFICIAL_GURU_STAFF_PHOTO_IDS,
@@ -1228,11 +1228,23 @@ class DatabaseService {
       };
 
       window.addEventListener('beforeunload', flushAllPending);
+      let lastFocusPullTs = 0;
+      const triggerServerPullOnActive = () => {
+        const now = Date.now();
+        if (now - lastFocusPullTs < 2500) return;
+        lastFocusPullTs = now;
+        if (navigator.onLine === false) return;
+        this.pullFromServer().catch(() => {});
+      };
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
           flushAllPending();
+        } else if (document.visibilityState === 'visible') {
+          triggerServerPullOnActive();
         }
       });
+      window.addEventListener('focus', triggerServerPullOnActive);
+      window.addEventListener('online', triggerServerPullOnActive);
     }
   }
 
@@ -3022,6 +3034,7 @@ class DatabaseService {
           requestBuku: this.mergeCollectionsById(this.state.requestBuku || [], json.data.requestBuku || [], mergedDeletedRecords.requestBuku, preferServerOnTie),
           reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku || [], json.data.reservasiBuku || [], mergedDeletedRecords.reservasiBuku, preferServerOnTie),
           ulasanBuku: this.mergeCollectionsById(this.state.ulasanBuku || [], json.data.ulasanBuku || [], mergedDeletedRecords.ulasanBuku, preferServerOnTie),
+          chatPesan: this.mergeCollectionsById(this.state.chatPesan || [], json.data.chatPesan || [], mergedDeletedRecords.chatPesan, preferServerOnTie),
           logs: this.mergeCollectionsById(this.state.logs, json.data.logs || [], undefined, preferServerOnTie),
           users: this.mergeCollectionsById(
             wasPartialPublic ? (this.state.users || []).filter((u) => !['USR-001', 'USR-002', 'USR-003'].includes(u.id)) : this.state.users,
@@ -3208,6 +3221,7 @@ class DatabaseService {
               requestBuku: this.mergeCollectionsById(this.state.requestBuku || [], json.data.requestBuku || [], mergedDeletedRecords.requestBuku, preferServerOnTie),
               reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku || [], json.data.reservasiBuku || [], mergedDeletedRecords.reservasiBuku, preferServerOnTie),
               ulasanBuku: this.mergeCollectionsById(this.state.ulasanBuku || [], json.data.ulasanBuku || [], mergedDeletedRecords.ulasanBuku, preferServerOnTie),
+              chatPesan: this.mergeCollectionsById(this.state.chatPesan || [], json.data.chatPesan || [], mergedDeletedRecords.chatPesan, preferServerOnTie),
               logs: this.mergeCollectionsById(this.state.logs, json.data.logs || [], undefined, preferServerOnTie),
               users: this.mergeCollectionsById(this.state.users, json.data.users || [], mergedDeletedRecords.users, preferServerOnTie, (u) => this.getUserTombstoneKeys(u)),
               currentUser: currentLoggedIn || null,
@@ -3245,23 +3259,57 @@ class DatabaseService {
     }
 
     if (typeof window !== 'undefined') {
-      // Real-time Server-Sent Events (SSE) subscription for instant multi-device full-stack sync
+      // Real-time Server-Sent Events (SSE) subscription with auto-reconnect for instant Admin <-> All Users sync
       if ('EventSource' in window) {
-        try {
-          const evtSource = new EventSource('/api/events');
-          evtSource.onmessage = (event) => {
-            try {
-              const payload = JSON.parse(event.data);
-              if (payload?.type === 'DB_UPDATED') {
-                const incomingRev = Number(payload?.revision || 0);
-                // Skip self-echo SSE events when our client already has this revision
-                if (incomingRev > 0 && incomingRev <= this.stateRevision) return;
-                this.pullFromServer();
+        let sseReconnectAttempts = 0;
+        let sseSource: EventSource | null = null;
+        let sseReconnectTimer: any = null;
+
+        const connectSse = () => {
+          try {
+            if (sseSource) {
+              try {
+                sseSource.close();
+              } catch {}
+            }
+            sseSource = new EventSource('/api/events');
+            sseSource.onopen = () => {
+              const wasReconnect = sseReconnectAttempts > 0;
+              sseReconnectAttempts = 0;
+              if (wasReconnect) {
+                this.pullFromServer().catch(() => {});
               }
-            } catch {}
-          };
-        } catch {}
+            };
+            sseSource.onmessage = (event) => {
+              try {
+                const payload = JSON.parse(event.data);
+                if (payload?.type === 'DB_UPDATED') {
+                  const incomingRev = Number(payload?.revision || 0);
+                  // Skip self-echo SSE events when our client already has this revision
+                  if (incomingRev > 0 && incomingRev <= this.stateRevision) return;
+                  this.pullFromServer();
+                }
+              } catch {}
+            };
+            sseSource.onerror = () => {
+              if (sseSource && sseSource.readyState === EventSource.CLOSED) {
+                sseReconnectAttempts = Math.min(sseReconnectAttempts + 1, 5);
+                const delayMs = Math.min(30000, 2000 * sseReconnectAttempts);
+                if (sseReconnectTimer) clearTimeout(sseReconnectTimer);
+                sseReconnectTimer = setTimeout(connectSse, delayMs);
+              }
+            };
+          } catch {}
+        };
+        connectSse();
       }
+
+      // Lightweight ETag-backed periodic sync (304 Not Modified when unchanged) so ALL users stay synced even behind proxies
+      setInterval(() => {
+        if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+          this.pullFromServer().catch(() => {});
+        }
+      }, 15000);
     }
   }
 
@@ -3460,6 +3508,7 @@ class DatabaseService {
             requestBuku: this.mergeCollectionsById(this.state.requestBuku || [], json.data.requestBuku || [], mergedDeletedRecords.requestBuku, preferServerOnTie),
             reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku || [], json.data.reservasiBuku || [], mergedDeletedRecords.reservasiBuku, preferServerOnTie),
             ulasanBuku: this.mergeCollectionsById(this.state.ulasanBuku || [], json.data.ulasanBuku || [], mergedDeletedRecords.ulasanBuku, preferServerOnTie),
+            chatPesan: this.mergeCollectionsById(this.state.chatPesan || [], json.data.chatPesan || [], mergedDeletedRecords.chatPesan, preferServerOnTie),
             logs: this.mergeCollectionsById(this.state.logs, json.data.logs || [], undefined, preferServerOnTie),
             users: this.mergeCollectionsById(this.state.users, json.data.users || [], mergedDeletedRecords.users, preferServerOnTie, (u) => this.getUserTombstoneKeys(u)),
           };
@@ -3934,7 +3983,7 @@ class DatabaseService {
     }
     const coreStaffAccounts: User[] = [
       {
-        id: 'USR-001',
+        id: 'USR-ADMIN',
         username: 'admin',
         password: 'admin123',
         nama: 'Administrator SMASA',
@@ -3945,10 +3994,10 @@ class DatabaseService {
         lastLogin: new Date().toISOString(),
       },
       {
-        id: 'USR-002',
+        id: 'USR-PUSTAKAWAN',
         username: 'pustakawan',
         password: 'pustakawan123',
-        nama: 'Moch. Solikhin, A.Md',
+        nama: 'Moch. Solikhin, A.Md.',
         role: 'PETUGAS',
         email: 'solikhin.perpus@sman1kudus.sch.id',
         status: 'AKTIF',
@@ -3956,10 +4005,10 @@ class DatabaseService {
         lastLogin: new Date().toISOString(),
       },
       {
-        id: 'USR-003',
+        id: 'USR-KEPSEK',
         username: 'kepsek',
         password: 'kepsek123',
-        nama: 'Nur Afifuddin, S.Pd.,M.Pd.',
+        nama: 'Nur Afifuddin, S.Pd., M.Pd.',
         role: 'PIMPINAN',
         email: 'kepala.sekolah@sman1kudus.sch.id',
         status: 'AKTIF',
@@ -4386,6 +4435,18 @@ class DatabaseService {
               item = { ...item, nama: nextName };
               changed = true;
             }
+          } else if (
+            item.jenisAnggota === 'Siswa' &&
+            typeof item.nama === 'string' &&
+            item.nama.length >= 3 &&
+            item.nama === item.nama.toUpperCase() &&
+            /[A-Z]{2,}/.test(item.nama)
+          ) {
+            const nextName = formatNamaSiswaEYD(item.nama);
+            if (nextName && nextName !== item.nama) {
+              item = { ...item, nama: nextName };
+              changed = true;
+            }
           }
           if (
             item.jenisAnggota === 'Guru' ||
@@ -4419,14 +4480,91 @@ class DatabaseService {
         }
       }
       if (Array.isArray(raw.users)) {
+        // Reconcile non-Siswa staff/Guru/Tendik users against authoritative non-Siswa anggota by NIP
+        // so stale browser caches can never keep shifted student anggotaId/nama values
+        const staffAnggotaByNip = new Map<string, Anggota>();
+        if (Array.isArray(raw.anggota)) {
+          for (const m of raw.anggota) {
+            if (!m || m.jenisAnggota === 'Siswa') continue;
+            const nipKey = String(m.nisNip || '').replace(/\s+/g, '').trim().toLowerCase();
+            if (nipKey) staffAnggotaByNip.set(nipKey, m);
+          }
+        }
         for (let i = 0; i < raw.users.length; i++) {
-          const item = raw.users[i];
-          if (item && typeof item.nama === 'string' && /[,]|(?:^|\s)(?:dr|drs|dra|prof|ir|h|hj|kh|rr)\.?/i.test(item.nama)) {
+          let item = raw.users[i];
+          if (!item) continue;
+          if (item.role !== 'SISWA') {
+            const nipKey = String(item.nisNip || item.username || '').replace(/\s+/g, '').trim().toLowerCase();
+            const matchedStaff = nipKey ? staffAnggotaByNip.get(nipKey) : undefined;
+            if (matchedStaff) {
+              const desiredStatus: 'AKTIF' | 'NONAKTIF' = matchedStaff.status === 'AKTIF' ? 'AKTIF' : 'NONAKTIF';
+              if (
+                item.anggotaId !== matchedStaff.id ||
+                item.nama !== matchedStaff.nama ||
+                (matchedStaff.kelas && item.kelas !== matchedStaff.kelas) ||
+                item.status !== desiredStatus
+              ) {
+                item = {
+                  ...item,
+                  anggotaId: matchedStaff.id,
+                  nama: matchedStaff.nama,
+                  kelas: matchedStaff.kelas || item.kelas,
+                  nisNip: matchedStaff.nisNip || item.nisNip,
+                  ...(matchedStaff.nisn ? { nisn: matchedStaff.nisn } : {}),
+                  email: matchedStaff.email || item.email,
+                  status: desiredStatus,
+                };
+                raw.users[i] = item;
+              }
+            }
+          }
+          if (typeof item.nama === 'string' && /[,]|(?:^|\s)(?:dr|drs|dra|prof|ir|h|hj|kh|rr)\.?/i.test(item.nama)) {
             const nextName = formatNamaGelarEYD(item.nama);
             if (nextName !== item.nama) {
               raw.users[i] = { ...item, nama: nextName };
             }
           }
+        }
+      }
+
+      // Keep active logged-in currentUser strictly synchronized with Admin's latest users table
+      if (raw.currentUser && !(raw as any)._partialPublicMode && Array.isArray(raw.users) && raw.users.length > 0) {
+        const cu = raw.currentUser;
+        const cuUname = String(cu.username || '').trim().toLowerCase();
+        const matchedAuthoritative =
+          raw.users.find((u) => u && u.id === cu.id) ||
+          (cuUname ? raw.users.find((u) => u && String(u.username || '').trim().toLowerCase() === cuUname) : undefined) ||
+          (cu.anggotaId ? raw.users.find((u) => u && u.anggotaId === cu.anggotaId && u.role === cu.role) : undefined);
+
+        if (matchedAuthoritative) {
+          if (matchedAuthoritative.status === 'NONAKTIF') {
+            // Admin deactivated this user -> immediately end session
+            raw.currentUser = null;
+            try {
+              if (typeof window !== 'undefined' && typeof sessionStorage !== 'undefined') {
+                sessionStorage.removeItem('siperpus_active_session_user_v1');
+              }
+            } catch {}
+          } else {
+            const { password: _omitted, ...safeFreshUser } = matchedAuthoritative;
+            raw.currentUser = safeFreshUser as User;
+            try {
+              if (typeof window !== 'undefined' && typeof sessionStorage !== 'undefined') {
+                sessionStorage.setItem('siperpus_active_session_user_v1', JSON.stringify(safeFreshUser));
+              }
+            } catch {}
+          }
+        } else if (
+          deletedUsersMap[cu.id] ||
+          (cuUname && deletedUsersMap[`uname:${cuUname}`])
+        ) {
+          // Admin deleted this user account -> immediately end session
+          raw.currentUser = null;
+          try {
+            if (typeof window !== 'undefined' && typeof sessionStorage !== 'undefined') {
+              sessionStorage.removeItem('siperpus_active_session_user_v1');
+            }
+          } catch {}
         }
       }
 
@@ -5087,6 +5225,10 @@ class DatabaseService {
     } catch {}
     this.log('LOGIN', 'AUTH', `Pengguna ${safeUser.nama} (${safeUser.role}) berhasil masuk`);
     this.notifyListeners();
+    // Always ensure the newly logged-in user (any role) syncs the complete authoritative Admin database
+    this.ensureFullDatabaseLoaded()
+      .then(() => this.pullFromServer(true))
+      .catch(() => {});
   }
 
   public async loginWithGoogle(): Promise<User> {
@@ -5716,11 +5858,23 @@ class DatabaseService {
       updatedAt: new Date().toISOString(),
     };
 
-    // Synchronize linked User account if exists
+    // Synchronize linked User account safely (never cross-match Siswa with Staff/Guru/Tendik)
     const updatedMember = this.state.anggota[idx];
-    const linkedUserIdx = this.state.users.findIndex(
-      (u) => u.anggotaId === id || (u.nisNip && u.nisNip.trim() === updatedMember.nisNip.trim())
-    );
+    const cleanMemberNis = (updatedMember.nisNip || '').replace(/\s+/g, '').trim().toLowerCase();
+    const isSiswaMember = updatedMember.jenisAnggota === 'Siswa';
+    const linkedUserIdx = isSiswaMember
+      ? this.state.users.findIndex(
+          (u) =>
+            u.role === 'SISWA' &&
+            (u.anggotaId === id ||
+              (cleanMemberNis && (u.nisNip || '').replace(/\s+/g, '').trim().toLowerCase() === cleanMemberNis))
+        )
+      : this.state.users.findIndex(
+          (u) =>
+            u.role !== 'SISWA' &&
+            ((cleanMemberNis && (u.nisNip || '').replace(/\s+/g, '').trim().toLowerCase() === cleanMemberNis) ||
+              u.anggotaId === id)
+        );
     if (linkedUserIdx !== -1) {
       let role: UserRole = this.state.users[linkedUserIdx].role;
       if (updatedMember.jenisAnggota === 'Guru') role = 'GURU';
@@ -5728,12 +5882,12 @@ class DatabaseService {
       else if (updatedMember.jenisAnggota === 'Siswa') role = 'SISWA';
       else if (updatedMember.jenisAnggota === 'Umum') role = 'TAMU';
 
+      const isElevated = ['ADMIN', 'PETUGAS', 'PIMPINAN'].includes(this.state.users[linkedUserIdx].role);
       this.state.users[linkedUserIdx] = {
         ...this.state.users[linkedUserIdx],
+        anggotaId: updatedMember.id,
         nama: updatedMember.nama,
-        role: ['ADMIN', 'PETUGAS', 'PIMPINAN'].includes(this.state.users[linkedUserIdx].role)
-          ? this.state.users[linkedUserIdx].role
-          : role,
+        role: isElevated ? this.state.users[linkedUserIdx].role : role,
         nisNip: updatedMember.nisNip,
         nisn: updatedMember.nisn || this.state.users[linkedUserIdx].nisn,
         kelas: updatedMember.kelas,
@@ -7935,13 +8089,24 @@ class DatabaseService {
     };
 
     const updatedUser = this.state.users[idx];
-    // Synchronize back to Anggota record if linked
-    const memberIdx = this.state.anggota.findIndex(
-      (a) =>
-        (updatedUser.anggotaId && a.id === updatedUser.anggotaId) ||
-        (updatedUser.nisNip && a.nisNip.trim() === updatedUser.nisNip.trim())
-    );
+    // Synchronize back to Anggota record safely (match by role/type & NIP first to avoid Siswa/Staff collisions)
+    const cleanUserNip = (updatedUser.nisNip || '').replace(/\s+/g, '').trim().toLowerCase();
+    const isSiswaUser = updatedUser.role === 'SISWA';
+    const memberIdx = isSiswaUser
+      ? this.state.anggota.findIndex(
+          (a) =>
+            a.jenisAnggota === 'Siswa' &&
+            ((updatedUser.anggotaId && a.id === updatedUser.anggotaId) ||
+              (cleanUserNip && (a.nisNip || '').replace(/\s+/g, '').trim().toLowerCase() === cleanUserNip))
+        )
+      : this.state.anggota.findIndex(
+          (a) =>
+            a.jenisAnggota !== 'Siswa' &&
+            ((cleanUserNip && (a.nisNip || '').replace(/\s+/g, '').trim().toLowerCase() === cleanUserNip) ||
+              (updatedUser.anggotaId && a.id === updatedUser.anggotaId))
+        );
     if (memberIdx !== -1) {
+      this.state.users[idx].anggotaId = this.state.anggota[memberIdx].id;
       this.state.anggota[memberIdx] = {
         ...this.state.anggota[memberIdx],
         nama: updatedUser.nama,
@@ -8136,9 +8301,10 @@ class DatabaseService {
 
       const existingIndex = syncedUsers.findIndex(
         (u) =>
-          (u.anggotaId && u.anggotaId === m.id) ||
-          u.username.toLowerCase() === username.toLowerCase() ||
-          (u.nisNip && u.nisNip.replace(/\s+/g, '') === cleanNip && (role === 'GURU' || role === 'TENDIK'))
+          u.role !== 'SISWA' &&
+          ((u.nisNip && cleanNip && u.nisNip.replace(/\s+/g, '').toLowerCase() === cleanNip.toLowerCase()) ||
+            u.username.toLowerCase() === username.toLowerCase() ||
+            (u.anggotaId && u.anggotaId === m.id))
       );
 
       if (existingIndex !== -1) {
@@ -8151,10 +8317,12 @@ class DatabaseService {
             : role;
         syncedUsers[existingIndex] = {
           ...syncedUsers[existingIndex],
+          anggotaId: m.id,
           nama: m.nama,
           role: preservedRole,
           email: m.email || syncedUsers[existingIndex].email,
           nisNip: m.nisNip,
+          ...(m.nisn ? { nisn: m.nisn } : {}),
           kelas: m.kelas,
           username: preservedRole === role ? username : syncedUsers[existingIndex].username,
           password: syncedUsers[existingIndex].customPasswordChangedAt

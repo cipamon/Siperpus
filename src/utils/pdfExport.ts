@@ -2,6 +2,35 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { PejabatPenandatangan, Settings } from '../types';
 
+export type ReportPaperSize = 'a4' | 'f4' | 'letter' | 'legal' | 'a3' | 'a5';
+export type ReportOrientation = 'portrait' | 'landscape';
+
+export interface ReportPaperSpec {
+  id: ReportPaperSize;
+  label: string;
+  shortLabel: string;
+  widthMm: number;
+  heightMm: number;
+}
+
+export const REPORT_PAPER_SIZES: Record<ReportPaperSize, ReportPaperSpec> = {
+  a4: { id: 'a4', label: 'A4 (210 × 297 mm)', shortLabel: 'A4', widthMm: 210, heightMm: 297 },
+  f4: { id: 'f4', label: 'F4 / Folio (215 × 330 mm)', shortLabel: 'F4 / Folio', widthMm: 215, heightMm: 330 },
+  letter: { id: 'letter', label: 'Letter / Quarto (216 × 279 mm)', shortLabel: 'Letter', widthMm: 215.9, heightMm: 279.4 },
+  legal: { id: 'legal', label: 'Legal (216 × 356 mm)', shortLabel: 'Legal', widthMm: 215.9, heightMm: 355.6 },
+  a3: { id: 'a3', label: 'A3 (297 × 420 mm)', shortLabel: 'A3', widthMm: 297, heightMm: 420 },
+  a5: { id: 'a5', label: 'A5 (148 × 210 mm)', shortLabel: 'A5', widthMm: 148, heightMm: 210 },
+};
+
+export const REPORT_PAPER_LIST: ReportPaperSpec[] = [
+  REPORT_PAPER_SIZES.a4,
+  REPORT_PAPER_SIZES.f4,
+  REPORT_PAPER_SIZES.letter,
+  REPORT_PAPER_SIZES.legal,
+  REPORT_PAPER_SIZES.a3,
+  REPORT_PAPER_SIZES.a5,
+];
+
 export interface PDFReportOptions {
   title: string;
   periodLabel: string;
@@ -11,7 +40,8 @@ export interface PDFReportOptions {
   columns: string[];
   data: any[][];
   summaryBadges?: { label: string; value: string | number }[];
-  orientation?: 'portrait' | 'landscape';
+  orientation?: ReportOrientation;
+  paperSize?: ReportPaperSize;
 }
 
 interface ResolvedReportSignatory {
@@ -72,16 +102,22 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
     data,
     summaryBadges = [],
     orientation = 'portrait',
+    paperSize = 'a4',
   } = options;
+
+  const paperSpec = REPORT_PAPER_SIZES[paperSize] || REPORT_PAPER_SIZES.a4;
+  const isCompactPaper = paperSize === 'a5';
+  const pageMarginX = isCompactPaper ? 10 : 14;
+  const logoSizeMm = isCompactPaper ? 14 : 19;
 
   const doc = new jsPDF({
     orientation,
     unit: 'mm',
-    format: 'a4',
+    format: [paperSpec.widthMm, paperSpec.heightMm],
   });
 
   const pageWidth = doc.internal.pageSize.getWidth();
-  let currentY = 14;
+  let currentY = isCompactPaper ? 11 : 14;
 
   // Preload Kop Surat Logos
   const [leftLogoData, rightLogoData] = await Promise.all([
@@ -95,12 +131,19 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
 
   if (leftLogoData) {
     try {
-      doc.addImage(leftLogoData, 'PNG', 14, 10, 19, 19);
+      doc.addImage(leftLogoData, 'PNG', pageMarginX, isCompactPaper ? 8 : 10, logoSizeMm, logoSizeMm);
     } catch {}
   }
   if (rightLogoData) {
     try {
-      doc.addImage(rightLogoData, 'PNG', pageWidth - 33, 10, 19, 19);
+      doc.addImage(
+        rightLogoData,
+        'PNG',
+        pageWidth - pageMarginX - logoSizeMm,
+        isCompactPaper ? 8 : 10,
+        logoSizeMm,
+        logoSizeMm
+      );
     } catch {}
   }
 
@@ -159,21 +202,21 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
   // Garis ganda Kop Surat
   doc.setDrawColor(0, 0, 0);
   doc.setLineWidth(0.9);
-  doc.line(14, currentY, pageWidth - 14, currentY);
+  doc.line(pageMarginX, currentY, pageWidth - pageMarginX, currentY);
   currentY += 0.8;
   doc.setLineWidth(0.3);
-  doc.line(14, currentY, pageWidth - 14, currentY);
+  doc.line(pageMarginX, currentY, pageWidth - pageMarginX, currentY);
   currentY += 6;
 
   // 2. JUDUL LAPORAN & METADATA
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
+  doc.setFontSize(isCompactPaper ? 9.5 : 11);
   doc.setTextColor(15, 23, 42);
   doc.text(title.toUpperCase(), pageWidth / 2, currentY, { align: 'center' });
   currentY += 4.5;
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
+  doc.setFontSize(isCompactPaper ? 7 : 8);
   doc.setTextColor(70, 70, 70);
   const subText = `Periode: ${periodLabel} (${dateRange})  |  Dicetak: ${new Date().toLocaleDateString('id-ID', { dateStyle: 'full' })}`;
   doc.text(subText, pageWidth / 2, currentY, { align: 'center' });
@@ -182,8 +225,8 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
   // 3. SUMMARY BADGES (IF ANY)
   if (summaryBadges.length > 0) {
     const badgeCount = Math.min(summaryBadges.length, 4);
-    const startX = 14;
-    const totalAvailWidth = pageWidth - 28;
+    const startX = pageMarginX;
+    const totalAvailWidth = pageWidth - pageMarginX * 2;
     const badgeWidth = totalAvailWidth / badgeCount;
 
     summaryBadges.slice(0, badgeCount).forEach((b, idx) => {
@@ -193,12 +236,12 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
       doc.roundedRect(bx, currentY, badgeWidth - 2, 9, 1.5, 1.5, 'FD');
 
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(6.5);
+      doc.setFontSize(isCompactPaper ? 5.5 : 6.5);
       doc.setTextColor(100, 116, 139);
       doc.text(b.label.toUpperCase(), bx + 2, currentY + 3.2);
 
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
+      doc.setFontSize(isCompactPaper ? 7 : 8);
       doc.setTextColor(15, 23, 42);
       doc.text(String(b.value), bx + 2, currentY + 7.2);
     });
@@ -209,6 +252,7 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
   // 4. DATA TABLE
   const tableHeaders = ['No', ...columns];
   const tableRows = data.map((row, idx) => [idx + 1, ...row]);
+  const tableFontSize = isCompactPaper ? 6.5 : paperSize === 'a3' ? 8.5 : 7.5;
 
   autoTable(doc, {
     startY: currentY,
@@ -216,8 +260,8 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
     body: tableRows,
     theme: 'grid',
     styles: {
-      fontSize: 7.5,
-      cellPadding: 2,
+      fontSize: tableFontSize,
+      cellPadding: isCompactPaper ? 1.4 : 2,
       textColor: [30, 41, 59],
       lineColor: [226, 232, 240],
       lineWidth: 0.1,
@@ -226,16 +270,16 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
       fillColor: [30, 58, 138], // Navy blue SMASA
       textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 7.5,
+      fontSize: tableFontSize,
       halign: 'left',
     },
     alternateRowStyles: {
       fillColor: [248, 250, 252],
     },
     columnStyles: {
-      0: { halign: 'center', cellWidth: 10 },
+      0: { halign: 'center', cellWidth: isCompactPaper ? 8 : 10 },
     },
-    margin: { left: 14, right: 14, bottom: 35 },
+    margin: { left: pageMarginX, right: pageMarginX, bottom: isCompactPaper ? 24 : 35 },
     didDrawPage: () => {
       const str = `Halaman ${doc.getNumberOfPages()} • SIPERPUS SMA Negeri 1 Kudus`;
       doc.setFont('helvetica', 'normal');
@@ -407,7 +451,7 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
     finalY += 8;
   }
 
-  const marginX = 14;
+  const marginX = pageMarginX;
   const usableWidth = pageWidth - marginX * 2;
   const pxToMm = 0.264583;
   const alignMode = settings.suratTtdAlign || (sigAssets.length === 1 ? 'right' : 'justify');

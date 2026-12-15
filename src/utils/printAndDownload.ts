@@ -11,6 +11,11 @@ import {
   hasOfficialMemberPhoto,
   normalizeMemberPhotoUrl,
 } from './memberPhotoHelper';
+import {
+  REPORT_PAPER_SIZES,
+  ReportOrientation,
+  ReportPaperSize,
+} from './pdfExport';
 
 /**
  * Helper to trigger browser file download from a data URL
@@ -123,10 +128,20 @@ function generateBarcodeCanvas(value: string, textLabel?: string): HTMLCanvasEle
   return canvas;
 }
 
+export interface ReliablePrintPageOptions {
+  paperSize?: ReportPaperSize;
+  orientation?: ReportOrientation;
+  marginMm?: number;
+}
+
 /**
  * Opens a dedicated standalone print window or prints via hidden iframe so printing works reliably inside any iframe/browser.
  */
-export function executeReliablePrint(printableElementId: string = 'printable-area', title: string = 'Cetak Dokumen SIPERPUS SMASA') {
+export function executeReliablePrint(
+  printableElementId: string = 'printable-area',
+  title: string = 'Cetak Dokumen SIPERPUS SMASA',
+  pageOptions?: ReliablePrintPageOptions
+) {
   const el = document.getElementById(printableElementId);
   if (!el) {
     window.print();
@@ -155,6 +170,21 @@ export function executeReliablePrint(printableElementId: string = 'printable-are
     .map((node) => node.outerHTML)
     .join('\n');
 
+  let pageRuleCss = '';
+  if (pageOptions?.paperSize || pageOptions?.orientation) {
+    const spec = REPORT_PAPER_SIZES[pageOptions.paperSize || 'a4'] || REPORT_PAPER_SIZES.a4;
+    const isLandscape = pageOptions.orientation === 'landscape';
+    const wMm = isLandscape ? spec.heightMm : spec.widthMm;
+    const hMm = isLandscape ? spec.widthMm : spec.heightMm;
+    const marginMm = pageOptions.marginMm ?? (spec.id === 'a5' ? 7 : 10);
+    pageRuleCss = `
+      @page {
+        size: ${wMm}mm ${hMm}mm;
+        margin: ${marginMm}mm;
+      }
+    `;
+  }
+
   doc.open();
   doc.write(`
     <!DOCTYPE html>
@@ -164,15 +194,28 @@ export function executeReliablePrint(printableElementId: string = 'printable-are
         <title>${title}</title>
         ${styleNodes}
         <style>
+          ${pageRuleCss}
           * {
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
+            box-sizing: border-box;
           }
           body {
             background: #ffffff !important;
             margin: 0 !important;
-            padding: 12px !important;
+            padding: ${pageRuleCss ? '0' : '12px'} !important;
             font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+          }
+          table {
+            width: 100% !important;
+            border-collapse: collapse !important;
+          }
+          thead {
+            display: table-header-group;
+          }
+          tr {
+            break-inside: avoid;
+            page-break-inside: avoid;
           }
           .no-print {
             display: none !important;

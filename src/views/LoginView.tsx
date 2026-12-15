@@ -80,15 +80,17 @@ export const LoginView: React.FC<LoginViewProps> = ({ dbState, onLoginSuccess, o
 
       const authenticatedUser: User = payload.user;
       setSuccessMessage(
-        `Login Berhasil! Selamat datang, ${authenticatedUser.nama} (${authenticatedUser.role}). Membuka sesi...`
+        `Login Berhasil! Selamat datang, ${authenticatedUser.nama} (${authenticatedUser.role}). Menyelaraskan data...`
       );
       db.setCurrentUser(authenticatedUser);
-      db.ensureFullDatabaseLoaded().catch(() => {});
+      await Promise.race([
+        db.ensureFullDatabaseLoaded().then(() => db.pullFromServer(true)).catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 1200)),
+      ]);
 
-      setTimeout(() => {
-        setIsLoading(false);
-        onLoginSuccess(authenticatedUser);
-      }, 350);
+      const syncedUser = db.getCurrentUser() || authenticatedUser;
+      setIsLoading(false);
+      onLoginSuccess(syncedUser);
     } catch {
       setErrorMessage('Tidak dapat terhubung ke server autentikasi. Silakan coba beberapa saat lagi.');
       setIsLoading(false);

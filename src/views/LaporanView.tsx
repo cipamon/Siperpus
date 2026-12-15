@@ -33,7 +33,13 @@ import {
 import { DatabaseState, db } from '../services/db';
 import { Anggota, PejabatPenandatangan } from '../types';
 import { exportToExcel, exportToCSV } from '../utils/exportImport';
-import { exportReportToPDF } from '../utils/pdfExport';
+import {
+  exportReportToPDF,
+  REPORT_PAPER_LIST,
+  REPORT_PAPER_SIZES,
+  ReportOrientation,
+  ReportPaperSize,
+} from '../utils/pdfExport';
 import { executeReliablePrint } from '../utils/printAndDownload';
 import { KopSurat } from '../components/KopSurat';
 import {
@@ -143,6 +149,42 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
   const [activeReaderLimit, setActiveReaderLimit] = useState<'ALL' | '3' | '5' | '10' | '20' | '50' | 'CUSTOM'>('ALL');
   const [customReaderTopN, setCustomReaderTopN] = useState<number>(15);
   const [showSizePositionPanel, setShowSizePositionPanel] = useState(false);
+
+  const [reportPaperSize, setReportPaperSize] = useState<ReportPaperSize>(() => {
+    try {
+      const saved = localStorage.getItem('siperpus_report_paper_size') as ReportPaperSize | null;
+      if (saved && saved in REPORT_PAPER_SIZES) return saved;
+    } catch {}
+    return 'a4';
+  });
+
+  const [reportOrientation, setReportOrientation] = useState<ReportOrientation>(() => {
+    try {
+      const saved = localStorage.getItem('siperpus_report_orientation') as ReportOrientation | null;
+      if (saved === 'portrait' || saved === 'landscape') return saved;
+    } catch {}
+    return 'portrait';
+  });
+
+  const handlePaperSizeChange = (next: ReportPaperSize) => {
+    setReportPaperSize(next);
+    try {
+      localStorage.setItem('siperpus_report_paper_size', next);
+    } catch {}
+  };
+
+  const handleOrientationChange = (next: ReportOrientation) => {
+    setReportOrientation(next);
+    try {
+      localStorage.setItem('siperpus_report_orientation', next);
+    } catch {}
+  };
+
+  const activePaperSpec = REPORT_PAPER_SIZES[reportPaperSize] || REPORT_PAPER_SIZES.a4;
+  const activePaperWidthMm =
+    reportOrientation === 'landscape' ? activePaperSpec.heightMm : activePaperSpec.widthMm;
+  const activePaperHeightMm =
+    reportOrientation === 'landscape' ? activePaperSpec.widthMm : activePaperSpec.heightMm;
 
   const isAllReaderCategories =
     selectedReaderCategories.length === 0 ||
@@ -1164,7 +1206,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
       columns: reportColumns,
       data: reportData,
       summaryBadges: summaryBadges.map((b) => ({ label: b.label, value: b.value })),
-      orientation: reportColumns.length > 7 ? 'landscape' : 'portrait',
+      paperSize: reportPaperSize,
+      orientation: reportOrientation,
     });
   };
 
@@ -1172,7 +1215,11 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
   const handlePrintDirect = () => {
     executeReliablePrint(
       'printable-area',
-      `${reportTitle} - ${settings.namaSekolah || 'SMA Negeri 1 Kudus'}`
+      `${reportTitle} - ${settings.namaSekolah || 'SMA Negeri 1 Kudus'}`,
+      {
+        paperSize: reportPaperSize,
+        orientation: reportOrientation,
+      }
     );
   };
 
@@ -1429,6 +1476,69 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
               }}
               className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-mono"
             />
+          </div>
+
+          {/* Pilihan Jenis Kertas & Orientasi Cetak (Portrait / Landscape) */}
+          <div className="flex flex-wrap items-center gap-2.5 pl-0 sm:pl-3 sm:border-l sm:border-slate-200">
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-600 font-medium whitespace-nowrap">Jenis Kertas:</span>
+              <select
+                aria-label="Pilih Jenis Kertas Laporan"
+                value={reportPaperSize}
+                onChange={(e) => handlePaperSizeChange(e.target.value as ReportPaperSize)}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 bg-white cursor-pointer"
+              >
+                {REPORT_PAPER_LIST.map((paper) => (
+                  <option key={paper.id} value={paper.id}>
+                    {paper.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-600 font-medium whitespace-nowrap">Orientasi:</span>
+              <div
+                role="group"
+                aria-label="Pilih Orientasi Kertas"
+                className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleOrientationChange('portrait')}
+                  aria-pressed={reportOrientation === 'portrait'}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    reportOrientation === 'portrait'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                  }`}
+                >
+                  <span
+                    className={`inline-block w-2.5 h-3.5 rounded-[2px] border-[1.5px] ${
+                      reportOrientation === 'portrait' ? 'border-white bg-white/20' : 'border-slate-500'
+                    }`}
+                  />
+                  <span>Portrait</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOrientationChange('landscape')}
+                  aria-pressed={reportOrientation === 'landscape'}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    reportOrientation === 'landscape'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                  }`}
+                >
+                  <span
+                    className={`inline-block w-3.5 h-2.5 rounded-[2px] border-[1.5px] ${
+                      reportOrientation === 'landscape' ? 'border-white bg-white/20' : 'border-slate-500'
+                    }`}
+                  />
+                  <span>Landscape</span>
+                </button>
+              </div>
+            </div>
           </div>
 
           {reportType === 'kunjungan' && (
@@ -1988,8 +2098,41 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
         </div>
       )}
 
-      {/* Printable Report Document (A4 Styled Document Layout) */}
-      <div id="printable-area" className="bg-white p-6 sm:p-8 rounded-xl border border-slate-200 shadow-sm print:border-none print:p-0">
+      {/* Live Paper & Orientation Info Bar (Screen Only) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 px-1 no-print">
+        <div className="inline-flex items-center gap-2 font-medium">
+          <FileText className="w-3.5 h-3.5 text-blue-600" />
+          <span>
+            Format Cetak &amp; PDF Aktif:{' '}
+            <strong className="text-slate-900">{activePaperSpec.shortLabel}</strong> •{' '}
+            <strong className="text-slate-900">
+              {reportOrientation === 'landscape' ? 'Landscape (Mendatar)' : 'Portrait (Tegak)'}
+            </strong>{' '}
+            <span className="font-mono text-slate-500">
+              ({Math.round(activePaperWidthMm)} × {Math.round(activePaperHeightMm)} mm)
+            </span>
+          </span>
+        </div>
+        <span className="text-slate-400">
+          Otomatis diterapkan saat Unduh PDF dan Cetak Dokumen
+        </span>
+      </div>
+
+      {/* Printable Report Document (WYSIWYG Paper & Orientation Layout) */}
+      <div
+        id="printable-area"
+        className={`bg-white p-6 sm:p-8 rounded-xl border border-slate-200 shadow-sm print:border-none print:p-0 print:max-w-none print:w-full transition-all duration-200 mx-auto ${
+          reportOrientation === 'landscape'
+            ? reportPaperSize === 'a5'
+              ? 'max-w-[840px]'
+              : 'w-full max-w-none'
+            : reportPaperSize === 'a5'
+            ? 'max-w-[620px]'
+            : reportPaperSize === 'a3'
+            ? 'max-w-[1060px]'
+            : 'max-w-[840px]'
+        }`}
+      >
         {/* Kop Surat Resmi SMA Negeri 1 Kudus */}
         <KopSurat className="mb-6" settings={settings} />
 

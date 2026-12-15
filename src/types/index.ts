@@ -21,6 +21,15 @@ export interface User {
 export type JenisAnggota = 'Siswa' | 'Guru' | 'Tenaga Kependidikan' | 'Umum';
 export type StatusAnggota = 'AKTIF' | 'NONAKTIF' | 'BLOKIR';
 
+export interface DataOrangTuaWali {
+  nama?: string;
+  tahunLahir?: string;
+  jenjangPendidikan?: string;
+  pekerjaan?: string;
+  penghasilan?: string;
+  nik?: string;
+}
+
 export interface Anggota {
   id: string; // AGT-000001
   nomorAnggota: string;
@@ -46,6 +55,48 @@ export interface Anggota {
   tahunAjaran?: string;
   status: StatusAnggota;
   keterangan?: string;
+  // Data Lengkap Siswa (Dapodik Kolom H - BN)
+  nik?: string;
+  rt?: string;
+  rw?: string;
+  dusun?: string;
+  kelurahan?: string;
+  kecamatan?: string;
+  kodePos?: string;
+  jenisTinggal?: string;
+  alatTransportasi?: string;
+  telepon?: string;
+  emailPribadi?: string;
+  skhun?: string;
+  penerimaKps?: string;
+  noKps?: string;
+  dataAyah?: DataOrangTuaWali;
+  dataIbu?: DataOrangTuaWali;
+  dataWali?: DataOrangTuaWali;
+  rombelSaatIni?: string;
+  noPesertaUn?: string;
+  noSeriIjazah?: string;
+  penerimaKip?: string;
+  nomorKip?: string;
+  namaDiKip?: string;
+  nomorKks?: string;
+  noRegistrasiAktaLahir?: string;
+  bank?: string;
+  nomorRekeningBank?: string;
+  rekeningAtasNama?: string;
+  layakPip?: string;
+  alasanLayakPip?: string;
+  kebutuhanKhusus?: string;
+  sekolahAsal?: string;
+  anakKe?: string;
+  lintang?: string;
+  bujur?: string;
+  noKk?: string;
+  beratBadan?: string;
+  tinggiBadan?: string;
+  lingkarKepala?: string;
+  jumlahSaudaraKandung?: string;
+  jarakRumahKm?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -618,6 +669,7 @@ export interface Settings {
   sirkulasiGasAutoSync?: boolean;
   _settingsUpdatedAt?: number;
   _guruStaffPhotoSyncVersion?: number;
+  _siswaDapodikSyncVersion?: number;
 }
 
 export type VoicePersonaPreset =
