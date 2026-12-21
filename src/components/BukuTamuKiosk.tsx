@@ -41,6 +41,7 @@ import {
   Crown,
   ShieldCheck,
   History,
+  Lock,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { Anggota, JenisAnggota, BukuTamuVoiceConfig } from '../types';
@@ -179,9 +180,9 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
   // --- STATE 1: PRESENSI MANDIRI ---
   const [mandiriIdentifier, setMandiriIdentifier] = useState('');
   const [mandiriNama, setMandiriNama] = useState('');
-  const [mandiriKategori, setMandiriKategori] = useState<string>('Siswa');
+  const [mandiriKategori, setMandiriKategori] = useState<string>('');
   const [mandiriKelasUnit, setMandiriKelasUnit] = useState('');
-  const [mandiriAktivitas, setMandiriAktivitas] = useState(AKTIVITAS_MANDIRI_OPTIONS[0]);
+  const [mandiriAktivitas, setMandiriAktivitas] = useState('');
   const [mandiriAktivitasLainnya, setMandiriAktivitasLainnya] = useState('');
   const [matchedMember, setMatchedMember] = useState<Anggota | null>(null);
   const [lookupFeedback, setLookupFeedback] = useState<{ type: 'found' | 'not_found'; text: string } | null>(null);
@@ -211,15 +212,15 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
   const [selectedRombelKelas, setSelectedRombelKelas] = useState('');
   const [selectedRombelIds, setSelectedRombelIds] = useState<string[]>([]);
   const [rombelSearch, setRombelSearch] = useState('');
-  const [rombelAktivitas, setRombelAktivitas] = useState(AKTIVITAS_ROMBEL_OPTIONS[0]);
+  const [rombelAktivitas, setRombelAktivitas] = useState('');
   const [rombelAktivitasLainnya, setRombelAktivitasLainnya] = useState('');
 
   // --- STATE 3: PRESENSI TAMU / UMUM ---
   const [tamuNama, setTamuNama] = useState('');
-  const [tamuGender, setTamuGender] = useState<'L' | 'P'>('L');
+  const [tamuGender, setTamuGender] = useState<'' | 'L' | 'P'>('');
   const [tamuNoHp, setTamuNoHp] = useState('');
   const [tamuInstansi, setTamuInstansi] = useState('');
-  const [tamuAktivitas, setTamuAktivitas] = useState(AKTIVITAS_UMUM_OPTIONS[0]);
+  const [tamuAktivitas, setTamuAktivitas] = useState('');
   const [tamuAktivitasLainnya, setTamuAktivitasLainnya] = useState('');
 
   // Audio, Voice Over, Admin Tools & Fullscreen controls
@@ -540,7 +541,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
     setMandiriIdentifier('');
     setMatchedMember(null);
     setMandiriNama('');
-    setMandiriKategori('Siswa');
+    setMandiriKategori('');
     setMandiriKelasUnit('');
     setLookupFeedback(null);
     setIsMandiriDropdownOpen(false);
@@ -552,7 +553,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
     if (!trimmed) {
       setMatchedMember(null);
       setMandiriNama('');
-      setMandiriKategori('Siswa');
+      setMandiriKategori('');
       setMandiriKelasUnit('');
       setLookupFeedback(null);
       setIsMandiriDropdownOpen(false);
@@ -791,6 +792,14 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
       });
       return;
     }
+    if (!mandiriAktivitas) {
+      voiceNotifier.notify({
+        type: 'warning',
+        title: 'Pilih Aktivitas',
+        message: 'Silakan pilih aktivitas di perpustakaan terlebih dahulu.',
+      });
+      return;
+    }
 
     const finalName =
       mandiriNama.trim() || (matchedMember ? matchedMember.nama : mandiriIdentifier.trim());
@@ -852,8 +861,9 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
 
     setMandiriIdentifier('');
     setMandiriNama('');
-    setMandiriKategori('Siswa');
+    setMandiriKategori('');
     setMandiriKelasUnit('');
+    setMandiriAktivitas('');
     setMandiriAktivitasLainnya('');
     setMatchedMember(null);
     setLookupFeedback(null);
@@ -876,6 +886,14 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
         type: 'warning',
         title: 'Pilih Siswa Rombel',
         message: 'Pilih minimal 1 siswa dari daftar kelas untuk disimpan presensinya.',
+      });
+      return;
+    }
+    if (!rombelAktivitas) {
+      voiceNotifier.notify({
+        type: 'warning',
+        title: 'Pilih Aktivitas',
+        message: 'Silakan pilih aktivitas di perpustakaan terlebih dahulu.',
       });
       return;
     }
@@ -907,6 +925,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
       voiceNotifier.welcomeVisitor(`Rombongan Belajar Kelas ${selectedRombelKelas}`, namaSekolahAtauPerpus);
     }
 
+    setRombelAktivitas('');
     setRombelAktivitasLainnya('');
     setTimeout(() => setSuccessModalInfo(null), 5000);
   };
@@ -925,7 +944,15 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
       voiceNotifier.notify({
         type: 'warning',
         title: 'Instansi / Asal Wajib Diisi',
-        message: 'Silakan isi Instansi / Asal / Alamat pengunjung terlebih dahulu.',
+        message: 'Silakan isi Asal Instansi / Alamat pengunjung terlebih dahulu.',
+      });
+      return;
+    }
+    if (!tamuAktivitas) {
+      voiceNotifier.notify({
+        type: 'warning',
+        title: 'Pilih Keperluan Kunjungan',
+        message: 'Silakan pilih keperluan kunjungan terlebih dahulu.',
       });
       return;
     }
@@ -943,7 +970,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
       tamuInstansi.trim(),
       tamuNoHp.trim() || undefined,
       tamuInstansi.trim(),
-      tamuGender
+      tamuGender || undefined
     );
 
     const namaSekolahAtauPerpus = settings?.namaSekolah || 'SMA Negeri 1 Kudus';
@@ -964,8 +991,8 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
     setTamuNama('');
     setTamuNoHp('');
     setTamuInstansi('');
-    setTamuGender('L');
-    setTamuAktivitas(AKTIVITAS_UMUM_OPTIONS[0]);
+    setTamuGender('');
+    setTamuAktivitas('');
     setTamuAktivitasLainnya('');
 
     setTimeout(() => setSuccessModalInfo(null), 5000);
@@ -2212,29 +2239,37 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                    NAMA LENGKAP <span className="text-rose-500">*</span>
+                  <label className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                    <span>NAMA LENGKAP <span className="text-rose-500">*</span></span>
+                    <Lock className="w-3 h-3 text-slate-400" aria-hidden="true" />
                   </label>
                   <input
                     type="text"
                     required
+                    readOnly
+                    tabIndex={-1}
                     value={mandiriNama}
-                    onChange={(e) => setMandiriNama(e.target.value)}
                     placeholder="Nama Siswa / Guru / Staff / PPL"
-                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100 transition-all"
+                    title="Terisi otomatis dan terkunci dari hasil scan/pencarian anggota"
+                    className="w-full px-3.5 py-2.5 bg-slate-100/90 border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-700 placeholder:text-slate-400 placeholder:font-normal cursor-not-allowed select-none focus:outline-none"
                   />
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                      KATEGORI
+                    <label className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                      <span>KATEGORI</span>
+                      <Lock className="w-3 h-3 text-slate-400" aria-hidden="true" />
                     </label>
                     <select
-                      value={mandiriKategori || 'Siswa'}
-                      onChange={(e) => setMandiriKategori(e.target.value)}
-                      className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100 cursor-pointer"
+                      disabled
+                      value={mandiriKategori}
+                      title="Terisi otomatis dan terkunci dari hasil scan/pencarian anggota"
+                      className={`w-full px-3.5 py-2.5 bg-slate-100/90 border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold cursor-not-allowed focus:outline-none disabled:opacity-100 ${
+                        mandiriKategori ? 'text-slate-700' : 'text-slate-400 font-normal'
+                      }`}
                     >
+                      <option value="">-- Pilih Kategori --</option>
                       <option value="Siswa">Siswa</option>
                       <option value="Guru">Guru</option>
                       <option value="Tenaga Kependidikan">Staff / TU</option>
@@ -2244,15 +2279,18 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                      KELAS / UNIT
+                    <label className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                      <span>KELAS / UNIT</span>
+                      <Lock className="w-3 h-3 text-slate-400" aria-hidden="true" />
                     </label>
                     <input
                       type="text"
+                      readOnly
+                      tabIndex={-1}
                       value={mandiriKelasUnit}
-                      onChange={(e) => setMandiriKelasUnit(e.target.value)}
                       placeholder="Kelas / Unit"
-                      className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100"
+                      title="Terisi otomatis dan terkunci dari hasil scan/pencarian anggota"
+                      className="w-full px-3.5 py-2.5 bg-slate-100/90 border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-700 placeholder:text-slate-400 placeholder:font-normal cursor-not-allowed select-none focus:outline-none"
                     />
                   </div>
                 </div>
@@ -2270,6 +2308,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                     }}
                     className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100 cursor-pointer"
                   >
+                    <option value="">-- Pilih Aktivitas --</option>
                     {AKTIVITAS_MANDIRI_OPTIONS.map((act) => (
                       <option key={act} value={act}>
                         {act}
@@ -2307,7 +2346,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
               <form onSubmit={handleSubmitRombel} className="space-y-3.5">
                 <div>
                   <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                    PILIH KELAS ROMBONGAN BELAJAR <span className="text-rose-500">*</span>
+                    PILIH ROMBEL KELAS <span className="text-rose-500">*</span>
                   </label>
                   <select
                     required
@@ -2315,7 +2354,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                     onChange={(e) => handleSelectRombelClass(e.target.value)}
                     className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100 cursor-pointer"
                   >
-                    <option value="">-- Pilih Kelas Rombel --</option>
+                    <option value="">-- Pilih Rombel Kelas --</option>
                     {availableClassList.map((kls) => {
                       const count = anggota.filter(
                         (a) =>
@@ -2398,6 +2437,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                     }}
                     className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100 cursor-pointer"
                   >
+                    <option value="">-- Pilih Aktivitas --</option>
                     {AKTIVITAS_ROMBEL_OPTIONS.map((act) => (
                       <option key={act} value={act}>
                         {act}
@@ -2436,15 +2476,15 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
               <form onSubmit={handleSubmitUmum} className="space-y-3.5">
                 <div>
                   <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                    NAMA LENGKAP <span className="text-rose-500">*</span>
+                    NAMA LENGKAP TAMU <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
                     required
                     value={tamuNama}
                     onChange={(e) => setTamuNama(e.target.value)}
-                    placeholder="Nama Lengkap Pengunjung"
-                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100 transition-all"
+                    placeholder="Contoh: Drs. Ahmad Fauzi, M.Pd."
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100 transition-all"
                   />
                 </div>
 
@@ -2455,44 +2495,45 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                     </label>
                     <select
                       value={tamuGender}
-                      onChange={(e) => setTamuGender(e.target.value as 'L' | 'P')}
+                      onChange={(e) => setTamuGender(e.target.value as '' | 'L' | 'P')}
                       className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#2563eb] cursor-pointer"
                     >
+                      <option value="">-- Pilih Jenis Kelamin --</option>
                       <option value="L">Laki-laki (L)</option>
                       <option value="P">Perempuan (P)</option>
                     </select>
                   </div>
                   <div>
                     <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                      NO. KONTAK / HP
+                      NOMOR KONTAK / HP
                     </label>
                     <input
                       type="text"
                       value={tamuNoHp}
                       onChange={(e) => setTamuNoHp(e.target.value)}
-                      placeholder="0812xxxx"
-                      className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-[#2563eb]"
+                      placeholder="08xxxxxxxxxx"
+                      className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:border-[#2563eb]"
                     />
                   </div>
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                    INSTANSI / ASAL / ALAMAT <span className="text-rose-500">*</span>
+                    ASAL INSTANSI / ALAMAT <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
                     required
                     value={tamuInstansi}
                     onChange={(e) => setTamuInstansi(e.target.value)}
-                    placeholder="Contoh: Dinas Pendidikan / Wali Murid / Umum"
-                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100 transition-all"
+                    placeholder="Contoh: Dinas Pendidikan / Alumni / Umum"
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100 transition-all"
                   />
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                    AKTIVITAS DI PERPUSTAKAAN <span className="text-rose-500">*</span>
+                    KEPERLUAN KUNJUNGAN <span className="text-rose-500">*</span>
                   </label>
                   <select
                     required
@@ -2503,6 +2544,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                     }}
                     className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100 cursor-pointer"
                   >
+                    <option value="">-- Pilih Keperluan Kunjungan --</option>
                     {AKTIVITAS_UMUM_OPTIONS.map((act) => (
                       <option key={act} value={act}>
                         {act}

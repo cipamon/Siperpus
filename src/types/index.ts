@@ -517,6 +517,11 @@ export interface Settings {
   ktaPerpusTtdUkuran?: number;
   ktaPerpusTtdOffsetX?: number;
   ktaPerpusTtdOffsetY?: number;
+  ktaPerpusTtdAlign?: 'left' | 'center';
+  ktaPerpusBioOffsetX?: number;
+  ktaPerpusBioOffsetY?: number;
+  ktaPerpusQrOffsetX?: number;
+  ktaPerpusQrOffsetY?: number;
   ktaPerpusStempelUkuran?: number;
   ktaPerpusStempelOffsetX?: number;
   ktaPerpusStempelOffsetY?: number;
@@ -574,17 +579,7 @@ export interface Settings {
   ktaWarnaTema?: string;
   ktaTemplate?: 'klasik' | 'modern' | 'minimalis' | 'emas' | 'vertikal' | 'osis_siswa' | 'id_guru_disdikbud';
   ktaUkuranKartu?: 'cr80' | 'id2' | 'b4_badge';
-  ktaSusunanCetak?:
-    | 'perpus_depan_belakang'
-    | 'perpus_dan_osis'
-    | 'perpus_dan_id_card'
-    | 'id_card_saja'
-    | 'osis_saja'
-    | 'berdampingan'
-    | 'atas_bawah'
-    | 'depan_saja'
-    | 'kartu_osis'
-    | 'kartu_id_card';
+  ktaSusunanCetak?: 'perpus_depan_belakang' | 'atas_bawah' | 'depan_saja';
   ktaSumberBarcode?: 'nisNip' | 'nomorAnggota' | 'nisn';
   ktaModeKode?: 'barcode_dan_qr' | 'qr_saja' | 'barcode_saja';
   ktaTampilkanQrCode?: boolean;

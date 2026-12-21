@@ -433,41 +433,6 @@ export const RuangBacaAdminView: React.FC<RuangBacaAdminViewProps> = ({ dbState 
 
           <button
             type="button"
-            onClick={() => setActiveSubTab('koleksi-tambahan')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-              activeSubTab === 'koleksi-tambahan'
-                ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            <span>Koleksi E-Book Sekolah</span>
-            <span
-              className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                activeSubTab === 'koleksi-tambahan'
-                  ? 'bg-white/25 text-white'
-                  : 'bg-indigo-100 text-indigo-900'
-              }`}
-            >
-              {customBooks.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveSubTab('export-import')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-              activeSubTab === 'export-import'
-                ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 font-extrabold'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>Export &amp; Import Excel / CSV</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setActiveSubTab('import-massal')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
               activeSubTab === 'import-massal'
@@ -508,18 +473,6 @@ export const RuangBacaAdminView: React.FC<RuangBacaAdminViewProps> = ({ dbState 
             <span className="flex items-center gap-1.5 text-slate-500">
               <span className="w-1.5 h-1.5 rounded-full bg-blue-500"></span>
               Konfigurasi umum &amp; hak akses pemustaka
-            </span>
-          )}
-          {activeSubTab === 'koleksi-tambahan' && (
-            <span className="flex items-center gap-1.5 text-slate-500">
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
-              {customBooks.length} modul &amp; e-book lokal terdaftar
-            </span>
-          )}
-          {activeSubTab === 'export-import' && (
-            <span className="flex items-center gap-1.5 text-slate-500">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-              Template unduhan &amp; migrasi Excel / CSV
             </span>
           )}
           {activeSubTab === 'import-massal' && (

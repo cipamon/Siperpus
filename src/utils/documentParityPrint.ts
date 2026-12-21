@@ -210,20 +210,129 @@ export interface BebasPustakaRenderParams {
   todayFormatted: string;
 }
 
+const DOC_SERIF = '"Times New Roman", Tinos, "Liberation Serif", Times, serif';
+
+async function ensureDocumentFontsReady(): Promise<void> {
+  if (typeof document === 'undefined' || !('fonts' in document) || !document.fonts?.ready) {
+    return;
+  }
+  try {
+    await Promise.race([
+      document.fonts.ready,
+      new Promise<void>((resolve) => setTimeout(resolve, 900)),
+    ]);
+  } catch {}
+}
+
+function drawImageContain(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number
+) {
+  const iw = img.naturalWidth || img.width || boxW;
+  const ih = img.naturalHeight || img.height || boxH;
+  if (!iw || !ih) return;
+  const scale = Math.min(boxW / iw, boxH / ih);
+  const dw = iw * scale;
+  const dh = ih * scale;
+  const dx = boxX + (boxW - dw) / 2;
+  const dy = boxY + (boxH - dh) / 2;
+  ctx.drawImage(img, dx, dy, dw, dh);
+}
+
+function drawJustifiedLines(
+  ctx: CanvasRenderingContext2D,
+  lines: string[],
+  x: number,
+  startY: number,
+  maxWidth: number,
+  lineHeight: number
+): number {
+  let y = startY;
+  lines.forEach((line, idx) => {
+    const isLast = idx === lines.length - 1;
+    const words = line.trim().split(/\s+/).filter(Boolean);
+    if (isLast || words.length <= 1) {
+      ctx.fillText(line, x, y);
+    } else {
+      const totalWordsWidth = words.reduce((sum, w) => sum + ctx.measureText(w).width, 0);
+      const lineRatio = totalWordsWidth / maxWidth;
+      if (lineRatio < 0.62) {
+        ctx.fillText(line, x, y);
+      } else {
+        const spaceW = (maxWidth - totalWordsWidth) / (words.length - 1);
+        let curX = x;
+        for (const w of words) {
+          ctx.fillText(w, curX, y);
+          curX += ctx.measureText(w).width + spaceW;
+        }
+      }
+    }
+    y += lineHeight;
+  });
+  return y;
+}
+
+function resolveBodyNamaSekolah(settings: Settings, fallbackKopNama: string): string {
+  const direct = String(settings.namaSekolah || '').trim();
+  if (direct && !/^perpustakaan\s+/i.test(direct)) {
+    return direct;
+  }
+  const stripped = (direct || fallbackKopNama || 'SMA Negeri 1 Kudus')
+    .replace(/^\s*(unit\s+)?perpustakaan\s+/i, '')
+    .trim();
+  if (!stripped) return 'SMA Negeri 1 Kudus';
+  // Convert ALL-CAPS fallback into clean official title case (keep SMA/SMK/MA/MAN/SMP/SD uppercase)
+  if (stripped === stripped.toUpperCase()) {
+    return stripped
+      .split(/\s+/)
+      .map((word) => {
+        if (/^(SMA|SMK|SMAN|SMKN|MA|MAN|SMP|SMPN|SD|SDN|II|III|IV)$/i.test(word)) {
+          return word.toUpperCase();
+        }
+        return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+      })
+      .join(' ');
+  }
+  return stripped;
+}
+
+function formatNomorSurat(prefix: string, nomorAnggota: string, year: number): string {
+  const cleanPrefix = String(prefix || '421.3/BP-PERPUS')
+    .split('/')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(' / ');
+  const cleanMemberNo = String(nomorAnggota || '').replace(/^AGT-/i, '').trim() || '-';
+  return `Nomor: ${cleanPrefix} / ${cleanMemberNo} / ${year}`;
+}
+
 export async function renderBebasPustakaPages(params: BebasPustakaRenderParams): Promise<string[]> {
   const { items, settings, activeSignatories, nomorSuratPrefix, keperluanSurat, todayFormatted } = params;
   if (!items.length) return [];
 
+  await ensureDocumentFontsReady();
+
   const currentYear = new Date().getFullYear();
-  const kopInstansiAtas = settings.kopInstansiAtas || 'PEMERINTAH PROVINSI JAWA TENGAH';
-  const kopDinas = settings.kopDinas || 'DINAS PENDIDIKAN DAN KEBUDAYAAN';
-  const kopNamaSekolah = settings.kopNamaSekolah || settings.namaSekolah || 'SMA NEGERI 1 KUDUS';
-  const kopSubUnit = settings.kopSubUnit || settings.namaPerpustakaan || 'PERPUSTAKAAN SMA NEGERI 1 KUDUS';
+  const kopInstansiAtas = String(settings.kopInstansiAtas || 'PEMERINTAH PROVINSI JAWA TENGAH').trim();
+  const kopDinas = String(settings.kopDinas || 'DINAS PENDIDIKAN').trim();
+  const kopNamaSekolah = String(
+    settings.kopNamaSekolah || settings.namaSekolah || 'PERPUSTAKAAN SMA NEGERI 1 KUDUS'
+  ).trim();
+  const bodyNamaSekolah = resolveBodyNamaSekolah(settings, kopNamaSekolah);
+  const kopSubUnit = String(settings.kopSubUnit || settings.namaPerpustakaan || '').trim();
   const kopTampilkanSubUnit = settings.kopTampilkanSubUnit !== false;
-  const kopAlamat = settings.kopAlamat || settings.alamat || '';
-  const kopKontak = settings.kopKontak || (settings.telepon ? `Telepon ${settings.telepon}` : '');
-  const kopWebsite = settings.kopWebsite || settings.website || '';
-  const kopEmail = settings.kopEmail || settings.email || '';
+  const kopAlamat = String(settings.kopAlamat || settings.alamat || '')
+    .trim()
+    .replace(/,\s*$/, '');
+  const kopKontak = String(settings.kopKontak || (settings.telepon ? `Telepon ${settings.telepon}` : ''))
+    .trim()
+    .replace(/,\s*$/, '');
+  const kopWebsite = String(settings.kopWebsite || settings.website || '').trim();
+  const kopEmail = String(settings.kopEmail || settings.email || '').trim();
 
   const [leftLogoImg, rightLogoImg, loadedSigs] = await Promise.all([
     settings.kopTampilkanLogoKiri !== false ? loadImageSafe(settings.kopLogoKiriUrl) : Promise.resolve(null),
@@ -251,220 +360,264 @@ export async function renderBebasPustakaPages(params: BebasPustakaRenderParams):
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, A4_W, A4_H);
 
-    const marginX = 136; // ~18mm
-    const contentW = A4_W - marginX * 2;
+    const marginX = 148; // ~19.6mm formal side margins
+    const contentW = A4_W - marginX * 2; // 1292px
     const centerX = A4_W / 2;
 
-    // 1. KOP SURAT
-    const logoSize = 152;
-    const logoY = 92;
-    if (leftLogoImg) {
-      ctx.drawImage(leftLogoImg, marginX, logoY, logoSize, logoSize);
-    }
-    if (rightLogoImg) {
-      ctx.drawImage(rightLogoImg, A4_W - marginX - logoSize, logoY, logoSize, logoSize);
-    }
+    // ------------------------------------------------------------------
+    // 1. KOP SURAT (Uniform Official Serif Typography & Crisp Spacing)
+    // ------------------------------------------------------------------
+    const logoBoxSize = 144;
+    const logoY = 98;
+    const headerTextMaxW = contentW - (logoBoxSize * 2 + 64);
 
-    let y = 112;
+    let y = 114;
     ctx.fillStyle = '#0f172a';
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
 
     if (kopInstansiAtas) {
-      ctx.font = 'bold 28px "Plus Jakarta Sans", Arial, sans-serif';
+      ctx.font = `bold 27px ${DOC_SERIF}`;
       ctx.fillText(kopInstansiAtas.toUpperCase(), centerX, y);
-      y += 36;
+      y += 33;
     }
     if (kopDinas) {
-      ctx.font = 'bold 31px "Plus Jakarta Sans", Arial, sans-serif';
+      ctx.font = `bold 30px ${DOC_SERIF}`;
       ctx.fillText(kopDinas.toUpperCase(), centerX, y);
-      y += 40;
+      y += 38;
     }
-    ctx.font = '900 38px "Plus Jakarta Sans", Arial, sans-serif';
-    ctx.fillText(kopNamaSekolah.toUpperCase(), centerX, y);
-    y += 34;
+    ctx.font = `bold 35px ${DOC_SERIF}`;
+    const schoolHeadLines = wrapText(ctx, kopNamaSekolah.toUpperCase(), headerTextMaxW + 40);
+    for (const line of schoolHeadLines) {
+      ctx.fillText(line, centerX, y);
+      y += 36;
+    }
 
     if (kopTampilkanSubUnit && kopSubUnit) {
       ctx.fillStyle = '#1e3a8a';
-      ctx.font = 'bold 26px "Plus Jakarta Sans", Arial, sans-serif';
+      ctx.font = `bold 24px ${DOC_SERIF}`;
       ctx.fillText(kopSubUnit.toUpperCase(), centerX, y);
       ctx.fillStyle = '#0f172a';
-      y += 30;
+      y += 29;
     }
 
-    ctx.font = 'normal 22px "Plus Jakarta Sans", Arial, sans-serif';
-    ctx.fillStyle = '#334155';
+    ctx.font = `normal 21px ${DOC_SERIF}`;
+    ctx.fillStyle = '#1e293b';
     if (kopAlamat) {
-      const addrLines = wrapText(ctx, kopAlamat, contentW - 340);
+      const addrLines = wrapText(ctx, kopAlamat, headerTextMaxW);
       for (const line of addrLines) {
         ctx.fillText(line, centerX, y);
-        y += 28;
+        y += 27;
       }
     }
     if (kopKontak) {
-      ctx.fillText(kopKontak, centerX, y);
-      y += 28;
+      const contactLines = wrapText(ctx, kopKontak, headerTextMaxW);
+      for (const line of contactLines) {
+        ctx.fillText(line, centerX, y);
+        y += 27;
+      }
     }
     const webMail = [kopWebsite ? `Laman: ${kopWebsite}` : '', kopEmail ? `Pos-el: ${kopEmail}` : '']
       .filter(Boolean)
       .join('  •  ');
     if (webMail) {
       ctx.fillText(webMail, centerX, y);
-      y += 26;
+      y += 24;
     }
 
-    y = Math.max(y + 10, logoY + logoSize + 18);
+    const headerContentBottom = Math.max(y, logoY + logoBoxSize);
+    const centeredLogoY = logoY + Math.max(0, (headerContentBottom - logoY - logoBoxSize) / 2) - 10;
 
-    // Double official header line
+    if (leftLogoImg) {
+      drawImageContain(ctx, leftLogoImg, marginX, Math.max(76, centeredLogoY), logoBoxSize, logoBoxSize);
+    }
+    if (rightLogoImg) {
+      drawImageContain(
+        ctx,
+        rightLogoImg,
+        A4_W - marginX - logoBoxSize,
+        Math.max(76, centeredLogoY),
+        logoBoxSize,
+        logoBoxSize
+      );
+    }
+
+    // Double official border line (Garis Ganda Kop Surat)
+    y = headerContentBottom + 16;
     ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 6;
+    ctx.lineWidth = 5;
     ctx.beginPath();
     ctx.moveTo(marginX, y);
     ctx.lineTo(A4_W - marginX, y);
     ctx.stroke();
 
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.moveTo(marginX, y + 10);
-    ctx.lineTo(A4_W - marginX, y + 10);
+    ctx.moveTo(marginX, y + 8);
+    ctx.lineTo(A4_W - marginX, y + 8);
     ctx.stroke();
 
-    // 2. JUDUL SURAT
+    // ------------------------------------------------------------------
+    // 2. JUDUL SURAT & NOMOR SURAT
+    // ------------------------------------------------------------------
     y += 88;
     ctx.fillStyle = '#0f172a';
     ctx.textAlign = 'center';
-    ctx.font = 'bold 38px Georgia, "Times New Roman", serif';
+    ctx.font = `bold 36px ${DOC_SERIF}`;
     const judulText = 'SURAT KETERANGAN BEBAS PUSTAKA';
     ctx.fillText(judulText, centerX, y);
     const titleMetrics = ctx.measureText(judulText);
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2.6;
     ctx.beginPath();
-    ctx.moveTo(centerX - titleMetrics.width / 2, y + 8);
-    ctx.lineTo(centerX + titleMetrics.width / 2, y + 8);
+    ctx.moveTo(centerX - titleMetrics.width / 2, y + 7);
+    ctx.lineTo(centerX + titleMetrics.width / 2, y + 7);
     ctx.stroke();
 
     y += 42;
-    ctx.font = 'normal 28px "JetBrains Mono", monospace';
-    const nomorSurat = `Nomor: ${nomorSuratPrefix} / ${m.nomorAnggota.replace('AGT-', '')} / ${currentYear}`;
+    ctx.font = `normal 27px ${DOC_SERIF}`;
+    ctx.fillStyle = '#1e293b';
+    const nomorSurat = formatNomorSurat(nomorSuratPrefix, m.nomorAnggota, currentYear);
     ctx.fillText(nomorSurat, centerX, y);
 
-    // 3. ISI SURAT
-    y += 82;
+    // ------------------------------------------------------------------
+    // 3. ISI SURAT (Uniform Serif, Justified, Clean 1.5x Line Spacing)
+    // ------------------------------------------------------------------
+    const bodyFont = `normal 29px ${DOC_SERIF}`;
+    const bodyBoldFont = `bold 29px ${DOC_SERIF}`;
+    const bodyLineH = 44;
+
+    y += 86;
     ctx.textAlign = 'left';
-    ctx.font = 'normal 30px Georgia, "Times New Roman", serif';
     ctx.fillStyle = '#0f172a';
+    ctx.font = bodyFont;
 
     const introLines = wrapText(
       ctx,
-      `Yang bertanda tangan di bawah ini, Pengelola Perpustakaan ${kopNamaSekolah}, menerangkan dengan sesungguhnya bahwa:`,
+      `Yang bertanda tangan di bawah ini, Pengelola Perpustakaan ${bodyNamaSekolah}, menerangkan dengan sesungguhnya bahwa:`,
       contentW
     );
-    for (const line of introLines) {
-      ctx.fillText(line, marginX, y);
-      y += 46;
-    }
+    y = drawJustifiedLines(ctx, introLines, marginX, y, contentW, bodyLineH);
 
-    y += 18;
+    // Biodata Table
+    y += 22;
     const rows: Array<[string, string, boolean]> = [
       ['Nama Lengkap', m.nama.toUpperCase(), true],
-      ['Nomor Anggota', m.nomorAnggota, false],
+      ['Nomor Anggota', m.nomorAnggota || '-', false],
       ['NIS / NIP', m.nisNip || '-', false],
       ['Kategori / Kelas', `${m.jenisAnggota} — ${m.kelas || '-'}`, false],
       ['Keperluan', keperluanSurat, true],
     ];
 
-    const labelX = marginX + 40;
-    const colonX = marginX + 350;
-    const valX = marginX + 382;
+    const labelX = marginX + 48;
+    const colonX = marginX + 344;
+    const valX = marginX + 374;
     const valMaxW = A4_W - marginX - valX;
 
     for (const [label, value, isBoldVal] of rows) {
-      ctx.font = 'bold 29px Georgia, "Times New Roman", serif';
+      ctx.font = bodyFont;
+      ctx.fillStyle = '#0f172a';
       ctx.fillText(label, labelX, y);
-      ctx.font = 'normal 29px Georgia, "Times New Roman", serif';
       ctx.fillText(':', colonX, y);
-      ctx.font = isBoldVal
-        ? 'bold 29px Georgia, "Times New Roman", serif'
-        : 'normal 29px Georgia, "Times New Roman", serif';
+      ctx.font = isBoldVal ? bodyBoldFont : bodyFont;
       const valLines = wrapText(ctx, value, valMaxW);
       for (const vl of valLines) {
         ctx.fillText(vl, valX, y);
-        y += 44;
+        y += 42;
       }
-      y += 6;
+      y += 8;
     }
 
-    y += 24;
+    // Status Statement Paragraph
+    y += 26;
+    ctx.font = bodyFont;
+    ctx.fillStyle = '#0f172a';
+    const bodyLines = wrapText(
+      ctx,
+      `Berdasarkan data sirkulasi pada Sistem Informasi Perpustakaan ${bodyNamaSekolah}, nama tersebut di atas dinyatakan:`,
+      contentW
+    );
+    y = drawJustifiedLines(ctx, bodyLines, marginX, y, contentW, bodyLineH);
+
+    // Highlighted Status Box
+    y += 14;
     const statusText = item.isEligible
       ? 'BEBAS DARI TANGGUNGAN PINJAMAN BUKU DAN DENDA PERPUSTAKAAN'
       : `MASIH MEMILIKI TANGGUNGAN (${item.borrowedBooksCount} BUKU / DENDA Rp${item.totalUnpaidFine.toLocaleString('id-ID')})`;
 
-    ctx.font = 'normal 30px Georgia, "Times New Roman", serif';
-    const bodyLines = wrapText(
-      ctx,
-      `Berdasarkan data sirkulasi pada Sistem Informasi Perpustakaan ${kopNamaSekolah}, nama tersebut di atas dinyatakan:`,
-      contentW
-    );
-    for (const line of bodyLines) {
-      ctx.fillText(line, marginX, y);
-      y += 46;
-    }
+    ctx.font = `bold 27px ${DOC_SERIF}`;
+    const statusLines = wrapText(ctx, statusText, contentW - 76);
+    const statusLineH = 40;
+    const boxPadY = 26;
+    const boxTopY = y;
+    const boxH = statusLines.length * statusLineH + boxPadY * 2;
+    const boxBottomY = boxTopY + boxH;
 
-    y += 10;
-    // Highlighted status callout
     ctx.fillStyle = item.isEligible ? '#ecfdf5' : '#fff1f2';
-    ctx.strokeStyle = item.isEligible ? '#10b981' : '#f43f5e';
-    ctx.lineWidth = 3;
-    const statusLines = wrapText(ctx, statusText, contentW - 60);
-    const boxH = statusLines.length * 42 + 34;
+    ctx.strokeStyle = item.isEligible ? '#059669' : '#e11d48';
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.roundRect(marginX, y - 24, contentW, boxH, 14);
+    ctx.roundRect(marginX, boxTopY, contentW, boxH, 10);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = item.isEligible ? '#065f46' : '#9f1239';
-    ctx.font = 'bold 29px Georgia, "Times New Roman", serif';
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const textBlockTop = boxTopY + boxH / 2 - ((statusLines.length - 1) * statusLineH) / 2;
     statusLines.forEach((sl, idx) => {
-      ctx.fillText(sl, centerX, y + 14 + idx * 42);
+      ctx.fillText(sl, centerX, textBlockTop + idx * statusLineH);
     });
-    y += boxH + 34;
+    ctx.textBaseline = 'alphabetic';
 
+    // Closing Paragraph
+    y = boxBottomY + 52;
     ctx.textAlign = 'left';
     ctx.fillStyle = '#0f172a';
-    ctx.font = 'normal 30px Georgia, "Times New Roman", serif';
+    ctx.font = bodyFont;
     const closingLines = wrapText(
       ctx,
       'Demikian Surat Keterangan Bebas Pustaka ini diterbitkan dengan sebenarnya untuk dapat dipergunakan sebagaimana mestinya.',
       contentW
     );
-    for (const line of closingLines) {
-      ctx.fillText(line, marginX, y);
-      y += 46;
-    }
+    const closingBottomY = drawJustifiedLines(ctx, closingLines, marginX, y, contentW, bodyLineH);
 
-    // 4. SIGNATORIES BLOCK
-    y += 72;
-    const pxScale = 2.0; // convert screen px offsets/sizes cleanly to 2x A4 canvas
+    // ------------------------------------------------------------------
+    // 4. BLOK TANDA TANGAN (Collision-Guarded & Alignment-Consistent)
+    // ------------------------------------------------------------------
+    const pxScale = 2.0;
+    const footerLineY = A4_H - 208;
+    const minSigTopY = closingBottomY + 84; // Hard floor: never overlap closing text or status box!
+    const sigBlockHeight = 270;
+    const baseSigY = minSigTopY;
     const alignMode = settings.suratTtdAlign || (loadedSigs.length === 1 ? 'right' : 'justify');
-    const textAlignMode = settings.suratTtdTextAlign || 'center';
-    let maxSigBottomY = y;
+    const textAlignMode = settings.suratTtdTextAlign || (loadedSigs.length === 1 ? 'left' : 'center');
+    let maxSigBottomY = baseSigY;
 
     loadedSigs.forEach((sig, sIdx) => {
       const rowIdx = Math.floor(sIdx / 3);
       const colIdx = sIdx % 3;
       const rowStart = rowIdx * 3;
       const rowCount = Math.min(3, loadedSigs.length - rowStart);
-      const blockW = Math.min(420, contentW / Math.max(1, rowCount));
-      const gap = 42;
+      const blockW = Math.min(440, (contentW - Math.max(0, rowCount - 1) * 40) / Math.max(1, rowCount));
+      const gap = 40;
       const groupW = rowCount * blockW + Math.max(0, rowCount - 1) * gap;
 
-      let baseCx = marginX + (colIdx + 0.5) * (contentW / rowCount);
+      let baseCx = marginX + contentW - blockW / 2;
       if (alignMode === 'left') {
         baseCx = marginX + colIdx * (blockW + gap) + blockW / 2;
       } else if (alignMode === 'center') {
         baseCx = marginX + (contentW - groupW) / 2 + colIdx * (blockW + gap) + blockW / 2;
       } else if (alignMode === 'right') {
         baseCx = marginX + contentW - groupW + colIdx * (blockW + gap) + blockW / 2;
+      } else if (alignMode === 'around') {
+        if (rowCount === 1) {
+          // Single official signatory sits neatly in the standard right column
+          baseCx = marginX + contentW - blockW / 2;
+        } else {
+          const slotW = contentW / rowCount;
+          baseCx = marginX + slotW * (colIdx + 0.5);
+        }
       } else if (alignMode === 'justify') {
         if (rowCount === 1) {
           baseCx = marginX + contentW - blockW / 2;
@@ -474,8 +627,17 @@ export async function renderBebasPustakaPages(params: BebasPustakaRenderParams):
         }
       }
 
-      const cx = baseCx + (sig.blockOffsetX || 0) * pxScale;
-      const sy = y + rowIdx * 320 + (sig.blockOffsetY || 0) * pxScale;
+      // Clamp horizontally so signature never overflows outside the A4 margins
+      const minCx = marginX + blockW / 2;
+      const maxCx = A4_W - marginX - blockW / 2;
+      const rawCx = baseCx + (sig.blockOffsetX || 0) * pxScale;
+      const cx = Math.max(minCx, Math.min(maxCx, rawCx));
+
+      // Clamp vertically so signature NEVER overlaps closing paragraph or footer
+      const safeOffsetY = Math.max(0, sig.blockOffsetY || 0) * pxScale;
+      const maxSigTopY = Math.max(minSigTopY, footerLineY - sigBlockHeight - 48);
+      const sy = Math.min(maxSigTopY, baseSigY + rowIdx * 316 + safeOffsetY);
+
       const textX =
         textAlignMode === 'left'
           ? cx - blockW / 2 + 12
@@ -485,44 +647,58 @@ export async function renderBebasPustakaPages(params: BebasPustakaRenderParams):
 
       ctx.textAlign = textAlignMode;
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'normal 27px Georgia, "Times New Roman", serif';
+      ctx.font = `normal 27px ${DOC_SERIF}`;
       if (sig.prefixLine) {
         ctx.fillText(sig.prefixLine, textX, sy);
       }
-      ctx.font = 'bold 27px Georgia, "Times New Roman", serif';
+      ctx.font = `bold 27px ${DOC_SERIF}`;
       ctx.fillText(`${sig.jabatan},`, textX, sy + 38);
 
-      const areaCy = sy + 120;
+      // Dedicated TTD & Stempel area strictly bounded between jabatan (+38) and nama (+236)
+      const areaTop = sy + 52;
+      const areaBottom = sy + 206;
+      const areaH = areaBottom - areaTop; // 154px clear space
+      const areaCy = (areaTop + areaBottom) / 2;
+      const anchorX =
+        textAlignMode === 'left'
+          ? cx - blockW / 2 + 12 + Math.min(180, blockW * 0.42)
+          : textAlignMode === 'right'
+          ? cx + blockW / 2 - 12 - Math.min(180, blockW * 0.42)
+          : cx;
+
       if (sig.stempelImg) {
-        const sh = (sig.stempelUkuran || 72) * pxScale;
-        const sRatio = (sig.stempelImg.width || sh) / (sig.stempelImg.height || sh);
+        const sh = Math.min(areaH - 4, (sig.stempelUkuran || 72) * pxScale);
+        const sRatio = (sig.stempelImg.naturalWidth || sig.stempelImg.width || sh) /
+          (sig.stempelImg.naturalHeight || sig.stempelImg.height || sh);
         const sw = sh * sRatio;
+        const drawSx = Math.max(
+          marginX,
+          Math.min(A4_W - marginX - sw, anchorX - sw / 2 + (sig.stempelOffsetX || 0) * 1.1)
+        );
+        const drawSy = Math.max(areaTop, Math.min(areaBottom - sh, areaCy - sh / 2 + (sig.stempelOffsetY || 0) * 0.5));
         ctx.save();
         ctx.globalAlpha = 0.88;
-        ctx.drawImage(
-          sig.stempelImg,
-          cx - sw / 2 + (sig.stempelOffsetX || 0) * pxScale,
-          areaCy - sh / 2 + (sig.stempelOffsetY || 0) * pxScale,
-          sw,
-          sh
-        );
+        ctx.drawImage(sig.stempelImg, drawSx, drawSy, sw, sh);
         ctx.restore();
       }
       if (sig.ttdImg) {
-        const th = (sig.ttdUkuran || 64) * pxScale;
-        const tRatio = (sig.ttdImg.width || th * 1.5) / (sig.ttdImg.height || th);
-        const tw = th * tRatio;
-        ctx.drawImage(
-          sig.ttdImg,
-          cx - tw / 2 + (sig.ttdOffsetX || 0) * pxScale,
-          areaCy - th / 2 + (sig.ttdOffsetY || 0) * pxScale,
-          tw,
-          th
-        );
+        const th = Math.min(areaH - 6, Math.max(88, (sig.ttdUkuran || 64) * 1.95));
+        const tRatio = (sig.ttdImg.naturalWidth || sig.ttdImg.width || th * 1.3) /
+          (sig.ttdImg.naturalHeight || sig.ttdImg.height || th);
+        const tw = Math.min(blockW - 24, th * tRatio);
+        const finalTh = tw / Math.max(0.2, tRatio);
+        const rawTx =
+          textAlignMode === 'left'
+            ? textX + Math.max(0, Math.min(120, (sig.ttdOffsetX || 0) + 34))
+            : anchorX - tw / 2 + (sig.ttdOffsetX || 0) * 0.8;
+        const drawTx = Math.max(marginX, Math.min(A4_W - marginX - tw, rawTx));
+        const drawTy = Math.max(areaTop, Math.min(areaBottom - finalTh, areaCy - finalTh / 2));
+        ctx.drawImage(sig.ttdImg, drawTx, drawTy, tw, finalTh);
       }
 
-      const nameY = sy + 216;
-      ctx.font = 'bold 27px Georgia, "Times New Roman", serif';
+      const nameY = sy + 238;
+      ctx.font = `bold 27px ${DOC_SERIF}`;
+      ctx.fillStyle = '#0f172a';
       ctx.fillText(sig.nama, textX, nameY);
       const nw = ctx.measureText(sig.nama).width;
       const ulStart =
@@ -530,40 +706,43 @@ export async function renderBebasPustakaPages(params: BebasPustakaRenderParams):
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(ulStart, nameY + 6);
-      ctx.lineTo(ulStart + nw, nameY + 6);
+      ctx.moveTo(ulStart, nameY + 5);
+      ctx.lineTo(ulStart + nw, nameY + 5);
       ctx.stroke();
 
-      ctx.font = 'normal 24px Georgia, "Times New Roman", serif';
-      ctx.fillText(`NIP. ${sig.nip}`, textX, nameY + 36);
-      maxSigBottomY = Math.max(maxSigBottomY, nameY + 48);
+      ctx.font = `normal 24px ${DOC_SERIF}`;
+      ctx.fillStyle = '#1e293b';
+      ctx.fillText(`NIP. ${sig.nip}`, textX, nameY + 34);
+      maxSigBottomY = Math.max(maxSigBottomY, nameY + 46);
     });
 
-    // 5. FOOTER QR CODE VERIFIKASI DIGITAL
+    // ------------------------------------------------------------------
+    // 5. FOOTER QR CODE VERIFIKASI DIGITAL (Uniform Serif Typography)
+    // ------------------------------------------------------------------
     const qrPayload = `SMASA-BEBAS-PUSTAKA|${m.nomorAnggota}|${m.nisNip}|${
       item.isEligible ? 'VALID' : 'PENDING'
     }|${new Date().toISOString().split('T')[0]}`;
     try {
       const qrDataUrl = await QRCode.toDataURL(qrPayload, { width: 160, margin: 1 });
       const qrImg = await loadImageSafe(qrDataUrl);
-      const footerLineY = Math.min(A4_H - 208, Math.max(maxSigBottomY + 42, A4_H - 224));
+      const finalFooterY = Math.min(A4_H - 192, Math.max(maxSigBottomY + 42, footerLineY));
 
       // Thin official footer divider
       ctx.strokeStyle = '#cbd5e1';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.moveTo(marginX, footerLineY);
-      ctx.lineTo(A4_W - marginX, footerLineY);
+      ctx.moveTo(marginX, finalFooterY);
+      ctx.lineTo(A4_W - marginX, finalFooterY);
       ctx.stroke();
 
-      const qrBoxY = footerLineY + 18;
-      const qrSize = 104;
+      const qrBoxY = finalFooterY + 18;
+      const qrSize = 100;
       if (qrImg) {
         ctx.fillStyle = '#ffffff';
         ctx.strokeStyle = '#cbd5e1';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.roundRect(marginX, qrBoxY, qrSize + 12, qrSize + 12, 10);
+        ctx.roundRect(marginX, qrBoxY, qrSize + 12, qrSize + 12, 8);
         ctx.fill();
         ctx.stroke();
         ctx.drawImage(qrImg, marginX + 6, qrBoxY + 6, qrSize, qrSize);
@@ -572,36 +751,37 @@ export async function renderBebasPustakaPages(params: BebasPustakaRenderParams):
       const textStartX = marginX + qrSize + 30;
       ctx.textAlign = 'left';
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 21px "Plus Jakarta Sans", Arial, sans-serif';
-      ctx.fillText('TERVERIFIKASI DIGITAL', textStartX, qrBoxY + 30);
+      ctx.font = `bold 21px ${DOC_SERIF}`;
+      ctx.fillText('TERVERIFIKASI DIGITAL', textStartX, qrBoxY + 32);
 
-      ctx.fillStyle = '#475569';
-      ctx.font = 'normal 19px "Plus Jakarta Sans", Arial, sans-serif';
-      const idPrefix = `ID: ${m.nomorAnggota} • NIS/NIP: ${m.nisNip || '-'} • Status: `;
-      ctx.fillText(idPrefix, textStartX, qrBoxY + 62);
+      ctx.fillStyle = '#334155';
+      ctx.font = `normal 19px ${DOC_SERIF}`;
+      const idPrefix = `ID: ${m.nomorAnggota}  •  NIS/NIP: ${m.nisNip || '-'}  •  Status: `;
+      ctx.fillText(idPrefix, textStartX, qrBoxY + 63);
       const idPrefixW = ctx.measureText(idPrefix).width;
 
       ctx.fillStyle = item.isEligible ? '#047857' : '#be123c';
-      ctx.font = 'bold 19px "Plus Jakarta Sans", Arial, sans-serif';
+      ctx.font = `bold 19px ${DOC_SERIF}`;
       ctx.fillText(
         item.isEligible ? 'BEBAS PUSTAKA' : 'BELUM BEBAS',
         textStartX + idPrefixW,
-        qrBoxY + 62
+        qrBoxY + 63
       );
 
       ctx.fillStyle = '#64748b';
-      ctx.font = 'normal 18px "Plus Jakarta Sans", Arial, sans-serif';
+      ctx.font = `italic 18px ${DOC_SERIF}`;
       ctx.fillText(
-        settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus',
+        settings.namaPerpustakaan || `Perpustakaan ${bodyNamaSekolah}`,
         textStartX,
-        qrBoxY + 94
+        qrBoxY + 93
       );
 
       ctx.textAlign = 'right';
       ctx.fillStyle = '#64748b';
-      ctx.font = 'normal 17px "Plus Jakarta Sans", Arial, sans-serif';
-      ctx.fillText(`Diterbitkan: ${todayFormatted}`, A4_W - marginX, qrBoxY + 54);
-      ctx.fillText('Pindai QR untuk validasi keaslian', A4_W - marginX, qrBoxY + 82);
+      ctx.font = `normal 18px ${DOC_SERIF}`;
+      ctx.fillText(`Diterbitkan: ${todayFormatted}`, A4_W - marginX, qrBoxY + 52);
+      ctx.font = `italic 18px ${DOC_SERIF}`;
+      ctx.fillText('Pindai QR untuk validasi keaslian', A4_W - marginX, qrBoxY + 80);
     } catch {}
 
     pages.push(canvas.toDataURL('image/png'));

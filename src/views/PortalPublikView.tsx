@@ -440,7 +440,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
 
   useEffect(() => {
     let active = true;
-    fetch('/api/sibi/books', { cache: 'no-store' })
+    fetch('/api/sibi/books')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data || !Array.isArray(data.books)) return;
@@ -473,7 +473,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
     return () => {
       active = false;
     };
-  }, [externalSourcesSignature, settings?._settingsUpdatedAt]);
+  }, [externalSourcesSignature]);
 
   // Memoized virtual e-books from Ruang Baca Virtual for the shelf display (live-synced with additions, edits, cover overrides & deletions)
   const virtualEbooksForShelf = useMemo<VirtualEbookItem[]>(() => {

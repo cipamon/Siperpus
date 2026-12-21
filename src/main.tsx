@@ -48,9 +48,14 @@ class AppErrorBoundary extends React.Component<
       msg.includes('ChunkLoadError')
     ) {
       try {
-        const key = 'siperpus_root_chunk_reload';
-        if (sessionStorage.getItem(key) !== '1') {
-          sessionStorage.setItem(key, '1');
+        const key = 'siperpus_root_chunk_reload_ts';
+        const lastTs = Number(sessionStorage.getItem(key) || localStorage.getItem(key) || '0');
+        if (!Number.isFinite(lastTs) || Date.now() - lastTs > 60000) {
+          const nowStr = String(Date.now());
+          sessionStorage.setItem(key, nowStr);
+          try {
+            localStorage.setItem(key, nowStr);
+          } catch {}
           void this.handleClearCacheAndReload();
         }
       } catch {}
@@ -59,6 +64,8 @@ class AppErrorBoundary extends React.Component<
 
   handleClearCacheAndReload = async () => {
     try {
+      const guardKey = 'siperpus_root_chunk_reload_ts';
+      const guardVal = sessionStorage.getItem(guardKey);
       if ('serviceWorker' in navigator) {
         const regs = await navigator.serviceWorker.getRegistrations();
         await Promise.all(regs.map((r) => r.unregister()));
@@ -68,6 +75,9 @@ class AppErrorBoundary extends React.Component<
         await Promise.all(keys.map((k) => caches.delete(k)));
       }
       sessionStorage.clear();
+      if (guardVal) {
+        sessionStorage.setItem(guardKey, guardVal);
+      }
     } catch {}
     window.location.reload();
   };

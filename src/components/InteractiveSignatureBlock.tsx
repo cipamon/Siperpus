@@ -253,6 +253,7 @@ interface InteractiveSignatureBlockProps {
   className?: string;
   textSizeClass?: string;
   jabatanSuffix?: string;
+  formalSerif?: boolean;
 }
 
 type DragAction =
@@ -294,6 +295,7 @@ export const InteractiveSignatureBlock: React.FC<InteractiveSignatureBlockProps>
   className = 'mt-8 pt-6 border-t border-slate-200',
   textSizeClass = 'text-xs',
   jabatanSuffix = '',
+  formalSerif = false,
 }) => {
   const defaultAlign: SignatureAlignMode =
     settings.suratTtdAlign || (signatories.length === 1 ? 'right' : 'justify');
@@ -317,7 +319,7 @@ export const InteractiveSignatureBlock: React.FC<InteractiveSignatureBlockProps>
       if (action.kind === 'block') {
         patch = {
           blockOffsetX: clamp(action.initX + dx, -360, 360),
-          blockOffsetY: clamp(action.initY + dy, -180, 180),
+          blockOffsetY: clamp(action.initY + dy, -12, 180),
         };
       } else if (action.kind === 'ttd-move') {
         patch = {
@@ -571,8 +573,14 @@ export const InteractiveSignatureBlock: React.FC<InteractiveSignatureBlockProps>
               style={{
                 transform:
                   sig.blockOffsetX || sig.blockOffsetY
-                    ? `translate(${sig.blockOffsetX}px, ${sig.blockOffsetY}px)`
+                    ? `translate(${sig.blockOffsetX}px, ${Math.max(-12, sig.blockOffsetY)}px)`
                     : undefined,
+                ...(formalSerif
+                  ? {
+                      fontFamily: '"Times New Roman", Tinos, "Liberation Serif", Times, serif',
+                      fontVariantNumeric: 'lining-nums tabular-nums',
+                    }
+                  : {}),
               }}
               onClick={(e) => {
                 if (!interactive) return;
@@ -655,7 +663,9 @@ export const InteractiveSignatureBlock: React.FC<InteractiveSignatureBlockProps>
                 }
                 className={interactive ? 'cursor-move touch-none select-none' : ''}
               >
-                <p className="text-slate-600 min-h-[16px]">{sig.prefixLine || '\u00A0'}</p>
+                <p className={formalSerif ? 'text-slate-900 min-h-[18px]' : 'text-slate-600 min-h-[16px]'}>
+                  {sig.prefixLine || '\u00A0'}
+                </p>
                 <p className="font-bold text-slate-900">
                   {sig.jabatan}
                   {jabatanSuffix}
@@ -829,7 +839,15 @@ export const InteractiveSignatureBlock: React.FC<InteractiveSignatureBlockProps>
                 className={interactive ? 'cursor-move touch-none select-none' : ''}
               >
                 <div className="font-bold underline text-slate-900">{sig.nama}</div>
-                <div className="font-mono text-[11px] text-slate-600">NIP. {sig.nip}</div>
+                <div
+                  className={
+                    formalSerif
+                      ? 'text-[12px] text-slate-800 mt-0.5'
+                      : 'font-mono text-[11px] text-slate-600'
+                  }
+                >
+                  NIP. {sig.nip}
+                </div>
               </div>
             </div>
           );

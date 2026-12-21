@@ -38,6 +38,7 @@ import { parseRawSmasaLine, formatDriveCoverUrl } from './smasaCatalogSync';
 import { generateDummyCoverDataUrl, hasRealBookCover } from '../components/BookCover';
 import { getCuratedNonDriveCover } from '../data/curatedBookCovers';
 import { formatNamaGelarEYD, formatNamaSiswaEYD } from '../utils/formatNamaEYD';
+import { buildVisitMemberIndex, resolveVisitMemberSafely } from '../utils/memberNameMatch';
 import {
   GURU_STAFF_PHOTO_SYNC_VERSION,
   SHARED_OFFICIAL_GURU_STAFF_PHOTO_IDS,
@@ -273,33 +274,12 @@ export function getMemberCardIdentityInfo(anggota: Anggota): {
     } catch {}
   }
 
-  // Sinkronisasi standar untuk sampel demo dan anggota siswa
-  if (effNis === '12345' || effNis === '21805' || anggota.nomorAnggota === 'AGT-000001' || (anggota.nama || '').toLowerCase().includes('arya')) {
-    effNis = '21805';
-    if (!effNisn || effNisn === '12345') effNisn = '0061234567';
-  } else if (effNis === '12346' || effNis === '21806' || anggota.nomorAnggota === 'AGT-000002') {
-    effNis = '21806';
-    if (!effNisn || effNisn === '12346') effNisn = '0071234568';
-  } else if (effNis === '12350' || effNis === '21807' || anggota.nomorAnggota === 'AGT-000004') {
-    effNis = '21807';
-    if (!effNisn || effNisn === '12350') effNisn = '0081234569';
-  } else if (!effNisn) {
-    // Sintesis 10 digit NISN standar berdasarkan tahun lahir dan NIS anggota
-    const birthYear = (anggota.tanggalLahir || '2008').slice(2, 4);
-    const digits = (effNis || rawNo || '21805').replace(/\D/g, '').slice(-6).padStart(6, '0');
-    effNisn = `00${birthYear}${digits}`.slice(0, 10);
-  }
-
-  if (!effNis) {
-    effNis = rawNo || '21805';
-  }
-  if (!effNisn) {
-    effNisn = '0061234567';
-  }
+  const finalNis = effNis || rawNo || '-';
+  const finalNisn = effNisn || '';
 
   return {
-    idLabel: 'NIS / NISN',
-    idValue: `${effNis} / ${effNisn}`,
+    idLabel: finalNisn ? 'NIS / NISN' : 'NIS',
+    idValue: finalNisn ? `${finalNis} / ${finalNisn}` : finalNis,
   };
 }
 
@@ -1139,6 +1119,8 @@ class DatabaseService {
   private listeners: (() => void)[] = [];
   private isLocked: boolean = false;
   private syncTimeout: any = null;
+  private settingsSyncTimer: any = null;
+  private lastAutoSettingsPushMs: number = 0;
   private firestoreTimeout: any = null;
   public isServerConnected: boolean = false;
   public lastServerSync: string | null = null;
@@ -3309,7 +3291,7 @@ class DatabaseService {
         if (document.visibilityState === 'visible' && navigator.onLine !== false) {
           this.pullFromServer().catch(() => {});
         }
-      }, 15000);
+      }, 60000);
     }
   }
 
@@ -3451,14 +3433,17 @@ class DatabaseService {
               _settingsUpdatedAt: serverSettingsTime,
             };
           } else if (localSettingsTime > serverSettingsTime && this.state.settings) {
-            // Pengaturan lokal lebih baru -> pertahankan lokal dan perbarui server
+            // Pengaturan lokal lebih baru -> pertahankan lokal dan perbarui server (dengan cooldown anti-loop)
             mergedServerSettings = {
               ...DEFAULT_SETTINGS,
               ...(json.data.settings || {}),
               ...this.state.settings,
               _settingsUpdatedAt: localSettingsTime,
             };
-            this.pushToServer(true).catch(() => {});
+            if (Date.now() - this.lastAutoSettingsPushMs > 30000) {
+              this.lastAutoSettingsPushMs = Date.now();
+              this.pushToServer(true).catch(() => {});
+            }
           } else {
             // Waktu sama atau seimbang
             mergedServerSettings = {
@@ -4961,12 +4946,14 @@ class DatabaseService {
 
   private uiDebounceTimeout: any = null;
 
-  private saveToStorage(): void {
+  private saveToStorage(skipServerPush: boolean = false): void {
     const nowMs = Date.now();
     this.lastLocalMutationTime = nowMs;
     this.stateRevision = Math.max(this.stateRevision + 1, nowMs);
     (this.state as any)._revision = this.stateRevision;
-    this.hasPendingPush = true;
+    if (!skipServerPush) {
+      this.hasPendingPush = true;
+    }
 
     // 1. Debounced async persist to unlimited IndexedDB (only persist full authoritative state)
     if (this.isFullDatabaseLoaded && !(this.state as any)._partialPublicMode) {
@@ -4990,10 +4977,12 @@ class DatabaseService {
     }, 25);
 
     // 3. Coalesced asynchronous write to central server database (250ms debounce, single-flight queued)
-    if (this.syncTimeout) clearTimeout(this.syncTimeout);
-    this.syncTimeout = setTimeout(() => {
-      this.pushToServer();
-    }, 250);
+    if (!skipServerPush) {
+      if (this.syncTimeout) clearTimeout(this.syncTimeout);
+      this.syncTimeout = setTimeout(() => {
+        this.pushToServer();
+      }, 250);
+    }
 
     // 4. Debounced autosave to Google Cloud Firestore (1200ms debounce to coalesce bursts & optimize quota)
     if (!this.isApplyingRemoteFirestoreUpdate) {
@@ -6743,6 +6732,7 @@ class DatabaseService {
     }
 
     const deletedMap = this.state.deletedRecords?.kunjungan || {};
+    const memberIndex = buildVisitMemberIndex(this.state.anggota);
     const list = [...this.state.kunjungan];
     const byId = new Map<string, number>();
     const byFingerprint = new Map<string, number>();
@@ -6769,28 +6759,23 @@ class DatabaseService {
 
       const tanggal = String(raw.tanggal || new Date().toISOString().split('T')[0]).trim();
       const waktuMasuk = String(raw.waktuMasuk || '08:00:00').trim();
-      const noAnggotaSearch = String(raw.nomorAnggota || '').trim().toLowerCase();
-      const namaLower = nama.toLowerCase();
 
-      const matchedMember = this.state.anggota.find(
-        (m) =>
-          (noAnggotaSearch &&
-            (m.nomorAnggota.toLowerCase() === noAnggotaSearch ||
-              m.nisNip.toLowerCase() === noAnggotaSearch ||
-              (m.nisn && m.nisn.toLowerCase() === noAnggotaSearch))) ||
-          m.nama.trim().toLowerCase() === namaLower
-      );
+      const matchedMember = resolveVisitMemberSafely(memberIndex, {
+        anggotaId: raw.anggotaId,
+        nomorAnggota: raw.nomorAnggota,
+        nama,
+      });
 
       const normalized: Kunjungan = {
         id: rawId || `KJ-GAS-${tanggal.replace(/-/g, '')}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
         nomorKunjungan: rawNo || rawId || `KJ-GAS-${tanggal.replace(/-/g, '')}`,
         tanggal,
         waktuMasuk,
-        ...(raw.anggotaId || matchedMember?.id ? { anggotaId: raw.anggotaId || matchedMember?.id } : {}),
-        ...(raw.nomorAnggota || matchedMember?.nomorAnggota
-          ? { nomorAnggota: raw.nomorAnggota || matchedMember?.nomorAnggota }
+        ...(matchedMember?.id || raw.anggotaId ? { anggotaId: matchedMember?.id || raw.anggotaId } : {}),
+        ...(matchedMember?.nomorAnggota || raw.nomorAnggota
+          ? { nomorAnggota: matchedMember?.nomorAnggota || raw.nomorAnggota }
           : {}),
-        nama,
+        nama: matchedMember?.nama || nama,
         ...(raw.jenisKelamin || matchedMember?.jenisKelamin
           ? { jenisKelamin: raw.jenisKelamin || matchedMember?.jenisKelamin }
           : {}),
@@ -7852,6 +7837,33 @@ class DatabaseService {
   }
 
   // --- SETTINGS (Hanya berubah saat diubah dan disimpan oleh Admin) ---
+  private scheduleSettingsPersist(): void {
+    if (this.settingsSyncTimer) {
+      clearTimeout(this.settingsSyncTimer);
+    }
+    this.settingsSyncTimer = setTimeout(() => {
+      this.settingsSyncTimer = null;
+      this.lastAutoSettingsPushMs = Date.now();
+      fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(this.state.settings),
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const json = await res.json().catch(() => null);
+          if (json?.revision && Number(json.revision) >= this.stateRevision) {
+            this.stateRevision = Number(json.revision);
+            this.lastServerEtag = `W/"siperpus-rev-${this.stateRevision}"`;
+          }
+          this.isServerConnected = true;
+          this.lastServerSync = new Date().toISOString();
+          this.hasPendingPush = false;
+        })
+        .catch(() => {});
+    }, 500);
+  }
+
   public updateSettingsDraft(newSettings: Partial<Settings>): Settings {
     const now = Date.now();
     this.state.settings = {
@@ -7865,17 +7877,16 @@ class DatabaseService {
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.state.settings));
       }
     } catch {}
-    this.saveToStorage();
-    this.pushToServer(true).catch(() => {});
-    fetch('/api/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(this.state.settings),
-    }).catch(() => {});
+    this.saveToStorage(true);
+    this.scheduleSettingsPersist();
     return this.state.settings;
   }
 
   public async updateSettings(newSettings: Partial<Settings>): Promise<Settings> {
+    if (this.settingsSyncTimer) {
+      clearTimeout(this.settingsSyncTimer);
+      this.settingsSyncTimer = null;
+    }
     const now = Date.now();
     this.state.settings = {
       ...DEFAULT_SETTINGS,
@@ -7889,15 +7900,25 @@ class DatabaseService {
       }
     } catch {}
     this.log('UPDATE_PENGATURAN', 'PENGATURAN', 'Memperbarui profil dan konfigurasi perpustakaan oleh Admin');
-    this.saveToStorage();
-    await Promise.allSettled([
-      this.pushToServer(true),
-      fetch('/api/settings', {
+    this.saveToStorage(true);
+    this.lastAutoSettingsPushMs = Date.now();
+    try {
+      const res = await fetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(this.state.settings),
-      }),
-    ]);
+      });
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        if (json?.revision && Number(json.revision) >= this.stateRevision) {
+          this.stateRevision = Number(json.revision);
+          this.lastServerEtag = `W/"siperpus-rev-${this.stateRevision}"`;
+        }
+        this.isServerConnected = true;
+        this.lastServerSync = new Date().toISOString();
+        this.hasPendingPush = false;
+      }
+    } catch {}
     if (this.firebaseClientMod?.auth?.currentUser && this.firebaseClientMod.auth.currentUser.emailVerified) {
       await this.pushToFirestore();
     }

@@ -986,33 +986,6 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
           </div>
 
           <button
-            onClick={() => setIsPromoteModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer"
-            title="Promosi Kenaikan Kelas Massal (X ke XI, XI ke XII, dan Kelulusan XII ke Alumni)"
-          >
-            <GraduationCap className="w-4 h-4 text-amber-600" />
-            <span>Kenaikan Kelas Massal</span>
-          </button>
-
-          <button
-            onClick={() => setIsBulkPhotoModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer"
-            title="Masukkan Foto Siswa / Anggota Otomatis Sesuai Namanya (CSV / Excel Indeks Foto / File Foto)"
-          >
-            <Camera className="w-4 h-4 text-emerald-600" />
-            <span>Masukkan Foto Sesuai Nama</span>
-          </button>
-
-          <button
-            onClick={() => setIsBulkBiodataModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer"
-            title="Tambah & Update Massal Alamat, NISN, Tempat Lahir, Tgl Lahir, No. HP, dan Email (Excel Dapodik / Spreadsheet Grid / Paste)"
-          >
-            <Sparkles className="w-4 h-4 text-amber-600" />
-            <span>Update Biodata Massal</span>
-          </button>
-
-          <button
             onClick={() => setIsImportModalOpen(true)}
             className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold rounded-xl shadow-xs transition-all"
             title="Impor anggota dari data Dapodik / Excel / CSV"

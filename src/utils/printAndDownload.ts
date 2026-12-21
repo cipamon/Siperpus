@@ -30,54 +30,176 @@ export function triggerDataUrlDownload(dataUrl: string, filename: string) {
 }
 
 const proxiedImageCache = new Map<string, string>();
+const loadedImageCache = new Map<string, HTMLImageElement>();
+const failedImageCooldownUntil = new Map<string, number>();
+const inFlightProxyRequests = new Map<string, Promise<string | null>>();
 
-/**
- * Helper to load an image safely for Canvas drawing (with automatic /api/image-proxy fallback for Google Drive / external URLs)
- */
-function loadImageSafe(src: string): Promise<HTMLImageElement | null> {
-  return new Promise((resolve) => {
-    if (!src || !src.trim()) return resolve(null);
-    const trimmed = src.trim();
+const FAILED_IMAGE_COOLDOWN_MS = 5 * 60 * 1000;
+const PROXY_RATE_LIMIT_COOLDOWN_MS = 45 * 1000;
+const MAX_CONCURRENT_PROXY_REQUESTS = 3;
+let activeProxyRequests = 0;
+let proxyRateLimitedUntil = 0;
+const proxyQueue: Array<() => void> = [];
 
-    const tryLoadFromSrc = (targetSrc: string, isRetry: boolean) => {
-      const img = new Image();
-      if (!targetSrc.startsWith('data:')) {
-        img.crossOrigin = 'anonymous';
-      }
-      img.onload = () => resolve(img);
-      img.onerror = async () => {
-        if (!isRetry && /^https?:\/\//i.test(trimmed)) {
-          try {
-            const cached = proxiedImageCache.get(trimmed);
-            if (cached) {
-              return tryLoadFromSrc(cached, true);
-            }
-            const res = await fetch(`/api/image-proxy?url=${encodeURIComponent(trimmed)}`);
-            if (res.ok) {
-              const json = await res.json();
-              if (json?.success && json?.dataUrl) {
-                proxiedImageCache.set(trimmed, json.dataUrl);
-                return tryLoadFromSrc(json.dataUrl, true);
-              }
-            }
-          } catch {}
-        }
-        resolve(null);
-      };
-      img.src = targetSrc;
+function isGoogleDriveLikeUrl(url: string): boolean {
+  return /(drive\.google\.com|docs\.google\.com|googleusercontent\.com|drive\.usercontent\.google\.com)/i.test(
+    url
+  );
+}
+
+function getCanonicalImageCacheKey(url: string): string {
+  const trimmed = url.trim();
+  if (isGoogleDriveLikeUrl(trimmed)) {
+    const m =
+      trimmed.match(/drive\.google\.com\/file\/d\/([^/?#]+)/i) ||
+      trimmed.match(/drive\.google\.com\/open\?id=([^&#]+)/i) ||
+      trimmed.match(/drive\.google\.com\/uc\?id=([^&#]+)/i) ||
+      trimmed.match(/drive\.google\.com\/thumbnail\?id=([^&#]+)/i) ||
+      trimmed.match(/lh3\.googleusercontent\.com\/d\/([^=/?#]+)/i) ||
+      trimmed.match(/drive\.usercontent\.google\.com\/download\?id=([^&#]+)/i) ||
+      trimmed.match(/[?&]id=([a-zA-Z0-9_-]{20,})/i);
+    if (m && m[1]) {
+      return `gdrive:${m[1]}`;
+    }
+  }
+  return trimmed;
+}
+
+function runWithProxySlot<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const execute = () => {
+      activeProxyRequests++;
+      task()
+        .then(resolve, reject)
+        .finally(() => {
+          activeProxyRequests = Math.max(0, activeProxyRequests - 1);
+          const next = proxyQueue.shift();
+          if (next) next();
+        });
     };
-
-    const cachedDataUrl = proxiedImageCache.get(trimmed);
-    if (cachedDataUrl) {
-      tryLoadFromSrc(cachedDataUrl, true);
+    if (activeProxyRequests < MAX_CONCURRENT_PROXY_REQUESTS) {
+      execute();
     } else {
-      tryLoadFromSrc(trimmed, false);
+      proxyQueue.push(execute);
     }
   });
 }
 
+function fetchViaImageProxy(url: string): Promise<string | null> {
+  const cacheKey = getCanonicalImageCacheKey(url);
+  const cached = proxiedImageCache.get(cacheKey);
+  if (cached) return Promise.resolve(cached);
+
+  const failedUntil = failedImageCooldownUntil.get(cacheKey) || 0;
+  if (Date.now() < failedUntil || Date.now() < proxyRateLimitedUntil) {
+    return Promise.resolve(null);
+  }
+
+  const existing = inFlightProxyRequests.get(cacheKey);
+  if (existing) return existing;
+
+  const promise = runWithProxySlot(async () => {
+    if (Date.now() < proxyRateLimitedUntil) return null;
+    try {
+      const res = await fetch(`/api/image-proxy?url=${encodeURIComponent(url)}`);
+      if (res.status === 429) {
+        proxyRateLimitedUntil = Date.now() + PROXY_RATE_LIMIT_COOLDOWN_MS;
+        return null;
+      }
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.success && json?.dataUrl) {
+          proxiedImageCache.set(cacheKey, json.dataUrl);
+          return String(json.dataUrl);
+        }
+      }
+      failedImageCooldownUntil.set(cacheKey, Date.now() + FAILED_IMAGE_COOLDOWN_MS);
+      return null;
+    } catch {
+      failedImageCooldownUntil.set(cacheKey, Date.now() + 60 * 1000);
+      return null;
+    }
+  }).finally(() => {
+    inFlightProxyRequests.delete(cacheKey);
+  });
+
+  inFlightProxyRequests.set(cacheKey, promise);
+  return promise;
+}
+
+function decodeHtmlImage(targetSrc: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    if (!targetSrc.startsWith('data:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = targetSrc;
+  });
+}
+
 /**
- * Loads a member's official photo (handling Google Drive share/view links via proxy)
+ * Helper to load an image safely for Canvas drawing (cached, deduplicated, and throttled /api/image-proxy)
+ */
+async function loadImageSafe(src: string): Promise<HTMLImageElement | null> {
+  if (!src || !src.trim()) return null;
+  const trimmed = src.trim();
+  const cacheKey = getCanonicalImageCacheKey(trimmed);
+
+  const cachedImg = loadedImageCache.get(cacheKey);
+  if (cachedImg && cachedImg.complete && cachedImg.naturalWidth > 0) {
+    return cachedImg;
+  }
+
+  const cachedDataUrl = proxiedImageCache.get(cacheKey);
+  if (cachedDataUrl) {
+    const img = await decodeHtmlImage(cachedDataUrl);
+    if (img) {
+      loadedImageCache.set(cacheKey, img);
+      return img;
+    }
+  }
+
+  // Google Drive URLs fail CORS in Canvas — go straight through the cached & throttled proxy
+  if (isGoogleDriveLikeUrl(trimmed)) {
+    const proxied = await fetchViaImageProxy(trimmed);
+    if (proxied) {
+      const img = await decodeHtmlImage(proxied);
+      if (img) {
+        loadedImageCache.set(cacheKey, img);
+        return img;
+      }
+    }
+    return null;
+  }
+
+  const directImg = await decodeHtmlImage(trimmed);
+  if (directImg) {
+    if (loadedImageCache.size > 300) {
+      const firstKey = loadedImageCache.keys().next().value;
+      if (firstKey) loadedImageCache.delete(firstKey);
+    }
+    loadedImageCache.set(cacheKey, directImg);
+    return directImg;
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    const proxied = await fetchViaImageProxy(trimmed);
+    if (proxied) {
+      const img = await decodeHtmlImage(proxied);
+      if (img) {
+        loadedImageCache.set(cacheKey, img);
+        return img;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Loads a member's official photo (handling Google Drive share/view links via cached proxy)
  * and automatically falls back to the appropriate Siswa/Siswi, Guru, or TU dummy portrait.
  */
 async function loadMemberPhotoForCanvas(anggota: Anggota): Promise<HTMLImageElement | null> {
@@ -87,7 +209,11 @@ async function loadMemberPhotoForCanvas(anggota: Anggota): Promise<HTMLImageElem
       const officialImg = await loadImageSafe(normalizedUrl);
       if (officialImg) return officialImg;
     }
-    if (anggota.foto && anggota.foto.trim() !== normalizedUrl) {
+    if (
+      anggota.foto &&
+      anggota.foto.trim() !== normalizedUrl &&
+      getCanonicalImageCacheKey(anggota.foto) !== getCanonicalImageCacheKey(normalizedUrl || '')
+    ) {
       const rawImg = await loadImageSafe(anggota.foto.trim());
       if (rawImg) return rawImg;
     }
@@ -105,9 +231,12 @@ function generateBarcodeCanvas(value: string, textLabel?: string): HTMLCanvasEle
     JsBarcode(canvas, value || '00000', {
       format: 'CODE128',
       text: textLabel || value,
-      width: 2,
-      height: 44,
-      fontSize: 13,
+      width: 2.5,
+      height: 54,
+      fontSize: 15,
+      font: 'monospace',
+      fontOptions: 'bold',
+      textMargin: 3,
       displayValue: true,
       margin: 4,
       background: '#ffffff',
@@ -1069,9 +1198,38 @@ function drawImageCover(
 }
 
 /**
+ * Helper to draw an image or canvas with object-fit: contain inside a box (zero stretching/squashing)
+ */
+function drawImageContain(
+  ctx: CanvasRenderingContext2D,
+  source: HTMLImageElement | HTMLCanvasElement,
+  x: number,
+  y: number,
+  maxW: number,
+  maxH: number,
+  alignX: 'left' | 'center' | 'right' = 'center',
+  alignY: 'top' | 'center' | 'bottom' = 'center'
+) {
+  const srcW = source.width || 1;
+  const srcH = source.height || 1;
+  const scale = Math.min(maxW / srcW, maxH / srcH);
+  const drawW = srcW * scale;
+  const drawH = srcH * scale;
+  const dx =
+    alignX === 'left' ? x : alignX === 'right' ? x + maxW - drawW : x + (maxW - drawW) / 2;
+  const dy =
+    alignY === 'top' ? y : alignY === 'bottom' ? y + maxH - drawH : y + (maxH - drawH) / 2;
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, dx, dy, drawW, drawH);
+  ctx.restore();
+}
+
+/**
  * Render Member Card (Kartu Anggota - Front & Back) to a high-resolution PNG Data URL
  * Fully matches the chosen template (klasik, modern, minimalis, emas, vertikal),
- * card size (cr80, id2, b4_badge), print layout (berdampingan, atas_bawah, depan_saja),
+ * card size (cr80, id2, b4_badge), print layout (perpus_depan_belakang, atas_bawah, depan_saja, combo),
  * color theme, member photo, NIS/NIP 1D Barcode, and Member ID QR Code.
  * Both Download (Unduh Kartu) and Print (Cetak Kartu) use this exact renderer so their output is 100% identical.
  */
@@ -1091,105 +1249,21 @@ export async function renderMemberCardDataUrl(
   template: string;
   ukuranKartu: string;
 }> {
+  const configuredLayout =
+    settings.ktaSusunanCetak === 'depan_saja' ? 'depan_saja' : 'perpus_depan_belakang';
   const rawSusunan =
-    includeBackOverride === false
-      ? 'depan_saja'
-      : settings.ktaSusunanCetak || (includeBackOverride ?? true ? 'perpus_depan_belakang' : 'depan_saja');
+    includeBackOverride === false ? 'depan_saja' : configuredLayout;
 
-  const scaleMap: Record<string, number> = {
-    cr80: 1.0,
-    b4_badge: 1.12,
-    id2: 1.24,
-  };
-  const ukuranKartu = settings.ktaUkuranKartu || 'cr80';
-  const sizeScale = scaleMap[ukuranKartu] || 1.0;
+  const ukuranKartu = 'cr80';
+  const sizeScale = 1.0;
 
-  // Handle Dual-Card Combo Layouts ("Kartu Perpus dengan Kartu OSIS" & "Kartu Perpus dengan Kartu ID")
-  if (
-    !options?.templateOverride &&
-    (rawSusunan === 'perpus_dan_osis' || rawSusunan === 'perpus_dan_id_card')
-  ) {
-    const perpusBaseTpl =
-      settings.ktaTemplate &&
-      settings.ktaTemplate !== 'osis_siswa' &&
-      settings.ktaTemplate !== 'id_guru_disdikbud'
-        ? settings.ktaTemplate
-        : 'klasik';
-    const secondTpl = rawSusunan === 'perpus_dan_osis' ? 'osis_siswa' : 'id_guru_disdikbud';
-
-    const leftCard = await renderMemberCardDataUrl(anggota, settings, false, {
-      transparentBackdrop: true,
-      templateOverride: perpusBaseTpl,
-    });
-    const rightCard = await renderMemberCardDataUrl(anggota, settings, false, {
-      transparentBackdrop: true,
-      templateOverride: secondTpl,
-    });
-
-    const leftImg = await loadImageSafe(leftCard.dataUrl);
-    const rightImg = await loadImageSafe(rightCard.dataUrl);
-
-    const gapMm = 3.5;
-    const totalWidthMm = +(leftCard.widthMm + rightCard.widthMm + gapMm).toFixed(2);
-    const totalHeightMm = +Math.max(leftCard.heightMm, rightCard.heightMm).toFixed(2);
-
-    const dpiMultiplier = 1.5;
-    const gapPx = Math.round(28 * sizeScale * dpiMultiplier);
-    const padPx = options?.transparentBackdrop ? 0 : Math.round(20 * sizeScale * dpiMultiplier);
-    const leftW = leftImg?.width || 1020;
-    const leftH = leftImg?.height || 642;
-    const rightW = rightImg?.width || 1020;
-    const rightH = rightImg?.height || 642;
-
-    const comboCanvas = document.createElement('canvas');
-    comboCanvas.width = leftW + rightW + gapPx + padPx * 2;
-    comboCanvas.height = Math.max(leftH, rightH) + padPx * 2;
-    const comboCtx = comboCanvas.getContext('2d');
-    if (comboCtx) {
-      if (!options?.transparentBackdrop) {
-        comboCtx.fillStyle = '#f8fafc';
-        comboCtx.fillRect(0, 0, comboCanvas.width, comboCanvas.height);
-      }
-      if (leftImg) {
-        const yLeft = padPx + Math.round((Math.max(leftH, rightH) - leftH) / 2);
-        comboCtx.drawImage(leftImg, padPx, yLeft);
-      }
-      if (rightImg) {
-        const yRight = padPx + Math.round((Math.max(leftH, rightH) - rightH) / 2);
-        comboCtx.drawImage(rightImg, padPx + leftW + gapPx, yRight);
-      }
-    }
-
-    return {
-      dataUrl: comboCanvas.toDataURL('image/png'),
-      widthMm: totalWidthMm,
-      heightMm: totalHeightMm,
-      template: rawSusunan,
-      ukuranKartu,
-    };
-  }
-
-  const template =
-    options?.templateOverride ||
-    (rawSusunan === 'kartu_osis' || rawSusunan === 'osis_saja'
-      ? 'osis_siswa'
-      : rawSusunan === 'kartu_id_card' || rawSusunan === 'id_card_saja'
-      ? 'id_guru_disdikbud'
-      : settings.ktaTemplate || 'klasik');
-
-  const susunanCetak =
-    includeBackOverride === false || rawSusunan === 'id_card_saja' || rawSusunan === 'osis_saja'
-      ? 'depan_saja'
-      : rawSusunan === 'perpus_depan_belakang' ||
-        rawSusunan === 'kartu_osis' ||
-        rawSusunan === 'kartu_id_card'
-      ? 'berdampingan'
-      : rawSusunan;
+  const template = options?.templateOverride || settings.ktaTemplate || 'klasik';
+  const susunanCetak = includeBackOverride === false ? 'depan_saja' : rawSusunan;
 
   const isOnlyBack = Boolean(options?.onlyBack);
   const includeFront = !isOnlyBack;
   const includeBack = isOnlyBack || susunanCetak !== 'depan_saja';
-  const isStackedVertically = susunanCetak === 'atas_bawah';
+  const isStackedVertically = false;
   const isPortrait = template === 'vertikal' || template === 'id_guru_disdikbud';
   const showBothSides = includeFront && includeBack;
 
@@ -1326,18 +1400,6 @@ export async function renderMemberCardDataUrl(
     const parts = studentNis.split('/').map((s) => s.trim()).filter(Boolean);
     if (parts.length >= 1) studentNis = parts[0];
   }
-  if (
-    studentNis === '12345' ||
-    studentNis === '21805' ||
-    anggota.nomorAnggota === 'AGT-000001' ||
-    (anggota.nama || '').toLowerCase().includes('arya')
-  ) {
-    studentNis = '21805';
-  } else if (studentNis === '12346' || studentNis === '21806' || anggota.nomorAnggota === 'AGT-000002') {
-    studentNis = '21806';
-  } else if (studentNis === '12350' || studentNis === '21807' || anggota.nomorAnggota === 'AGT-000004') {
-    studentNis = '21807';
-  }
   if (!studentNis) {
     studentNis = rawNomorAnggota;
   }
@@ -1348,10 +1410,6 @@ export async function renderMemberCardDataUrl(
     const parts = rawNisNip.split('/').map((s) => s.trim()).filter(Boolean);
     if (parts.length >= 2 && !studentNisn) studentNisn = parts[1];
   }
-  if (studentNis === '21805' && (!studentNisn || studentNisn === '12345')) studentNisn = '0061234567';
-  else if (studentNis === '21806' && (!studentNisn || studentNisn === '12346')) studentNisn = '0071234568';
-  else if (studentNis === '21807' && (!studentNisn || studentNisn === '12350')) studentNisn = '0081234569';
-  if (!studentNisn) studentNisn = '0061234567';
 
   let barcodeRawSource = isSiswa ? studentNis : (rawNisNip || rawNomorAnggota);
   let barcodeSourceLabel = isSiswa ? 'NIS' : 'NIS/NIP';
@@ -1378,7 +1436,7 @@ export async function renderMemberCardDataUrl(
 
   const barcodeRaw = cleanBarcodeText.replace(/\s+/g, '') || rawNomorAnggota;
   const barcodeText = cleanBarcodeText;
-  const qrMemberIdValue = anggota.id || anggota.nomorAnggota || barcodeRaw;
+  const qrMemberIdValue = anggota.nomorAnggota || anggota.id || barcodeRaw;
   const identityInfo = getMemberCardIdentityInfo(anggota);
   const titimangsaInfo = getTanggalPersetujuanKartu(
     anggota.kelas,
@@ -2215,10 +2273,10 @@ export async function renderMemberCardDataUrl(
     }
 
     if (showWatermark) {
-      ctx.fillStyle = isMinimalis ? 'rgba(15,23,42,0.05)' : 'rgba(255,255,255,0.05)';
+      ctx.fillStyle = isMinimalis ? 'rgba(15,23,42,0.05)' : 'rgba(255,255,255,0.055)';
       ctx.textAlign = 'right';
-      ctx.font = '900 72px sans-serif';
-      ctx.fillText(watermarkText, xFront + baseW - 24, yFront + 150);
+      ctx.font = '900 54px sans-serif';
+      ctx.fillText(watermarkText, xFront + baseW - 22, yFront + 68);
     }
 
     // Header Band
@@ -2240,7 +2298,7 @@ export async function renderMemberCardDataUrl(
     ctx.arc(xFront + 50, yFront + 45, 28, 0, Math.PI * 2);
     ctx.fill();
     if (logoImg) {
-      ctx.drawImage(logoImg, xFront + 26, yFront + 21, 48, 48);
+      drawImageContain(ctx, logoImg, xFront + 26, yFront + 21, 48, 48, 'center', 'center');
     }
 
     const perpusHeaderScale = (settings.ktaPerpusUkuranTeksHeader || 100) / 100;
@@ -2301,14 +2359,6 @@ export async function renderMemberCardDataUrl(
         ctx.fillText('FOTO 2×3', photoX + photoW / 2, photoY + photoH / 2 + 4);
       }
 
-      if (!isMinimalis) {
-        ctx.fillStyle = isGold ? '#f59e0b' : pal.badge;
-        ctx.fillRect(photoX, photoY + photoH - 24, photoW, 24);
-        ctx.fillStyle = isGold ? '#0f172a' : '#ffffff';
-        ctx.textAlign = 'center';
-        ctx.font = '800 10.5px sans-serif';
-        ctx.fillText(anggota.jenisAnggota.toUpperCase(), photoX + photoW / 2, photoY + photoH - 8);
-      }
       ctx.restore();
 
       ctx.strokeStyle = isGold ? '#fcd34d' : isMinimalis ? '#cbd5e1' : 'rgba(255,255,255,0.88)';
@@ -2317,12 +2367,15 @@ export async function renderMemberCardDataUrl(
       ctx.stroke();
     }
 
-    const infoX = showFoto ? photoX + Math.max(138, photoW) + 20 : xFront + 28;
-    let infoY = yFront + 126;
+    const bioOffsetX = Number(settings.ktaPerpusBioOffsetX || 0);
+    const bioOffsetY = Number(settings.ktaPerpusBioOffsetY || 0);
+    const baseInfoX = showFoto ? photoX + Math.max(138, photoW) + 20 : xFront + 28;
+    const infoX = baseInfoX + bioOffsetX;
+    let infoY = yFront + 126 + bioOffsetY;
     ctx.textAlign = 'left';
 
     ctx.fillStyle = isMinimalis ? pal.textDark : isGold ? '#fde68a' : '#ffffff';
-    const maxNameWidth = baseW - (infoX - xFront) - (showQrCode ? 124 : 28);
+    const maxNameWidth = baseW - (baseInfoX - xFront) - (showQrCode ? 124 : 28);
     const rawMemberName = (anggota.nama || '').trim();
     let nameFontSize = +(20 * perpusBioScale).toFixed(1);
     if (rawMemberName.length > 34) {
@@ -2360,13 +2413,13 @@ export async function renderMemberCardDataUrl(
     ]);
     if (showMasaBerlaku) {
       detailRows.push([
-        'Berlaku',
+        'Masa Berlaku',
         formatMasaBerlakuDisplay(anggota.masaBerlaku, anggota.kelas, anggota.jenisAnggota, anggota.rombel),
         isMinimalis ? '#047857' : '#6ee7b7',
       ]);
     }
 
-    const colonX = infoX + Math.round(98 * perpusBioScale);
+    const colonX = infoX + Math.round(108 * perpusBioScale);
     const valueX = colonX + Math.round(10 * perpusBioScale);
     infoY += Math.round(30 * perpusBioScale);
     detailRows.forEach(([lbl, val, valColor]) => {
@@ -2386,8 +2439,10 @@ export async function renderMemberCardDataUrl(
 
     // Right QR Code on Body
     if (showQrCode && qrImg) {
-      const qrBoxX = xFront + baseW - 116;
-      const qrBoxY = yFront + 124;
+      const qrOffsetX = Number(settings.ktaPerpusQrOffsetX || 0);
+      const qrOffsetY = Number(settings.ktaPerpusQrOffsetY || 0);
+      const qrBoxX = xFront + baseW - 116 + qrOffsetX;
+      const qrBoxY = yFront + 124 + qrOffsetY;
       ctx.fillStyle = '#ffffff';
       traceRoundedRect(ctx, qrBoxX - 4, qrBoxY - 4, 96, 96, 8);
       ctx.fill();
@@ -2428,7 +2483,7 @@ export async function renderMemberCardDataUrl(
 
     if (showBarcode1D) {
       const bcCanvas = generateBarcodeCanvas(barcodeRaw, barcodeText);
-      ctx.drawImage(bcCanvas, xFront + 26, footerY - 1, 368, 72);
+      drawImageContain(ctx, bcCanvas, xFront + 28, footerY + 2, 360, 66, 'left', 'center');
     } else {
       ctx.textAlign = 'left';
       ctx.fillStyle = '#1e293b';
@@ -2737,50 +2792,72 @@ export async function renderMemberCardDataUrl(
     const backTtdImg = await loadImageSafe(backTtdUrl);
     const backStempelImg = await loadImageSafe(backStempelUrl);
 
-    const sigCenterX = isPortrait ? xBack + baseW - 145 : xBack + baseW - 155;
-    ctx.textAlign = 'center';
+    const backTtdAlign =
+      !isOsisBack && !isIdCardBack && settings.ktaPerpusTtdAlign !== 'center' ? 'left' : 'center';
+    const sigIsLeft = backTtdAlign === 'left';
+    const sigAnchorX = sigIsLeft
+      ? isPortrait
+        ? xBack + baseW - 210
+        : xBack + baseW - 215
+      : isPortrait
+      ? xBack + baseW - 145
+      : xBack + baseW - 155;
+
+    ctx.textAlign = sigIsLeft ? 'left' : 'center';
     ctx.fillStyle = '#64748b';
     ctx.font = '11px sans-serif';
     ctx.fillText(
       titimangsaInfo.fullTitimangsa,
-      sigCenterX,
-      sigBoxY + (isPortrait ? 8 : 4)
+      sigAnchorX,
+      sigBoxY + (isPortrait ? 6 : 0)
     );
 
     ctx.fillStyle = '#1e293b';
     ctx.font = '11.5px sans-serif';
-    ctx.fillText(backJabatan, sigCenterX, sigBoxY + (isPortrait ? 23 : 18));
+    ctx.fillText(backJabatan, sigAnchorX, sigBoxY + (isPortrait ? 20 : 14));
+
+    const sigAreaTop = sigBoxY + (isPortrait ? 24 : 18);
+    const sigAreaBottom = sigBoxY + (isPortrait ? 62 : 55);
+    const sigAreaHeight = Math.max(24, sigAreaBottom - sigAreaTop);
 
     if (backShowStempel && backStempelImg) {
-      const stW = 56 * backStempelScale;
-      const stH = 56 * backStempelScale;
+      const stSize = 56 * backStempelScale;
       ctx.save();
       ctx.globalAlpha = 0.85;
-      ctx.drawImage(
+      drawImageContain(
+        ctx,
         backStempelImg,
-        sigCenterX - 56 - stW / 2 + backStempelX,
-        sigBoxY + (isPortrait ? 44 : 36) - stH / 2 + backStempelY,
-        stW,
-        stH
+        sigIsLeft
+          ? sigAnchorX - 18 + backStempelX
+          : sigAnchorX - 56 - stSize / 2 + backStempelX,
+        sigAreaTop + sigAreaHeight / 2 - stSize / 2 + backStempelY,
+        stSize,
+        stSize,
+        'center',
+        'center'
       );
       ctx.restore();
     }
 
     if (backShowTtd) {
       if (backTtdImg) {
-        const tW = 86 * backTtdScale;
-        const tH = 40 * backTtdScale;
-        ctx.drawImage(
+        const tMaxW = 104 * backTtdScale;
+        const tMaxH = Math.max(sigAreaHeight, 44 * backTtdScale);
+        drawImageContain(
+          ctx,
           backTtdImg,
-          sigCenterX - tW / 2 + backTtdX,
-          sigBoxY + (isPortrait ? 44 : 36) - tH / 2 + backTtdY,
-          tW,
-          tH
+          sigIsLeft ? sigAnchorX + backTtdX : sigAnchorX - tMaxW / 2 + backTtdX,
+          sigAreaTop + sigAreaHeight / 2 - tMaxH / 2 + backTtdY,
+          tMaxW,
+          tMaxH,
+          sigIsLeft ? 'left' : 'center',
+          'center'
         );
       } else {
         ctx.save();
-        ctx.translate(sigCenterX + backTtdX, sigBoxY + (isPortrait ? 48 : 40) + backTtdY);
+        ctx.translate(sigAnchorX + backTtdX, sigAreaTop + sigAreaHeight / 2 + 5 + backTtdY);
         ctx.scale(backTtdScale, backTtdScale);
+        ctx.textAlign = sigIsLeft ? 'left' : 'center';
         ctx.fillStyle = pal.textDark;
         ctx.font = 'bold italic 13.5px serif';
         ctx.fillText('ttd', 0, 0);
@@ -2790,13 +2867,18 @@ export async function renderMemberCardDataUrl(
 
     ctx.fillStyle = pal.textDark;
     ctx.font = '800 12px sans-serif';
-    ctx.fillText(backNama, sigCenterX, sigBoxY + (isPortrait ? 68 : 60));
+    ctx.fillText(backNama, sigAnchorX, sigBoxY + (isPortrait ? 72 : 66));
     const bNameW = ctx.measureText(backNama).width;
-    ctx.fillRect(sigCenterX - bNameW / 2, sigBoxY + (isPortrait ? 70 : 62), bNameW, 1.1);
+    ctx.fillRect(
+      sigIsLeft ? sigAnchorX : sigAnchorX - bNameW / 2,
+      sigBoxY + (isPortrait ? 74 : 68),
+      bNameW,
+      1.1
+    );
 
     ctx.fillStyle = '#334155';
     ctx.font = '10.5px monospace';
-    ctx.fillText(`NIP. ${backNip}`, sigCenterX, sigBoxY + (isPortrait ? 82 : 74));
+    ctx.fillText(`NIP. ${backNip}`, sigAnchorX, sigBoxY + (isPortrait ? 86 : 80));
 
     ctx.restore();
 
@@ -2830,7 +2912,7 @@ export async function downloadMemberCardPng(
     anggota,
     settings,
     includeBackOverride,
-    { templateOverride, onlyBack: options?.onlyBack }
+    { transparentBackdrop: true, templateOverride, onlyBack: options?.onlyBack }
   );
   if (!dataUrl) return;
   const sideLabel = options?.onlyBack ? '_BELAKANG' : includeBackOverride === false ? '_DEPAN' : '_LENGKAP';

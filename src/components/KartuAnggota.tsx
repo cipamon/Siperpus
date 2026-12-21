@@ -27,26 +27,6 @@ export const KTA_TEMPLATES = [
     desc: 'Tata letak horizontal resmi dengan header berlogo, pasfoto di kiri, serta barcode & QR Code di bawah.',
   },
   {
-    id: 'modern',
-    label: 'Modern Geometris',
-    desc: 'Desain kontemporer dengan aksen diagonal dinamis, badge kategori tegas, dan blok QR/barcode modern.',
-  },
-  {
-    id: 'minimalis',
-    label: 'Minimalis Putih Bersih',
-    desc: 'Latar putih bersih hemat tinta dengan pita warna tema di bagian atas dan teks kontras tinggi.',
-  },
-  {
-    id: 'emas',
-    label: 'Eksklusif Gold Prestisius',
-    desc: 'Rancangan mewah dengan bingkai ganda aksen keemasan, ornamen sudut, dan tipografi formal.',
-  },
-  {
-    id: 'vertikal',
-    label: 'Vertikal / Lanyard ID',
-    desc: 'Format kartu berdiri (Portrait) dilengkapi slot gantungan lanyard, foto terpusat, dan QR/barcode bawah.',
-  },
-  {
     id: 'osis_siswa',
     label: 'Kartu OSIS Siswa (Resmi)',
     desc: 'Kartu Pelajar / OSIS Siswa resmi Pemprov Jateng warna biru muda lengkap dengan Bendera Merah Putih, Barcode NISN, TTD & Stempel Kepala Sekolah.',
@@ -58,6 +38,19 @@ export const KTA_TEMPLATES = [
   },
 ] as const;
 
+export const PERPUS_KTA_TEMPLATES = KTA_TEMPLATES.filter(
+  (tpl) => tpl.id !== 'osis_siswa' && tpl.id !== 'id_guru_disdikbud'
+);
+
+export type KtaPrintLayoutId = (typeof KTA_PRINT_LAYOUTS)[number]['id'];
+
+export function normalizeKtaPrintLayout(
+  _raw?: string | null,
+  _fallback: KtaPrintLayoutId = 'perpus_depan_belakang'
+): KtaPrintLayoutId {
+  return 'perpus_depan_belakang';
+}
+
 export const KTA_CARD_SIZES = [
   {
     id: 'cr80',
@@ -67,22 +60,6 @@ export const KTA_CARD_SIZES = [
     widthMm: 85.6,
     heightMm: 53.98,
   },
-  {
-    id: 'id2',
-    label: 'ID-2 Besar (105 × 74 mm)',
-    desc: 'Ukuran kartu ujian / A7 besar yang mudah dibaca',
-    scale: 1.24,
-    widthMm: 105,
-    heightMm: 74,
-  },
-  {
-    id: 'b4_badge',
-    label: 'Lanyard Badge Besar (95 × 65 mm)',
-    desc: 'Ukuran kartu panitia / holder gantung menengah-besar',
-    scale: 1.12,
-    widthMm: 95,
-    heightMm: 65,
-  },
 ] as const;
 
 export const KTA_PRINT_LAYOUTS = [
@@ -90,36 +67,6 @@ export const KTA_PRINT_LAYOUTS = [
     id: 'perpus_depan_belakang',
     label: 'Kartu Perpus Depan Belakang',
     desc: 'Kartu Perpustakaan (KTA) sisi depan dan sisi belakang tata tertib berdampingan',
-  },
-  {
-    id: 'perpus_dan_osis',
-    label: 'Kartu Perpus dengan Kartu OSIS',
-    desc: 'Sisi kiri Kartu Perpustakaan (KTA) dan sisi kanan Kartu OSIS Siswa (2 kartu sekaligus)',
-  },
-  {
-    id: 'perpus_dan_id_card',
-    label: 'Kartu Perpus dengan Kartu ID',
-    desc: 'Sisi kiri Kartu Perpustakaan (KTA) dan sisi kanan Kartu ID Card DINAS PENDIDIKAN (2 kartu sekaligus)',
-  },
-  {
-    id: 'id_card_saja',
-    label: 'Kartu ID Saja',
-    desc: 'Hanya mencetak / mengunduh Kartu ID Card Guru & Karyawan (DINAS PENDIDIKAN)',
-  },
-  {
-    id: 'osis_saja',
-    label: 'Kartu OSIS Saja',
-    desc: 'Hanya mencetak / mengunduh Kartu OSIS Siswa resmi Pemprov Jateng',
-  },
-  {
-    id: 'atas_bawah',
-    label: 'Kartu Perpus Atas-Bawah',
-    desc: 'Kartu Perpustakaan sisi depan di atas dan sisi belakang di bawah',
-  },
-  {
-    id: 'depan_saja',
-    label: 'Kartu Perpus Depan Saja',
-    desc: 'Hanya mencetak atau mengunduh tampak depan Kartu Perpustakaan',
   },
 ] as const;
 
@@ -142,102 +89,16 @@ export const KartuAnggota: React.FC<KartuAnggotaProps> = ({
   onClickQr,
   onClickPhoto,
 }) => {
-  const rawSusunan =
-    settings.ktaSusunanCetak || (showBack ? 'perpus_depan_belakang' : 'depan_saja');
-
-  // Combo modes: render 2 distinct cards side by side (Kartu Perpus + Kartu OSIS, or Kartu Perpus + Kartu ID)
-  if (rawSusunan === 'perpus_dan_osis') {
-    const perpusBaseTpl =
-      settings.ktaTemplate &&
-      settings.ktaTemplate !== 'osis_siswa' &&
-      settings.ktaTemplate !== 'id_guru_disdikbud'
-        ? settings.ktaTemplate
-        : 'klasik';
-    return (
-      <div className="flex flex-wrap sm:flex-nowrap flex-row gap-3.5 items-start justify-center print:flex-row print:break-inside-avoid">
-        <KartuAnggota
-          anggota={anggota}
-          settings={{
-            ...settings,
-            ktaTemplate: perpusBaseTpl,
-            ktaSusunanCetak: 'depan_saja',
-          }}
-          showBack={false}
-          onClickQr={onClickQr}
-          onClickPhoto={onClickPhoto}
-        />
-        <KartuAnggota
-          anggota={anggota}
-          settings={{
-            ...settings,
-            ktaTemplate: 'osis_siswa',
-            ktaSusunanCetak: 'depan_saja',
-          }}
-          showBack={false}
-          onClickQr={onClickQr}
-          onClickPhoto={onClickPhoto}
-        />
-      </div>
-    );
-  }
-
-  if (rawSusunan === 'perpus_dan_id_card') {
-    const perpusBaseTpl =
-      settings.ktaTemplate &&
-      settings.ktaTemplate !== 'osis_siswa' &&
-      settings.ktaTemplate !== 'id_guru_disdikbud'
-        ? settings.ktaTemplate
-        : 'klasik';
-    return (
-      <div className="flex flex-wrap sm:flex-nowrap flex-row gap-3.5 items-center justify-center print:flex-row print:break-inside-avoid">
-        <KartuAnggota
-          anggota={anggota}
-          settings={{
-            ...settings,
-            ktaTemplate: perpusBaseTpl,
-            ktaSusunanCetak: 'depan_saja',
-          }}
-          showBack={false}
-          onClickQr={onClickQr}
-          onClickPhoto={onClickPhoto}
-        />
-        <KartuAnggota
-          anggota={anggota}
-          settings={{
-            ...settings,
-            ktaTemplate: 'id_guru_disdikbud',
-            ktaSusunanCetak: 'depan_saja',
-          }}
-          showBack={false}
-          onClickQr={onClickQr}
-          onClickPhoto={onClickPhoto}
-        />
-      </div>
-    );
-  }
+  const rawSusunan = normalizeKtaPrintLayout(settings.ktaSusunanCetak);
 
   const theme = settings.ktaWarnaTema || 'blue';
-  const template =
-    rawSusunan === 'kartu_osis' || rawSusunan === 'osis_saja'
-      ? 'osis_siswa'
-      : rawSusunan === 'kartu_id_card' || rawSusunan === 'id_card_saja'
-      ? 'id_guru_disdikbud'
-      : settings.ktaTemplate || 'klasik';
+  const template = settings.ktaTemplate || 'klasik';
   const ukuranKartu = settings.ktaUkuranKartu || 'cr80';
-  const susunanCetak =
-    rawSusunan === 'id_card_saja' || rawSusunan === 'osis_saja'
-      ? 'depan_saja'
-      : rawSusunan === 'perpus_depan_belakang' ||
-        rawSusunan === 'kartu_osis' ||
-        rawSusunan === 'kartu_id_card'
-      ? showBack
-        ? 'berdampingan'
-        : 'depan_saja'
-      : rawSusunan;
+  const susunanCetak = showBack ? rawSusunan : 'depan_saja';
   const effectiveShowBack = showBack && (showFront ? susunanCetak !== 'depan_saja' : true);
 
   const sizeConfig = KTA_CARD_SIZES.find((s) => s.id === ukuranKartu) || KTA_CARD_SIZES[0];
-  const isSideBySide = susunanCetak === 'berdampingan' || susunanCetak === 'perpus_depan_belakang';
+  const isSideBySide = susunanCetak === 'perpus_depan_belakang';
   const pairContainerClass = isSideBySide
     ? 'flex flex-wrap sm:flex-nowrap flex-row gap-3.5 items-start justify-center print:flex-row print:break-inside-avoid'
     : 'flex flex-col gap-3.5 items-center justify-center print:flex-col print:break-inside-avoid';
@@ -296,18 +157,6 @@ export const KartuAnggota: React.FC<KartuAnggotaProps> = ({
     const parts = studentNis.split('/').map((s) => s.trim()).filter(Boolean);
     if (parts.length >= 1) studentNis = parts[0];
   }
-  if (
-    studentNis === '12345' ||
-    studentNis === '21805' ||
-    anggota.nomorAnggota === 'AGT-000001' ||
-    (anggota.nama || '').toLowerCase().includes('arya')
-  ) {
-    studentNis = '21805';
-  } else if (studentNis === '12346' || studentNis === '21806' || anggota.nomorAnggota === 'AGT-000002') {
-    studentNis = '21806';
-  } else if (studentNis === '12350' || studentNis === '21807' || anggota.nomorAnggota === 'AGT-000004') {
-    studentNis = '21807';
-  }
   if (!studentNis) {
     studentNis = rawNomorAnggota;
   }
@@ -318,10 +167,6 @@ export const KartuAnggota: React.FC<KartuAnggotaProps> = ({
     const parts = rawNisNip.split('/').map((s) => s.trim()).filter(Boolean);
     if (parts.length >= 2 && !studentNisn) studentNisn = parts[1];
   }
-  if (studentNis === '21805' && (!studentNisn || studentNisn === '12345')) studentNisn = '0061234567';
-  else if (studentNis === '21806' && (!studentNisn || studentNisn === '12346')) studentNisn = '0071234568';
-  else if (studentNis === '21807' && (!studentNisn || studentNisn === '12350')) studentNisn = '0081234569';
-  if (!studentNisn) studentNisn = '0061234567';
 
   let barcodeRawSource = isSiswa ? studentNis : (rawNisNip || rawNomorAnggota);
   let barcodeSourceLabel = isSiswa ? 'NIS' : 'NIS/NIP';

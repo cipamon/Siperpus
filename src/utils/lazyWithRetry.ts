@@ -22,7 +22,7 @@ export function lazyNamed<T extends Record<string, any>, K extends keyof T>(
   exportName: K
 ): LazyExoticComponent<T[K] extends ComponentType<any> ? T[K] : ComponentType<any>> {
   return React.lazy(async () => {
-    const delays = [250, 600, 1200];
+    const delays = [800, 2000, 4000];
     let lastError: unknown;
 
     for (let attempt = 0; attempt <= delays.length; attempt++) {
@@ -46,7 +46,7 @@ export function lazyNamed<T extends Record<string, any>, K extends keyof T>(
     if (typeof window !== 'undefined' && isChunkLoadError(lastError)) {
       try {
         const lastReload = Number(sessionStorage.getItem(RELOAD_GUARD_KEY) || '0');
-        if (!Number.isFinite(lastReload) || Date.now() - lastReload > 15000) {
+        if (!Number.isFinite(lastReload) || Date.now() - lastReload > 60000) {
           sessionStorage.setItem(RELOAD_GUARD_KEY, String(Date.now()));
           window.location.reload();
           return new Promise<never>(() => {});

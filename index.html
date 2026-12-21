@@ -20,29 +20,37 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Tinos:ital,wght@0,400;0,700;1,400;1,700&display=swap"
       rel="stylesheet"
       media="print"
       onload="this.media='all'"
     />
     <noscript>
       <link
-        href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
+        href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Tinos:ital,wght@0,400;0,700;1,400;1,700&display=swap"
         rel="stylesheet"
       />
     </noscript>
   </head>
   <body class="bg-slate-50 text-slate-800 antialiased font-sans selection:bg-blue-600 selection:text-white">
     <div id="root">
-      <div style="min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#f8fafc;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:24px;text-align:center;">
+      <div id="siperpus-boot-fallback" style="min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#f8fafc;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:24px;text-align:center;">
         <img src="/pwa-192x192.png" alt="SIPERPUS SMASA" width="52" height="52" style="border-radius:14px;box-shadow:0 8px 20px rgba(30,58,138,0.16);" onerror="this.style.display='none'" />
         <div style="font-size:15px;font-weight:800;color:#0f172a;letter-spacing:-0.01em;">SIPERPUS SMASA KUDUS</div>
         <div style="width:140px;height:4px;border-radius:999px;background:#e2e8f0;overflow:hidden;position:relative;">
           <div style="width:45%;height:100%;border-radius:999px;background:linear-gradient(90deg,#2563eb,#06b6d4);animation:siperpusBoot 1.1s ease-in-out infinite;"></div>
         </div>
+        <div id="siperpus-boot-help" style="display:none;max-width:340px;margin-top:8px;font-size:12px;color:#475569;line-height:1.5;">
+          <div>Memuat lebih lama dari biasanya. Silakan muat ulang atau bersihkan cache browser.</div>
+          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
+            <button type="button" onclick="window.location.reload()" style="padding:8px 14px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:12px;font-weight:700;cursor:pointer;">Muat Ulang</button>
+            <button type="button" onclick="(function(){try{sessionStorage.clear();}catch(e){}var p=[];if('serviceWorker'in navigator){p.push(navigator.serviceWorker.getRegistrations().then(function(rs){return Promise.all(rs.map(function(r){return r.unregister();}));}).catch(function(){}));}if('caches'in window){p.push(caches.keys().then(function(ks){return Promise.all(ks.map(function(k){return caches.delete(k);}));}).catch(function(){}));}Promise.all(p).finally(function(){window.location.reload();});})()" style="padding:8px 14px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#334155;font-size:12px;font-weight:700;cursor:pointer;">Bersihkan Cache</button>
+          </div>
+        </div>
         <style>@keyframes siperpusBoot{0%{transform:translateX(-100%)}100%{transform:translateX(260%)}}</style>
       </div>
     </div>
+    <script>setTimeout(function(){var el=document.getElementById('siperpus-boot-help');if(el&&document.getElementById('siperpus-boot-fallback')){el.style.display='block';}},10000);</script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

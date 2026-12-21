@@ -25,6 +25,7 @@ import { Portal3DLogo } from './JejaringPerpustakaanView';
 import { FasilitasLayananSection } from './FasilitasLayananSection';
 import { KontakMedsosDisplay } from './KontakMedsosLinks';
 import { ExternalGuestVisit } from '../utils/embedUrlHelper';
+import { buildVisitMemberIndex, resolveVisitMemberSafely } from '../utils/memberNameMatch';
 import pixarJamOperasional from '../assets/images/pixar_jam_operasional_1796398476532.jpg';
 import pixarKetentuanSirkulasi from '../assets/images/pixar_ketentuan_sirkulasi_1796398478119.jpg';
 import pixarHelpdeskKontak from '../assets/images/pixar_helpdesk_kontak_1796398477373.jpg';
@@ -126,6 +127,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
 }) => {
   const popularShelfRef = useRef<HTMLDivElement | null>(null);
   const [leaderboardTab, setLeaderboardTab] = useState<'semua' | 'peminjam' | 'pengunjung'>('semua');
+  const [leaderboardCategory, setLeaderboardCategory] = useState<'siswa' | 'semua' | 'guru'>('siswa');
   const [failedCoverIds, setFailedCoverIds] = useState<Record<string, boolean>>({});
 
   // 1. Etalase Buku Terpopuler (khusus buku yang memiliki cover asli & berhasil dimuat; urut peminjaman terbanyak -> eksemplar terbanyak)
@@ -199,17 +201,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
   const { activeReaders, periodLabel } = useMemo(() => {
     const now = new Date();
     const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    const memberById = new Map<string, Anggota>();
-    const memberByCode = new Map<string, Anggota>();
-    const memberByName = new Map<string, Anggota>();
-
-    for (const a of anggota) {
-      memberById.set(a.id, a);
-      if (a.nomorAnggota) memberByCode.set(a.nomorAnggota.trim().toLowerCase(), a);
-      if (a.nisNip) memberByCode.set(a.nisNip.trim().toLowerCase(), a);
-      if (a.nisn) memberByCode.set(a.nisn.trim().toLowerCase(), a);
-      memberByName.set(a.nama.trim().toLowerCase(), a);
-    }
+    const memberIndex = buildVisitMemberIndex(anggota);
 
     const buildLeaderboard = (onlyCurrentMonth: boolean): ReaderRankItem[] => {
       const map = new Map<string, ReaderRankItem>();
@@ -257,10 +249,15 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
       // A. Kunjungan tersimpan di Database Web (sudah mencakup bawaan web + hasil sinkron sematan/embed)
       for (const k of kunjungan) {
         if (onlyCurrentMonth && !(k.tanggal || '').startsWith(currentMonthPrefix)) continue;
+        const member = resolveVisitMemberSafely(memberIndex, {
+          anggotaId: k.anggotaId,
+          nomorAnggota: k.nomorAnggota,
+          nama: k.nama,
+        });
         seenVisitKeys.add(makeVisitFp(k.tanggal, k.nama, k.waktuMasuk));
-        const member =
-          (k.anggotaId ? memberById.get(k.anggotaId) : undefined) ||
-          memberByName.get((k.nama || '').trim().toLowerCase());
+        if (member?.nama) {
+          seenVisitKeys.add(makeVisitFp(k.tanggal, member.nama, k.waktuMasuk));
+        }
         const key = member ? `m:${member.id}` : `n:${(k.nama || 'pengunjung').trim().toLowerCase()}`;
         const entry = upsert(
           key,
@@ -281,13 +278,15 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
         if (onlyCurrentMonth) {
           if (!ev.tanggal || !ev.tanggal.startsWith(currentMonthPrefix)) continue;
         }
+        const member = resolveVisitMemberSafely(memberIndex, {
+          nomorAnggota: ev.nomorAnggota,
+          nama: cleanName,
+        });
         const fp = makeVisitFp(ev.tanggal, cleanName, ev.waktuMasuk);
-        if (seenVisitKeys.has(fp)) continue;
+        const fpMember = member?.nama ? makeVisitFp(ev.tanggal, member.nama, ev.waktuMasuk) : '';
+        if (seenVisitKeys.has(fp) || (fpMember && seenVisitKeys.has(fpMember))) continue;
         seenVisitKeys.add(fp);
-        const codeKey = (ev.nomorAnggota || '').trim().toLowerCase();
-        const member =
-          (codeKey ? memberByCode.get(codeKey) : undefined) ||
-          memberByName.get(cleanName.toLowerCase());
+        if (fpMember) seenVisitKeys.add(fpMember);
         const key = member ? `m:${member.id}` : `n:${cleanName.toLowerCase()}`;
         const entry = upsert(
           key,
@@ -303,9 +302,11 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
       // C. Transaksi Peminjaman Sirkulasi
       for (const pj of peminjaman) {
         if (onlyCurrentMonth && !(pj.tanggalPinjam || '').startsWith(currentMonthPrefix)) continue;
-        const member =
-          (pj.anggotaId ? memberById.get(pj.anggotaId) : undefined) ||
-          memberByName.get((pj.namaAnggota || '').trim().toLowerCase());
+        const member = resolveVisitMemberSafely(memberIndex, {
+          anggotaId: pj.anggotaId,
+          nomorAnggota: pj.nomorAnggota,
+          nama: pj.namaAnggota,
+        });
         const key = member ? `m:${member.id}` : `n:${(pj.namaAnggota || 'anggota').trim().toLowerCase()}`;
         const entry = upsert(key, pj.namaAnggota || 'Anggota', member, 'Siswa', pj.kelas);
         const booksCount = Array.isArray(pj.items) && pj.items.length > 0 ? pj.items.length : (pj.jumlahBuku || 1);
@@ -317,12 +318,24 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
     };
 
     const base = buildLeaderboard(false).filter((item) => {
+      if (leaderboardCategory === 'semua') return true;
       const jenisLower = (item.jenisAnggota || '').trim().toLowerCase();
+      const kelasLower = (item.kelas || '').trim().toLowerCase();
+      const isGuruTendik =
+        jenisLower.includes('guru') ||
+        jenisLower.includes('tendik') ||
+        jenisLower.includes('tenaga kependidikan') ||
+        jenisLower.includes('staff') ||
+        jenisLower.includes('staf') ||
+        /\b(guru|tendik|tenaga kependidikan|staff|staf|karyawan|pegawai|tata usaha|kepala sekolah|pustakawan)\b/i.test(kelasLower);
+
+      if (leaderboardCategory === 'guru') {
+        return isGuruTendik;
+      }
       if (jenisLower !== 'siswa' && jenisLower !== 'pelajar' && jenisLower !== 'murid') {
         return false;
       }
-      const kelasLower = (item.kelas || '').trim().toLowerCase();
-      if (/\b(guru|tendik|tenaga kependidikan|staff|staf|karyawan|pegawai|tata usaha|kepala sekolah|pustakawan|umum)\b/i.test(kelasLower)) {
+      if (isGuruTendik || /\bumum\b/i.test(kelasLower)) {
         return false;
       }
       return true;
@@ -351,7 +364,7 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
       activeReaders: sorted.slice(0, 5),
       periodLabel: 'Akumulasi All-Time',
     };
-  }, [kunjungan, externalVisits, peminjaman, anggota, leaderboardTab]);
+  }, [kunjungan, externalVisits, peminjaman, anggota, leaderboardTab, leaderboardCategory]);
 
   // 3. Pengumuman & Info Layanan Terkini
   const notices = useMemo(() => {
@@ -539,9 +552,20 @@ export const PortalBerandaExtras: React.FC<PortalBerandaExtrasProps> = ({
                     Pemustaka <span className="text-[#2563EB]">Teraktif</span>
                   </h2>
                 </div>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Duta Literasi Siswa · {periodLabel}
-                </p>
+                <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
+                  <select
+                    aria-label="Filter kategori pemustaka"
+                    value={leaderboardCategory}
+                    onChange={(e) => setLeaderboardCategory(e.target.value as 'siswa' | 'semua' | 'guru')}
+                    className="bg-transparent text-xs font-semibold text-slate-600 hover:text-slate-900 focus:outline-none cursor-pointer pr-0.5"
+                  >
+                    <option value="siswa">Duta Literasi Siswa</option>
+                    <option value="semua">Semua Kategori (Siswa &amp; Guru)</option>
+                    <option value="guru">Guru &amp; Staf Tendik</option>
+                  </select>
+                  <span aria-hidden="true">·</span>
+                  <span>{periodLabel}</span>
+                </div>
               </div>
 
               {/* Functional Segmented Filter */}

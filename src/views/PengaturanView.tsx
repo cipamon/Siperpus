@@ -596,13 +596,13 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
   };
 
   const sampleMember = dbState.anggota[0] || {
-    id: 'AGT-000001',
-    nomorAnggota: 'AGT-000001',
-    nisNip: '12345',
-    nama: 'Muhammad Arya Pratama',
+    id: 'PREVIEW-000',
+    nomorAnggota: 'AGT-000000',
+    nisNip: '-',
+    nama: 'Contoh Nama Anggota',
     jenisAnggota: 'Siswa',
-    kelas: 'XII IPS 1',
-    masaBerlaku: '2027-06-30',
+    kelas: '-',
+    masaBerlaku: '',
     status: 'AKTIF',
     foto: '',
   };

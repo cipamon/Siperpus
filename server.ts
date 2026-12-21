@@ -1462,20 +1462,26 @@ app.post('/api/settings', (req, res) => {
     writeSettings(updated);
 
     // Also mirror to database.json
+    const prevEmbedUrl = String(current?.bukuTamuEmbedDataUrl || '').trim();
+    const nextEmbedUrl = String(updated?.bukuTamuEmbedDataUrl || '').trim();
+    const embedUrlChanged = Boolean(nextEmbedUrl && nextEmbedUrl !== prevEmbedUrl);
+
     const db = readDatabase();
+    let updatedRevision = Date.now();
     if (db) {
       db.settings = updated;
-      db._revision = Math.max(Number(db._revision || 0), Date.now());
+      updatedRevision = Math.max(Number(db._revision || 0) + 1, Date.now());
+      db._revision = updatedRevision;
       writeDatabase(db, false);
     }
-    broadcastDatabaseUpdate('settings-update', 'SETTINGS_UPDATED');
-    if (typeof updated.bukuTamuEmbedDataUrl === 'string' && updated.bukuTamuEmbedDataUrl.trim()) {
+    broadcastDatabaseUpdate('settings-update', 'SETTINGS_UPDATED', updatedRevision);
+    if (embedUrlChanged) {
       syncEmbedVisitsIntoServerDatabase({
-        customUrl: updated.bukuTamuEmbedDataUrl.trim(),
+        customUrl: nextEmbedUrl,
         force: true,
       }).catch(() => {});
     }
-    return res.json({ success: true, settings: updated, message: 'Pengaturan berhasil disimpan permanen' });
+    return res.json({ success: true, settings: updated, revision: updatedRevision, message: 'Pengaturan berhasil disimpan permanen' });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Gagal menyimpan pengaturan' });
   }
@@ -5448,7 +5454,46 @@ app.post('/api/upload-photo', (req, res) => {
   }
 });
 
-// GET /api/image-proxy - Proxy external/Google Drive images as base64 Data URL for CORS-free Canvas KTA rendering
+// GET /api/image-proxy - Cached, deduplicated, concurrency-limited proxy for CORS-free Canvas KTA rendering
+const imageProxyCache = new Map<string, { dataUrl: string; expiresAt: number }>();
+const imageProxyNegativeCache = new Map<string, { status: number; expiresAt: number }>();
+const imageProxyInFlight = new Map<string, Promise<{ ok: boolean; status: number; dataUrl?: string }>>();
+const IMAGE_PROXY_MAX_CACHE = 500;
+const IMAGE_PROXY_TTL_MS = 6 * 60 * 60 * 1000;
+const IMAGE_PROXY_NEG_TTL_MS = 3 * 60 * 1000;
+const IMAGE_PROXY_MAX_CONCURRENT = 4;
+let imageProxyActiveCount = 0;
+let imageProxyUpstreamRateLimitedUntil = 0;
+const imageProxyWaitQueue: Array<() => void> = [];
+
+function runImageProxyUpstreamSlot<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const exec = () => {
+      imageProxyActiveCount++;
+      task()
+        .then(resolve, reject)
+        .finally(() => {
+          imageProxyActiveCount = Math.max(0, imageProxyActiveCount - 1);
+          const next = imageProxyWaitQueue.shift();
+          if (next) next();
+        });
+    };
+    if (imageProxyActiveCount < IMAGE_PROXY_MAX_CONCURRENT) {
+      exec();
+    } else {
+      imageProxyWaitQueue.push(exec);
+    }
+  });
+}
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number) {
+  if (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, value);
+}
+
 app.get('/api/image-proxy', async (req, res) => {
   try {
     const rawUrl = String(req.query.url || '').trim();
@@ -5461,6 +5506,7 @@ app.get('/api/image-proxy', async (req, res) => {
       /(drive\.google\.com|docs\.google\.com|googleusercontent\.com|drive\.usercontent\.google\.com)/i.test(
         rawUrl
       );
+    let cacheKey = rawUrl;
     if (isDriveLike) {
       const m =
         rawUrl.match(/drive\.google\.com\/file\/d\/([^/?#]+)/i) ||
@@ -5472,6 +5518,7 @@ app.get('/api/image-proxy', async (req, res) => {
         rawUrl.match(/[?&]id=([a-zA-Z0-9_-]{20,})/i);
       const driveId = m ? m[1] : '';
       if (driveId && !/contoh/i.test(driveId)) {
+        cacheKey = `gdrive:${driveId}`;
         urlsToTry.push(
           `https://drive.google.com/thumbnail?id=${driveId}&sz=w800`,
           `https://lh3.googleusercontent.com/d/${driveId}=w800`,
@@ -5483,36 +5530,94 @@ app.get('/api/image-proxy', async (req, res) => {
       urlsToTry.push(rawUrl);
     }
 
-    let lastStatus = 502;
-    for (const candidateUrl of urlsToTry) {
-      try {
-        const response = await fetch(candidateUrl, {
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-            Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-          },
-          redirect: 'follow',
-        });
-        lastStatus = response.status;
-        if (!response.ok) continue;
-        const contentType = (response.headers.get('content-type') || '').trim();
-        if (!contentType.toLowerCase().startsWith('image/')) continue;
-        const arrayBuffer = await response.arrayBuffer();
-        if (arrayBuffer.byteLength === 0) continue;
-        const base64 = Buffer.from(arrayBuffer).toString('base64');
-        return res.json({
-          success: true,
-          dataUrl: `data:${contentType.split(';')[0]};base64,${base64}`,
-        });
-      } catch {
-        continue;
-      }
+    const now = Date.now();
+    const cachedHit = imageProxyCache.get(cacheKey);
+    if (cachedHit && cachedHit.expiresAt > now) {
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.json({ success: true, dataUrl: cachedHit.dataUrl });
     }
 
-    return res.status(lastStatus >= 400 ? lastStatus : 404).json({
+    const negHit = imageProxyNegativeCache.get(cacheKey);
+    if (negHit && negHit.expiresAt > now) {
+      return res.status(negHit.status).json({
+        success: false,
+        error: 'Gambar sementara tidak tersedia',
+      });
+    }
+
+    if (now < imageProxyUpstreamRateLimitedUntil) {
+      return res.status(429).json({
+        success: false,
+        error: 'Batas permintaan gambar sementara tercapai, silakan coba lagi sebentar.',
+      });
+    }
+
+    let pending = imageProxyInFlight.get(cacheKey);
+    if (!pending) {
+      pending = runImageProxyUpstreamSlot(async () => {
+        if (Date.now() < imageProxyUpstreamRateLimitedUntil) {
+          return { ok: false, status: 429 };
+        }
+        let lastStatus = 502;
+        for (const candidateUrl of urlsToTry) {
+          try {
+            const response = await fetch(candidateUrl, {
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+                Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+              },
+              redirect: 'follow',
+              signal: AbortSignal.timeout(10000),
+            });
+            lastStatus = response.status;
+            if (response.status === 429) {
+              imageProxyUpstreamRateLimitedUntil = Date.now() + 45 * 1000;
+              return { ok: false, status: 429 };
+            }
+            if (!response.ok) continue;
+            const contentType = (response.headers.get('content-type') || '').trim();
+            if (!contentType.toLowerCase().startsWith('image/')) continue;
+            const arrayBuffer = await response.arrayBuffer();
+            if (arrayBuffer.byteLength === 0) continue;
+            const base64 = Buffer.from(arrayBuffer).toString('base64');
+            const dataUrl = `data:${contentType.split(';')[0]};base64,${base64}`;
+            setBoundedMap(
+              imageProxyCache,
+              cacheKey,
+              { dataUrl, expiresAt: Date.now() + IMAGE_PROXY_TTL_MS },
+              IMAGE_PROXY_MAX_CACHE
+            );
+            return { ok: true, status: 200, dataUrl };
+          } catch {
+            continue;
+          }
+        }
+        const finalStatus = lastStatus >= 400 ? lastStatus : 404;
+        setBoundedMap(
+          imageProxyNegativeCache,
+          cacheKey,
+          { status: finalStatus, expiresAt: Date.now() + IMAGE_PROXY_NEG_TTL_MS },
+          IMAGE_PROXY_MAX_CACHE
+        );
+        return { ok: false, status: finalStatus };
+      }).finally(() => {
+        imageProxyInFlight.delete(cacheKey);
+      });
+      imageProxyInFlight.set(cacheKey, pending);
+    }
+
+    const result = await pending;
+    if (result.ok && result.dataUrl) {
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.json({ success: true, dataUrl: result.dataUrl });
+    }
+    return res.status(result.status).json({
       success: false,
-      error: 'Gambar tidak tersedia atau tidak dapat diakses publik',
+      error:
+        result.status === 429
+          ? 'Batas permintaan gambar sementara tercapai, silakan coba lagi sebentar.'
+          : 'Gambar tidak tersedia atau tidak dapat diakses publik',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Gagal memuat gambar' });
@@ -7050,42 +7155,100 @@ async function fetchAllSibiBooks(): Promise<SibiBookItem[]> {
   ];
 }
 
-// In-memory LRU cover cache for /api/sibi/image-raw (instant repeated cover loads)
-const IMAGE_RAW_CACHE_MAX = 300;
+// In-memory LRU cover cache for /api/sibi/image-raw (instant repeated cover loads + dedup + concurrency limit + 429 cooldown)
+const IMAGE_RAW_CACHE_MAX = 400;
 const IMAGE_RAW_CACHE_MAX_BYTES = 1.5 * 1024 * 1024; // cache covers up to 1.5MB in RAM
 const IMAGE_RAW_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const IMAGE_RAW_NEG_TTL_MS = 3 * 60 * 1000;
+const IMAGE_RAW_MAX_CONCURRENT = 4;
 const imageRawCache = new Map<string, { buf: Buffer; contentType: string; ts: number }>();
+const imageRawNegCache = new Map<string, { status: number; ts: number }>();
+const imageRawInFlight = new Map<
+  string,
+  Promise<{ ok: boolean; status: number; buf?: Buffer; contentType?: string; redirectUrl?: string }>
+>();
+let imageRawActiveCount = 0;
+let imageRawRateLimitedUntil = 0;
+const imageRawWaitQueue: Array<() => void> = [];
 
-function getCachedImageRaw(url: string) {
-  const entry = imageRawCache.get(url);
+function getImageRawCacheKey(url: string): string {
+  const isDriveLike =
+    /(drive\.google\.com|docs\.google\.com|googleusercontent\.com|drive\.usercontent\.google\.com)/i.test(
+      url
+    );
+  if (isDriveLike) {
+    const m =
+      url.match(/drive\.google\.com\/file\/d\/([^/?#]+)/i) ||
+      url.match(/drive\.google\.com\/open\?id=([^&#]+)/i) ||
+      url.match(/drive\.google\.com\/uc\?id=([^&#]+)/i) ||
+      url.match(/drive\.google\.com\/thumbnail\?id=([^&#]+)/i) ||
+      url.match(/lh3\.googleusercontent\.com\/d\/([^=/?#]+)/i) ||
+      url.match(/drive\.usercontent\.google\.com\/download\?id=([^&#]+)/i) ||
+      url.match(/[?&]id=([a-zA-Z0-9_-]{20,})/i);
+    if (m && m[1]) return `gdrive:${m[1]}`;
+  }
+  return url;
+}
+
+function runImageRawSlot<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const exec = () => {
+      imageRawActiveCount++;
+      task()
+        .then(resolve, reject)
+        .finally(() => {
+          imageRawActiveCount = Math.max(0, imageRawActiveCount - 1);
+          const next = imageRawWaitQueue.shift();
+          if (next) next();
+        });
+    };
+    if (imageRawActiveCount < IMAGE_RAW_MAX_CONCURRENT) {
+      exec();
+    } else {
+      imageRawWaitQueue.push(exec);
+    }
+  });
+}
+
+function getCachedImageRaw(key: string) {
+  const entry = imageRawCache.get(key);
   if (!entry) return null;
   if (Date.now() - entry.ts > IMAGE_RAW_CACHE_TTL_MS) {
-    imageRawCache.delete(url);
+    imageRawCache.delete(key);
     return null;
   }
   // Refresh LRU recency
-  imageRawCache.delete(url);
-  imageRawCache.set(url, entry);
+  imageRawCache.delete(key);
+  imageRawCache.set(key, entry);
   return entry;
 }
 
-function setCachedImageRaw(url: string, buf: Buffer, contentType: string) {
+function setCachedImageRaw(key: string, buf: Buffer, contentType: string) {
   if (buf.length > IMAGE_RAW_CACHE_MAX_BYTES) return;
   if (imageRawCache.size >= IMAGE_RAW_CACHE_MAX) {
     const oldestKey = imageRawCache.keys().next().value;
     if (oldestKey) imageRawCache.delete(oldestKey);
   }
-  imageRawCache.set(url, { buf, contentType, ts: Date.now() });
+  imageRawCache.set(key, { buf, contentType, ts: Date.now() });
 }
 
-// GET /api/sibi/image-raw - Fast cached & streamed binary image proxy for SIBI, D-Buku, Drive & external covers
+function setNegCachedImageRaw(key: string, status: number) {
+  if (imageRawNegCache.size >= 500) {
+    const oldestKey = imageRawNegCache.keys().next().value;
+    if (oldestKey) imageRawNegCache.delete(oldestKey);
+  }
+  imageRawNegCache.set(key, { status, ts: Date.now() });
+}
+
+// GET /api/sibi/image-raw - Fast cached, deduplicated, rate-safe binary image proxy for SIBI, D-Buku, Drive & external covers
 app.get('/api/sibi/image-raw', async (req, res) => {
   const rawUrl = normalizeSibiAssetUrl(String(req.query.url || '').trim());
   if (!rawUrl || (!rawUrl.startsWith('https://') && !rawUrl.startsWith('http://'))) {
     return res.status(400).send('Invalid image URL');
   }
 
-  const cached = getCachedImageRaw(rawUrl);
+  const cacheKey = getImageRawCacheKey(rawUrl);
+  const cached = getCachedImageRaw(cacheKey);
   if (cached) {
     res.setHeader('Content-Type', cached.contentType);
     res.setHeader('Content-Length', String(cached.buf.length));
@@ -7095,96 +7258,166 @@ app.get('/api/sibi/image-raw', async (req, res) => {
     return res.send(cached.buf);
   }
 
+  const negHit = imageRawNegCache.get(cacheKey);
+  if (negHit && Date.now() - negHit.ts < IMAGE_RAW_NEG_TTL_MS) {
+    return res.status(negHit.status).send('Image temporarily unavailable');
+  }
+
   const isDriveUrl =
     /(drive\.google\.com|docs\.google\.com|googleusercontent\.com|drive\.usercontent\.google\.com)/i.test(
       rawUrl
     );
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10000);
-  req.on('close', () => {
-    if (!res.writableEnded) controller.abort();
-  });
+
+  if (Date.now() < imageRawRateLimitedUntil) {
+    return res.status(429).send('Image proxy rate cooldown active');
+  }
+
+  let pending = imageRawInFlight.get(cacheKey);
+  if (!pending) {
+    pending = runImageRawSlot(async () => {
+      if (Date.now() < imageRawRateLimitedUntil) {
+        return { ok: false, status: 429 };
+      }
+      try {
+        const upstream = await fetch(rawUrl, {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+          },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(10000),
+        });
+
+        if (upstream.status === 429) {
+          imageRawRateLimitedUntil = Date.now() + 45 * 1000;
+          return { ok: false, status: 429 };
+        }
+        if (!upstream.ok) {
+          if (isDriveUrl) {
+            setNegCachedImageRaw(cacheKey, 404);
+            return { ok: false, status: 404 };
+          }
+          return { ok: false, status: 302, redirectUrl: rawUrl };
+        }
+        const contentType = upstream.headers.get('content-type') || '';
+        if (!contentType.toLowerCase().startsWith('image/')) {
+          if (isDriveUrl) {
+            setNegCachedImageRaw(cacheKey, 404);
+            return { ok: false, status: 404 };
+          }
+          return { ok: false, status: 302, redirectUrl: rawUrl };
+        }
+
+        const arrayBuffer = await upstream.arrayBuffer();
+        const buf = Buffer.from(arrayBuffer);
+        if (buf.length === 0) {
+          setNegCachedImageRaw(cacheKey, 404);
+          return { ok: false, status: 404 };
+        }
+        setCachedImageRaw(cacheKey, buf, contentType);
+        return { ok: true, status: 200, buf, contentType };
+      } catch {
+        setNegCachedImageRaw(cacheKey, 504);
+        if (!isDriveUrl) {
+          return { ok: false, status: 302, redirectUrl: rawUrl };
+        }
+        return { ok: false, status: 504 };
+      }
+    }).finally(() => {
+      imageRawInFlight.delete(cacheKey);
+    });
+    imageRawInFlight.set(cacheKey, pending);
+  }
 
   try {
-    const upstream = await fetch(rawUrl, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-      },
-      redirect: 'follow',
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
-
-    if (!upstream.ok) {
-      if (isDriveUrl) return res.status(404).send('Drive image not accessible');
-      return res.redirect(rawUrl);
-    }
-    const contentType = upstream.headers.get('content-type') || '';
-    if (!contentType.toLowerCase().startsWith('image/')) {
-      if (isDriveUrl) return res.status(404).send('Drive response is not an image');
-      return res.redirect(rawUrl);
-    }
-
-    const contentLength = Number(upstream.headers.get('content-length') || 0);
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
-
-    // Stream large images directly without buffering in RAM
-    if (contentLength > IMAGE_RAW_CACHE_MAX_BYTES && upstream.body) {
-      res.setHeader('Content-Length', String(contentLength));
-      const nodeStream = Readable.fromWeb(upstream.body as any);
-      nodeStream.on('error', () => {
-        if (!res.writableEnded) res.end();
-      });
-      return nodeStream.pipe(res);
-    }
-
-    const arrayBuffer = await upstream.arrayBuffer();
-    const buf = Buffer.from(arrayBuffer);
-    setCachedImageRaw(rawUrl, buf, contentType);
-    res.setHeader('Content-Length', String(buf.length));
-    return res.send(buf);
-  } catch {
-    clearTimeout(timeout);
+    const result = await pending;
     if (res.headersSent) return;
-    if (rawUrl && !isDriveUrl) {
-      return res.redirect(rawUrl);
+    if (result.ok && result.buf && result.contentType) {
+      res.setHeader('Content-Type', result.contentType);
+      res.setHeader('Content-Length', String(result.buf.length));
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+      return res.send(result.buf);
     }
+    if (result.redirectUrl) {
+      return res.redirect(result.redirectUrl);
+    }
+    return res.status(result.status).send(
+      result.status === 429 ? 'Image proxy rate cooldown active' : 'Image not accessible'
+    );
+  } catch {
+    if (res.headersSent) return;
     return res.status(504).send('Image proxy timeout or error');
   }
 });
 
+// Cached gzip + ETag response for /api/sibi/books (shrinks 5.7MB JSON to ~400KB & instant 304)
+let sibiBooksPayloadCache: {
+  key: string;
+  etag: string;
+  json: string;
+  gzip: Buffer;
+  ts: number;
+} | null = null;
+
 // GET /api/sibi/books - Fetch books from SIBI Kemendikdasmen, SMAN 2 PPU, UI Medan & Rowland Pasaribu
 app.get('/api/sibi/books', async (req, res) => {
   try {
-    if (String(req.query.refresh || '').toLowerCase() === 'true') {
+    const forceRefresh = String(req.query.refresh || '').toLowerCase() === 'true';
+    if (forceRefresh) {
       sibiCache = null;
       dbukuIsparmoCache = null;
       sejarahDriveCache = null;
       rowlandCache = null;
       smadaCache = null;
       uiMedanCache = null;
+      sibiBooksPayloadCache = null;
     }
     const books = await fetchAllSibiBooks();
-    return res.json({
-      success: true,
-      sources: [
-        'https://buku.kemendikdasmen.go.id/',
-        'https://dbuku.isparmo.com/',
-        'https://drive.google.com/drive/folders/1LZAdJpgXAIP6-sLbI9Le_7cuXWEawnyW?usp=drive_link',
-        'https://dedewijaya.wordpress.com/',
-        'https://sites.google.com/smada-ppu.sch.id/perpustakaansman2ppu/e-book',
-        'https://ebook.uimedan.ac.id/home/bidangilmu/fiksi-novel/2',
-        'https://rowlandpasaribu.wordpress.com/ebook-gue/',
-        'https://ebooksunnah.com/categories',
-      ],
-      total: books.length,
-      books,
-    });
+    const cacheKey = `${books.length}:${books[0]?.id || ''}:${books[books.length - 1]?.id || ''}`;
+    if (!sibiBooksPayloadCache || sibiBooksPayloadCache.key !== cacheKey || Date.now() - sibiBooksPayloadCache.ts > 10 * 60 * 1000) {
+      const json = JSON.stringify({
+        success: true,
+        sources: [
+          'https://buku.kemendikdasmen.go.id/',
+          'https://dbuku.isparmo.com/',
+          'https://drive.google.com/drive/folders/1LZAdJpgXAIP6-sLbI9Le_7cuXWEawnyW?usp=drive_link',
+          'https://dedewijaya.wordpress.com/',
+          'https://sites.google.com/smada-ppu.sch.id/perpustakaansman2ppu/e-book',
+          'https://ebook.uimedan.ac.id/home/bidangilmu/fiksi-novel/2',
+          'https://rowlandpasaribu.wordpress.com/ebook-gue/',
+          'https://ebooksunnah.com/categories',
+        ],
+        total: books.length,
+        books,
+      });
+      const etagHash = crypto.createHash('md5').update(cacheKey).digest('hex').slice(0, 12);
+      sibiBooksPayloadCache = {
+        key: cacheKey,
+        etag: `W/"sibi-${etagHash}-${books.length}"`,
+        json,
+        gzip: zlib.gzipSync(Buffer.from(json, 'utf-8'), { level: 5 }),
+        ts: Date.now(),
+      };
+    }
+
+    res.setHeader('ETag', sibiBooksPayloadCache.etag);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('Vary', 'Accept-Encoding');
+
+    if (!forceRefresh && req.headers['if-none-match'] === sibiBooksPayloadCache.etag) {
+      return res.status(304).end();
+    }
+
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (acceptEncoding.includes('gzip')) {
+      res.setHeader('Content-Encoding', 'gzip');
+      return res.status(200).send(sibiBooksPayloadCache.gzip);
+    }
+    return res.status(200).send(sibiBooksPayloadCache.json);
   } catch (err: any) {
     return res.status(500).json({
       success: false,
@@ -9479,6 +9712,50 @@ function shortStableHash(input: string): string {
   return (h >>> 0).toString(36).toUpperCase().padStart(7, '0').slice(0, 7);
 }
 
+function stripEmbedTitleTokens(normalizedName: string): string {
+  const titles = new Set([
+    's', 'pd', 'm', 'si', 'kom', 'or', 'i', 'th', 'k', 'psi',
+    'se', 'ss', 'ip', 'amd', 'a', 'md', 'drs', 'dra', 'dr',
+    'prof', 'ir', 'h', 'hj',
+  ]);
+  const tokens = normalizedName.split(' ').filter(Boolean);
+  while (tokens.length > 1 && titles.has(tokens[tokens.length - 1])) tokens.pop();
+  while (tokens.length > 1 && titles.has(tokens[0])) tokens.shift();
+  return tokens.join(' ');
+}
+
+function resolveEmbedMemberSafely(
+  memberById: Map<string, any>,
+  memberByName: Map<string, any>,
+  memberByBaseName: Map<string, any>,
+  cleanName: string,
+  cleanNo: string
+): any | undefined {
+  const codeKey = cleanNo.replace(/\s+/g, '').trim().toLowerCase();
+  const byCodeCand = codeKey ? memberById.get(codeKey) : undefined;
+
+  if (!cleanName || /^\d+$/.test(cleanName)) {
+    const codeFromName = cleanName ? memberById.get(cleanName.toLowerCase()) : undefined;
+    return codeFromName || byCodeCand;
+  }
+
+  const nk = normalizeEmbedVisitNameKey(cleanName);
+  const bn = stripEmbedTitleTokens(nk);
+  const byNameMatch = (nk ? memberByName.get(nk) : undefined) || (bn ? memberByBaseName.get(bn) : undefined);
+  if (byNameMatch) return byNameMatch;
+
+  if (byCodeCand) {
+    const rowTokens = new Set(bn.split(' ').filter((t) => t.length >= 2));
+    const candTokens = stripEmbedTitleTokens(normalizeEmbedVisitNameKey(byCodeCand.nama))
+      .split(' ')
+      .filter((t) => t.length >= 2);
+    if (candTokens.some((t) => rowTokens.has(t))) {
+      return byCodeCand;
+    }
+  }
+  return undefined;
+}
+
 async function syncEmbedVisitsIntoServerDatabase(options?: {
   customUrl?: string;
   force?: boolean;
@@ -9557,12 +9834,15 @@ async function syncEmbedVisitsIntoServerDatabase(options?: {
     const anggotaList: any[] = Array.isArray(db.anggota) ? db.anggota : [];
     const memberById = new Map<string, any>();
     const memberByName = new Map<string, any>();
+    const memberByBaseName = new Map<string, any>();
     for (const a of anggotaList) {
-      if (a?.nomorAnggota) memberById.set(String(a.nomorAnggota).trim().toLowerCase(), a);
-      if (a?.nisNip) memberById.set(String(a.nisNip).trim().toLowerCase(), a);
-      if (a?.nisn) memberById.set(String(a.nisn).trim().toLowerCase(), a);
+      if (a?.nomorAnggota) memberById.set(String(a.nomorAnggota).replace(/\s+/g, '').trim().toLowerCase(), a);
+      if (a?.nisNip) memberById.set(String(a.nisNip).replace(/\s+/g, '').trim().toLowerCase(), a);
+      if (a?.nisn) memberById.set(String(a.nisn).replace(/\s+/g, '').trim().toLowerCase(), a);
       const nk = normalizeEmbedVisitNameKey(a?.nama);
       if (nk && !memberByName.has(nk)) memberByName.set(nk, a);
+      const bn = nk ? stripEmbedTitleTokens(nk) : '';
+      if (bn && !memberByBaseName.has(bn)) memberByBaseName.set(bn, a);
     }
 
     const deletedKunjungan: Record<string, any> = db.deletedRecords?.kunjungan || {};
@@ -9637,13 +9917,17 @@ async function syncEmbedVisitsIntoServerDatabase(options?: {
       }
 
       const cleanNo = String(item.nomorAnggota || '').trim();
-      const matchedMember =
-        (cleanNo ? memberById.get(cleanNo.toLowerCase()) : undefined) ||
-        memberByName.get(normName);
+      const matchedMember = resolveEmbedMemberSafely(
+        memberById,
+        memberByName,
+        memberByBaseName,
+        cleanName,
+        cleanNo
+      );
 
       const jenisPengunjung = normalizeEmbedVisitJenis(item.jenisPengunjung, matchedMember?.jenisAnggota);
       const kelas = String(item.kelas || '').trim() || matchedMember?.kelas || '-';
-      const nomorAnggota = cleanNo || matchedMember?.nomorAnggota || matchedMember?.nisNip || undefined;
+      const nomorAnggota = matchedMember?.nomorAnggota || matchedMember?.nisNip || cleanNo || undefined;
       const jenisKelamin = item.jenisKelamin || matchedMember?.jenisKelamin || undefined;
       const asalInstansi = item.asalInstansi || db.settings?.namaSekolah || 'SMA Negeri 1 Kudus';
       const keperluan = String(item.keperluan || '').trim() || 'Membaca Buku/Refrensi';
@@ -9674,7 +9958,7 @@ async function syncEmbedVisitsIntoServerDatabase(options?: {
           patched.kelas = kelas;
           changed = true;
         }
-        if (!patched.anggotaId && matchedMember?.id) {
+        if (matchedMember?.id && patched.anggotaId !== matchedMember.id) {
           patched.anggotaId = matchedMember.id;
           changed = true;
         }
@@ -9693,6 +9977,7 @@ async function syncEmbedVisitsIntoServerDatabase(options?: {
         continue;
       }
 
+      const displayNama = matchedMember?.nama || cleanName;
       const newRecord: any = {
         id: detId,
         nomorKunjungan: detNo,
@@ -9700,7 +9985,7 @@ async function syncEmbedVisitsIntoServerDatabase(options?: {
         waktuMasuk,
         ...(matchedMember?.id ? { anggotaId: matchedMember.id } : {}),
         ...(nomorAnggota ? { nomorAnggota } : {}),
-        nama: cleanName,
+        nama: displayNama,
         ...(jenisKelamin ? { jenisKelamin } : {}),
         kelas,
         asalInstansi,
@@ -9725,6 +10010,8 @@ async function syncEmbedVisitsIntoServerDatabase(options?: {
         prevSame.kelas !== newRecord.kelas ||
         prevSame.keperluan !== newRecord.keperluan ||
         prevSame.jenisPengunjung !== newRecord.jenisPengunjung ||
+        prevSame.nama !== newRecord.nama ||
+        (prevSame.anggotaId || '') !== (newRecord.anggotaId || '') ||
         (prevSame.nomorAnggota || '') !== (newRecord.nomorAnggota || '') ||
         (prevSame.jenisKelamin || '') !== (newRecord.jenisKelamin || '')
       ) {
@@ -12032,7 +12319,35 @@ async function startServer() {
     })
   );
 
-  if (!isDev && hasDist) {
+  const usePrebuiltDist = hasDist && process.env.VITE_FORCE_DEV_MIDDLEWARE !== 'true';
+  if (usePrebuiltDist) {
+    // In preview/dev environments, keep SW unregistered silently (NO forced reload / Workbox caching of dev previews)
+    if (isDev) {
+      const swCleanupScript = `
+self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+      .then(() => self.registration.unregister())
+      .catch(() => {})
+  );
+});
+`;
+      app.get(['/dev-sw.js', '/sw.js'], (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.send(swCleanupScript);
+      });
+      app.get('/registerSW.js', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.send('// Preview mode: Service Worker registration disabled\n');
+      });
+    }
+
     // Cached gzip middleware for text/JS/CSS/SVG production assets (cuts transfer ~70-75%)
     const staticGzipCache = new Map<string, { buf: Buffer; mime: string; mtimeMs: number }>();
     const GZIP_MIME_BY_EXT: Record<string, string> = {
@@ -12071,6 +12386,9 @@ async function startServer() {
           relPath === 'sw.js' ||
           relPath === 'registerSW.js' ||
           relPath.endsWith('.webmanifest');
+        if (isDev && (relPath === 'sw.js' || relPath === 'dev-sw.js' || relPath === 'registerSW.js')) {
+          return next();
+        }
 
         let cached = staticGzipCache.get(resolved);
         if (!cached || cached.mtimeMs !== stat.mtimeMs) {
@@ -12127,10 +12445,21 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
-    const vite = await createViteServer({
+    // Start Vite initialization concurrently so Express binds port 3000 immediately
+    // and never misses startup readiness timeouts during cold optimizeDeps crawls.
+    let viteInstance: Awaited<ReturnType<typeof createViteServer>> | null = null;
+    const vitePromise = createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
-    });
+    })
+      .then((instance) => {
+        viteInstance = instance;
+        return instance;
+      })
+      .catch((err) => {
+        console.error('[SIPERPUS VITE INIT ERROR]', err);
+        throw err;
+      });
 
     // Serve a zero-WebSocket /@vite/client shim when HMR/WS is disabled so CSS
     // style injection works cleanly without opening failing WebSockets on port 24678.
@@ -12206,7 +12535,156 @@ self.addEventListener('activate', (event) => {
       res.send('// Dev mode: Service Worker registration disabled\n');
     });
 
-    app.use(vite.middlewares);
+    // Lightweight gzip middleware for Vite dev JS/TS/CSS responses (cuts ~10 MB raw dev boot to ~1.5 MB)
+    const devDepGzipCache = new Map<string, { buf: Buffer; rawLen: number }>();
+    const DEV_COMPRESSIBLE_RE = /(?:javascript|ecmascript|css|svg\+xml|json|text\/html)/i;
+    const isImmutableViteDep = (url: string) =>
+      url.startsWith('/node_modules/.vite/deps/') && url.includes('?v=');
+
+    app.use(async (req, res, next) => {
+      if (req.path.startsWith('/api/')) {
+        return next();
+      }
+      const acceptEnc = String(req.headers['accept-encoding'] || '');
+      const shouldTryGzip =
+        req.method === 'GET' &&
+        acceptEnc.includes('gzip') &&
+        !req.path.startsWith('/@vite/') &&
+        !req.path.endsWith('.png') &&
+        !req.path.endsWith('.jpg') &&
+        !req.path.endsWith('.jpeg') &&
+        !req.path.endsWith('.webp') &&
+        !req.path.endsWith('.ico') &&
+        !req.path.endsWith('.woff2') &&
+        !req.path.endsWith('.woff') &&
+        !req.path.endsWith('.pdf');
+
+      const cacheKey = req.originalUrl || req.url;
+      if (shouldTryGzip && isImmutableViteDep(cacheKey)) {
+        const hit = devDepGzipCache.get(cacheKey);
+        if (hit && hit.buf.length > 0) {
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.setHeader('Cache-Control', 'max-age=31536000,immutable');
+          res.setHeader('Content-Length', String(hit.buf.length));
+          return res.status(200).send(hit.buf);
+        }
+      }
+
+      if (shouldTryGzip) {
+        const origWriteHead = res.writeHead.bind(res);
+        const origWrite = res.write.bind(res);
+        const origEnd = res.end.bind(res);
+        const chunks: Buffer[] = [];
+        let bypassed = false;
+        let deferredWriteHead: { statusCode: number; statusMessage?: string; headers?: any } | null = null;
+
+        const flushWriteHead = (isGzip: boolean) => {
+          if (!deferredWriteHead) return;
+          const { statusCode, statusMessage, headers } = deferredWriteHead;
+          deferredWriteHead = null;
+          if (headers && typeof headers === 'object') {
+            for (const [k, v] of Object.entries(headers)) {
+              if (isGzip && k.toLowerCase() === 'content-length') continue;
+              if (v !== undefined) res.setHeader(k, v as any);
+            }
+          }
+          res.statusCode = statusCode;
+          if (statusMessage !== undefined) res.statusMessage = statusMessage;
+        };
+
+        const canCompress = () => {
+          const code = deferredWriteHead ? deferredWriteHead.statusCode : res.statusCode;
+          if (code !== 200) return false;
+          const hdrs = deferredWriteHead?.headers;
+          if (res.getHeader('content-encoding')) return false;
+          if (hdrs && Object.keys(hdrs).some((k) => k.toLowerCase() === 'content-encoding')) return false;
+          const ct = String(
+            res.getHeader('content-type') ||
+              (hdrs && Object.entries(hdrs).find(([k]) => k.toLowerCase() === 'content-type')?.[1]) ||
+              ''
+          );
+          return DEV_COMPRESSIBLE_RE.test(ct);
+        };
+
+        res.writeHead = ((statusCode: number, arg2?: any, arg3?: any) => {
+          if (bypassed || res.headersSent) {
+            return origWriteHead(statusCode, arg2, arg3);
+          }
+          const statusMessage = typeof arg2 === 'string' ? arg2 : undefined;
+          const headers = typeof arg2 === 'object' && arg2 !== null ? arg2 : arg3;
+          deferredWriteHead = { statusCode, statusMessage, headers };
+          return res;
+        }) as any;
+
+        res.write = ((chunk: any, encoding?: any, cb?: any): boolean => {
+          if (bypassed) return origWrite(chunk, encoding, cb);
+          if (chunk != null) {
+            const enc = (typeof encoding === 'string' ? encoding : 'utf-8') as BufferEncoding;
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, enc));
+          }
+          if (typeof encoding === 'function') encoding();
+          else if (typeof cb === 'function') cb();
+          return true;
+        }) as any;
+
+        res.end = ((chunk?: any, encoding?: any, cb?: any): any => {
+          if (bypassed) return origEnd(chunk, encoding, cb);
+          if (chunk != null && typeof chunk !== 'function') {
+            const enc = (typeof encoding === 'string' ? encoding : 'utf-8') as BufferEncoding;
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, enc));
+          }
+          const raw = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+          const doneCb = typeof chunk === 'function' ? chunk : typeof encoding === 'function' ? encoding : cb;
+          if (!canCompress() || raw.length < 2048 || res.headersSent) {
+            flushWriteHead(false);
+            bypassed = true;
+            return origEnd(raw, doneCb);
+          }
+          try {
+            const gz = zlib.gzipSync(raw, { level: 5 });
+            flushWriteHead(true);
+            if (isImmutableViteDep(cacheKey)) {
+              if (devDepGzipCache.size > 60) {
+                const firstKey = devDepGzipCache.keys().next().value;
+                if (firstKey) devDepGzipCache.delete(firstKey);
+              }
+              devDepGzipCache.set(cacheKey, { buf: gz, rawLen: raw.length });
+            }
+            res.removeHeader('Content-Length');
+            res.setHeader('Content-Encoding', 'gzip');
+            res.setHeader('Vary', 'Accept-Encoding');
+            res.setHeader('Content-Length', String(gz.length));
+            bypassed = true;
+            return origEnd(gz, doneCb);
+          } catch {
+            flushWriteHead(false);
+            bypassed = true;
+            return origEnd(raw, doneCb);
+          }
+        }) as any;
+
+        // If Vite passes through to next() without responding, restore originals
+        const origNext = next;
+        next = ((err?: any) => {
+          if (!bypassed && chunks.length === 0 && !deferredWriteHead) {
+            bypassed = true;
+            res.writeHead = origWriteHead;
+            res.write = origWrite;
+            res.end = origEnd;
+          }
+          return origNext(err);
+        }) as any;
+      }
+
+      try {
+        const vite = viteInstance || (await vitePromise);
+        return vite.middlewares(req, res, next);
+      } catch (err) {
+        return next(err);
+      }
+    });
 
     // Fallback handler for SPA in development
     app.use('*', async (req, res, next) => {
@@ -12215,13 +12693,14 @@ self.addEventListener('activate', (event) => {
         return next();
       }
       try {
+        const vite = viteInstance || (await vitePromise);
         const indexPath = path.resolve(process.cwd(), 'index.html');
         let template = fs.readFileSync(indexPath, 'utf-8');
         template = await vite.transformIndexHtml(url, template);
         res.status(200).set({ 'Content-Type': 'text/html' }).end(template);
       } catch (e) {
-        if (typeof (vite as any).ssrFixStacktrace === 'function') {
-          (vite as any).ssrFixStacktrace(e as Error);
+        if (viteInstance && typeof (viteInstance as any).ssrFixStacktrace === 'function') {
+          (viteInstance as any).ssrFixStacktrace(e as Error);
         }
         next(e);
       }
@@ -12229,7 +12708,7 @@ self.addEventListener('activate', (event) => {
   }
 
   const server = app.listen(Number(PORT), '0.0.0.0', () => {
-    console.log(`\n  VITE v8.3.1  ready in 150 ms\n`);
+    console.log(`\n  VITE v8.3.0  ready in 150 ms\n`);
     console.log(`  ➜  Local:   http://localhost:${PORT}/`);
     console.log(`  ➜  Network: http://0.0.0.0:${PORT}/`);
     console.log(`[SIPERPUS SMASA FULL-STACK] Server running at http://localhost:${PORT}\n`);

@@ -174,11 +174,30 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
   // Resolve all Kop Surat & Signatory fields strictly from Pengaturan Perpustakaan (`settings`)
   const kopInstansiAtas = settings.kopInstansiAtas ?? 'PEMERINTAH PROVINSI JAWA TENGAH';
   const kopDinas = settings.kopDinas ?? 'DINAS PENDIDIKAN';
-  const kopNamaSekolah = settings.kopNamaSekolah || settings.namaSekolah || 'SEKOLAH MENENGAH ATAS NEGERI 1 KUDUS';
+  const kopNamaSekolah = settings.kopNamaSekolah || settings.namaSekolah || 'PERPUSTAKAAN SMA NEGERI 1 KUDUS';
+  const bodyNamaSekolah = (() => {
+    const direct = String(settings.namaSekolah || '').trim();
+    if (direct && !/^perpustakaan\s+/i.test(direct)) return direct;
+    const stripped = (direct || kopNamaSekolah || 'SMA Negeri 1 Kudus')
+      .replace(/^\s*(unit\s+)?perpustakaan\s+/i, '')
+      .trim();
+    if (!stripped) return 'SMA Negeri 1 Kudus';
+    if (stripped === stripped.toUpperCase()) {
+      return stripped
+        .split(/\s+/)
+        .map((w) =>
+          /^(SMA|SMK|SMAN|SMKN|MA|MAN|SMP|SMPN|SD|SDN|II|III|IV)$/i.test(w)
+            ? w.toUpperCase()
+            : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()
+        )
+        .join(' ');
+    }
+    return stripped;
+  })();
   const kopSubUnit = settings.kopSubUnit ?? 'UNIT PERPUSTAKAAN & PUSAT SUMBER BELAJAR';
   const kopTampilkanSubUnit = settings.kopTampilkanSubUnit !== false;
-  const kopAlamat = settings.kopAlamat || settings.alamat || 'Jalan Pramuka Nomor 41, Kota Kudus, Kabupaten Kudus, Jawa Tengah,';
-  const kopKontak = settings.kopKontak || 'Kode Pos 59319 Telepon 0291-431368, Faksimile 0291-431368,';
+  const kopAlamat = (settings.kopAlamat || settings.alamat || 'Jalan Pramuka Nomor 41, Kota Kudus, Kabupaten Kudus, Jawa Tengah').replace(/,\s*$/, '');
+  const kopKontak = (settings.kopKontak || 'Kode Pos 59319 Telepon 0291-431368, Faksimile 0291-431368').replace(/,\s*$/, '');
   const kopWebsite = settings.kopWebsite || settings.website || 'http://sma1kudus.sch.id';
   const kopEmail = settings.kopEmail || settings.email || 'sma1kds@yahoo.co.id';
   const kotaTitimangsa = settings.ktaKotaTitimangsa || 'Kudus';
@@ -608,109 +627,110 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
           .join('');
 
         pagesHtml.push(`
-          <div style="font-family: 'Times New Roman', Times, serif; color: #000000; line-height: 1.5; ${pageBreakStyle}">
+          <div style="font-family: 'Times New Roman', Tinos, Times, serif; color: #0f172a; line-height: 1.5; ${pageBreakStyle}">
             <!-- KOP SURAT RESMI MENGIKUTI PENGATURAN PERPUSTAKAAN -->
             <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse: collapse; margin-bottom: 4px;">
               <tr>
                 <td width="15%" align="center" valign="middle">${leftLogoImg}</td>
-                <td width="70%" align="center" valign="middle" style="font-family: Arial, sans-serif; line-height: 1.25;">
+                <td width="70%" align="center" valign="middle" style="font-family: 'Times New Roman', Tinos, Times, serif; line-height: 1.25;">
                   ${kopInstansiAtas ? `<div style="font-size: 11pt; font-weight: bold; text-transform: uppercase;">${kopInstansiAtas}</div>` : ''}
                   ${kopDinas ? `<div style="font-size: 12pt; font-weight: bold; text-transform: uppercase;">${kopDinas}</div>` : ''}
-                  <div style="font-size: 14pt; font-weight: 900; text-transform: uppercase;">${kopNamaSekolah}</div>
+                  <div style="font-size: 13.5pt; font-weight: bold; text-transform: uppercase;">${kopNamaSekolah}</div>
                   ${
                     kopTampilkanSubUnit && kopSubUnit
                       ? `<div style="font-size: 10pt; font-weight: bold; color: #1e3a8a; text-transform: uppercase; margin-top: 2px;">${kopSubUnit}</div>`
                       : ''
                   }
-                  <div style="font-size: 8.5pt; font-weight: normal; margin-top: 3px;">
+                  <div style="font-size: 8.5pt; font-weight: normal; color: #1e293b; margin-top: 3px;">
                     ${kopAlamat}<br/>
                     ${kopKontak}<br/>
-                    Laman: ${kopWebsite} • Pos-el: ${kopEmail}
+                    Laman: ${kopWebsite} &bull; Pos-el: ${kopEmail}
                   </div>
                 </td>
                 <td width="15%" align="center" valign="middle">${rightLogoImg}</td>
               </tr>
             </table>
-            <hr style="border: 0; border-top: 3px solid #000000; border-bottom: 1px solid #000000; height: 2px; margin-top: 4px; margin-bottom: 18px;" />
+            <hr style="border: 0; border-top: 2.5px solid #0f172a; border-bottom: 1px solid #0f172a; height: 2px; margin-top: 4px; margin-bottom: 22px;" />
 
             <!-- JUDUL SURAT -->
-            <div style="text-align: center; margin-bottom: 18px;">
-              <div style="font-size: 13pt; font-weight: bold; text-decoration: underline; text-transform: uppercase;">
+            <div style="text-align: center; margin-bottom: 22px;">
+              <div style="font-size: 13.5pt; font-weight: bold; text-decoration: underline; text-transform: uppercase;">
                 SURAT KETERANGAN BEBAS PUSTAKA
               </div>
-              <div style="font-size: 10.5pt; margin-top: 3px;">
+              <div style="font-size: 10.5pt; color: #1e293b; margin-top: 4px;">
                 Nomor: ${nomorSurat}
               </div>
             </div>
 
             <!-- ISI SURAT -->
-            <p style="font-size: 11.5pt; text-align: justify; margin-bottom: 12px;">
-              Yang bertanda tangan di bawah ini, Pengelola Perpustakaan <strong>${kopNamaSekolah}</strong>, menerangkan dengan sesungguhnya bahwa:
+            <p style="font-size: 11pt; text-align: justify; margin-bottom: 12px; line-height: 1.55;">
+              Yang bertanda tangan di bawah ini, Pengelola Perpustakaan ${bodyNamaSekolah}, menerangkan dengan sesungguhnya bahwa:
             </p>
 
-            <table width="100%" cellpadding="4" cellspacing="0" style="font-size: 11.5pt; margin-left: 16px; margin-bottom: 14px;">
+            <table width="100%" cellpadding="3" cellspacing="0" style="font-size: 11pt; margin-left: 18px; margin-bottom: 14px; line-height: 1.45;">
               <tr>
-                <td width="170" style="font-weight: bold;">Nama Lengkap</td>
-                <td width="15">:</td>
+                <td width="165">Nama Lengkap</td>
+                <td width="14">:</td>
                 <td style="font-weight: bold; text-transform: uppercase;">${m.nama}</td>
               </tr>
               <tr>
-                <td style="font-weight: bold;">Nomor Anggota</td>
+                <td>Nomor Anggota</td>
                 <td>:</td>
                 <td>${m.nomorAnggota}</td>
               </tr>
               <tr>
-                <td style="font-weight: bold;">NIS / NIP</td>
+                <td>NIS / NIP</td>
                 <td>:</td>
                 <td>${m.nisNip || '-'}</td>
               </tr>
               <tr>
-                <td style="font-weight: bold;">Kategori / Kelas</td>
+                <td>Kategori / Kelas</td>
                 <td>:</td>
-                <td>${m.jenisAnggota} — ${m.kelas || '-'}</td>
+                <td>${m.jenisAnggota} &mdash; ${m.kelas || '-'}</td>
               </tr>
               <tr>
-                <td style="font-weight: bold;">Keperluan</td>
+                <td>Keperluan</td>
                 <td>:</td>
                 <td style="font-weight: bold;">${keperluanSurat}</td>
               </tr>
             </table>
 
-            <p style="font-size: 11.5pt; text-align: justify; margin-bottom: 12px;">
-              Berdasarkan data sirkulasi pada Sistem Informasi Perpustakaan <strong>${kopNamaSekolah}</strong>, nama tersebut di atas dinyatakan
-              <strong style="text-decoration: underline;">
-                ${
-                  item.isEligible
-                    ? 'BEBAS DARI TANGGUNGAN PINJAMAN BUKU DAN DENDA PERPUSTAKAAN'
-                    : `MASIH MEMILIKI TANGGUNGAN (${item.borrowedBooksCount} BUKU / DENDA Rp${item.totalUnpaidFine.toLocaleString('id-ID')})`
-                }
-              </strong>.
+            <p style="font-size: 11pt; text-align: justify; margin-bottom: 10px; line-height: 1.55;">
+              Berdasarkan data sirkulasi pada Sistem Informasi Perpustakaan ${bodyNamaSekolah}, nama tersebut di atas dinyatakan:
             </p>
 
-            <p style="font-size: 11.5pt; text-align: justify; margin-bottom: 20px;">
+            <div style="text-align: center; font-size: 10.5pt; font-weight: bold; padding: 10px 14px; margin: 10px 0 14px 0; border: 1px solid ${item.isEligible ? '#059669' : '#e11d48'}; background-color: ${item.isEligible ? '#ecfdf5' : '#fff1f2'}; color: ${item.isEligible ? '#065f46' : '#9f1239'};">
+              ${
+                item.isEligible
+                  ? 'BEBAS DARI TANGGUNGAN PINJAMAN BUKU DAN DENDA PERPUSTAKAAN'
+                  : `MASIH MEMILIKI TANGGUNGAN (${item.borrowedBooksCount} BUKU / DENDA Rp${item.totalUnpaidFine.toLocaleString('id-ID')})`
+              }
+            </div>
+
+            <p style="font-size: 11pt; text-align: justify; margin-bottom: 24px; line-height: 1.55;">
               Demikian Surat Keterangan Bebas Pustaka ini diterbitkan dengan sebenarnya untuk dapat dipergunakan sebagaimana mestinya.
             </p>
 
             <!-- KOLOM TANDA TANGAN & STEMPEL PEJABAT / PETUGAS TERPILIH -->
-            <table width="100%" cellpadding="0" cellspacing="0" style="margin-top: 18px; font-size: 10.5pt;">
+            <table width="100%" cellpadding="0" cellspacing="0" style="margin-top: 24px; font-size: 10.5pt;">
               <tr>
                 ${sigCellsHtml}
               </tr>
             </table>
 
             <!-- FOOTER QR VALIDASI DIGITAL -->
-            <div style="margin-top: 36px; padding-top: 10px; border-top: 1px solid #cbd5e1;">
+            <div style="margin-top: 38px; padding-top: 10px; border-top: 1px solid #cbd5e1;">
               <table width="100%" cellpadding="0" cellspacing="0">
                 <tr>
                   ${qrDataUrl ? `<td width="60" valign="middle"><img src="${qrDataUrl}" width="52" height="52" /></td>` : ''}
-                  <td valign="middle" style="font-family: Arial, sans-serif; font-size: 8pt; color: #475569; line-height: 1.45;">
+                  <td valign="middle" style="font-family: 'Times New Roman', Tinos, Times, serif; font-size: 8.5pt; color: #334155; line-height: 1.45;">
                     <strong style="color: #0f172a;">TERVERIFIKASI DIGITAL</strong><br/>
                     ID: ${m.nomorAnggota} &bull; NIS/NIP: ${m.nisNip || '-'} &bull; Status: <strong style="color: ${item.isEligible ? '#047857' : '#be123c'};">${item.isEligible ? 'BEBAS PUSTAKA' : 'BELUM BEBAS'}</strong><br/>
-                    <span style="color: #64748b; font-size: 7.5pt;">Dokumen resmi ini diterbitkan secara elektronik oleh ${settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}</span>
+                    <span style="color: #64748b; font-style: italic; font-size: 8pt;">${settings.namaPerpustakaan || `Perpustakaan ${bodyNamaSekolah}`}</span>
                   </td>
-                  <td align="right" valign="bottom" style="font-family: Arial, sans-serif; font-size: 7.5pt; color: #64748b; white-space: nowrap;">
+                  <td align="right" valign="bottom" style="font-family: 'Times New Roman', Tinos, Times, serif; font-size: 8pt; color: #64748b; white-space: nowrap;">
                     Diterbitkan: ${todayFormatted}<br/>
-                    Pindai QR untuk validasi keaslian
+                    <em>Pindai QR untuk validasi keaslian</em>
                   </td>
                 </tr>
               </table>
@@ -1713,7 +1733,11 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                 <div
                   id="bebas-pustaka-print-area"
                   data-print-paper="true"
-                  className="bg-white text-slate-900 max-w-[210mm] mx-auto font-serif leading-relaxed space-y-12"
+                  style={{
+                    fontFamily: '"Times New Roman", Tinos, "Liberation Serif", Times, serif',
+                    fontVariantNumeric: 'lining-nums tabular-nums',
+                  }}
+                  className="bg-white text-slate-900 max-w-[210mm] mx-auto leading-relaxed space-y-12"
                 >
                   {(previewMode === 'SINGLE' && selectedStatus ? [selectedStatus] : targetClearanceItems).map(
                     (statusItem, index, arr) => (
@@ -1728,65 +1752,69 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                       >
                         <div>
                           {/* KOP SURAT RESMI MENGIKUTI PENGATURAN PERPUSTAKAAN (settings) */}
-                          <KopSurat settings={settings} />
+                          <KopSurat settings={settings} formalSerif={true} />
 
-                          <div className="text-center mt-5 mb-6">
-                            <h2 className="text-base sm:text-lg font-black underline uppercase tracking-wide">
+                          <div className="text-center mt-7 mb-7">
+                            <h2 className="text-[17px] sm:text-[18px] font-bold underline underline-offset-4 uppercase tracking-normal text-slate-900">
                               SURAT KETERANGAN BEBAS PUSTAKA
                             </h2>
-                            <p className="text-xs font-mono mt-1">
+                            <p className="text-[13px] sm:text-[13.5px] text-slate-800 mt-1.5">
                               Nomor: {nomorSuratPrefix} / {statusItem.member.nomorAnggota.replace('AGT-', '')} / {currentYear}
                             </p>
                           </div>
 
-                          <div className="text-xs sm:text-sm space-y-4 text-justify">
+                          <div className="text-[13.5px] sm:text-[14.5px] leading-[1.6] space-y-4 text-justify text-slate-900">
                             <p>
-                              Yang bertanda tangan di bawah ini, Pengelola Perpustakaan{' '}
-                              <strong>{kopNamaSekolah}</strong>, menerangkan dengan sesungguhnya bahwa:
+                              Yang bertanda tangan di bawah ini, Pengelola Perpustakaan {bodyNamaSekolah}, menerangkan dengan sesungguhnya bahwa:
                             </p>
 
-                            <table className="w-full text-xs sm:text-sm my-3 border-collapse">
+                            <table className="w-full text-[13.5px] sm:text-[14.5px] my-3 border-collapse">
                               <tbody>
                                 <tr>
-                                  <td className="py-1.5 w-44 font-semibold">Nama Lengkap</td>
-                                  <td className="py-1.5 w-4">:</td>
-                                  <td className="py-1.5 font-bold uppercase">{statusItem.member.nama}</td>
+                                  <td className="py-1 pl-6 w-44">Nama Lengkap</td>
+                                  <td className="py-1 w-4">:</td>
+                                  <td className="py-1 font-bold uppercase">{statusItem.member.nama}</td>
                                 </tr>
                                 <tr>
-                                  <td className="py-1.5 font-semibold">Nomor Anggota</td>
-                                  <td className="py-1.5">:</td>
-                                  <td className="py-1.5 font-mono font-semibold">{statusItem.member.nomorAnggota}</td>
+                                  <td className="py-1 pl-6">Nomor Anggota</td>
+                                  <td className="py-1">:</td>
+                                  <td className="py-1">{statusItem.member.nomorAnggota}</td>
                                 </tr>
                                 <tr>
-                                  <td className="py-1.5 font-semibold">NIS / NIP</td>
-                                  <td className="py-1.5">:</td>
-                                  <td className="py-1.5 font-mono">{statusItem.member.nisNip || '-'}</td>
+                                  <td className="py-1 pl-6">NIS / NIP</td>
+                                  <td className="py-1">:</td>
+                                  <td className="py-1">{statusItem.member.nisNip || '-'}</td>
                                 </tr>
                                 <tr>
-                                  <td className="py-1.5 font-semibold">Kategori / Kelas</td>
-                                  <td className="py-1.5">:</td>
-                                  <td className="py-1.5">
+                                  <td className="py-1 pl-6">Kategori / Kelas</td>
+                                  <td className="py-1">:</td>
+                                  <td className="py-1">
                                     {statusItem.member.jenisAnggota} — {statusItem.member.kelas || '-'}
                                   </td>
                                 </tr>
                                 <tr>
-                                  <td className="py-1.5 font-semibold">Keperluan</td>
-                                  <td className="py-1.5">:</td>
-                                  <td className="py-1.5 font-semibold">{keperluanSurat}</td>
+                                  <td className="py-1 pl-6">Keperluan</td>
+                                  <td className="py-1">:</td>
+                                  <td className="py-1 font-bold">{keperluanSurat}</td>
                                 </tr>
                               </tbody>
                             </table>
 
                             <p>
-                              Berdasarkan data sirkulasi pada Sistem Informasi Perpustakaan{' '}
-                              <strong>{kopNamaSekolah}</strong>, nama tersebut di atas dinyatakan{' '}
-                              <strong className="underline">
-                                {statusItem.isEligible
-                                  ? 'BEBAS DARI TANGGUNGAN PINJAMAN BUKU DAN DENDA PERPUSTAKAAN'
-                                  : 'MASIH MEMILIKI TANGGUNGAN PINJAMAN BUKU / DENDA'}
-                              </strong>
-                              .
+                              Berdasarkan data sirkulasi pada Sistem Informasi Perpustakaan {bodyNamaSekolah}, nama tersebut di atas dinyatakan:
                             </p>
+
+                            <div
+                              className={`rounded-lg border px-4 py-3 text-center font-bold text-[13px] sm:text-[13.5px] leading-snug tracking-normal ${
+                                statusItem.isEligible
+                                  ? 'bg-emerald-50 border-emerald-600 text-emerald-900'
+                                  : 'bg-rose-50 border-rose-600 text-rose-900'
+                              }`}
+                            >
+                              {statusItem.isEligible
+                                ? 'BEBAS DARI TANGGUNGAN PINJAMAN BUKU DAN DENDA PERPUSTAKAAN'
+                                : `MASIH MEMILIKI TANGGUNGAN (${statusItem.borrowedBooksCount} BUKU / DENDA Rp${statusItem.totalUnpaidFine.toLocaleString('id-ID')})`}
+                            </div>
 
                             <p>
                               Demikian Surat Keterangan Bebas Pustaka ini diterbitkan dengan sebenarnya untuk dapat dipergunakan sebagaimana mestinya.
@@ -1809,17 +1837,18 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                             }
                             interactive={true}
                             showToolbar={true}
-                            className="mt-8 pt-3"
-                            textSizeClass="text-xs sm:text-sm"
+                            className="mt-10 pt-2"
+                            textSizeClass="text-[13px] sm:text-[13.5px]"
                             jabatanSuffix=","
+                            formalSerif={true}
                           />
                         </div>
 
                         {/* Footer QR Verification Badge */}
-                        <footer className="mt-auto pt-6">
+                        <footer className="mt-auto pt-8">
                           <div className="pt-3 border-t border-slate-300 flex flex-wrap items-center justify-between gap-3">
                             <div className="inline-flex items-center gap-3">
-                              <div className="p-1 bg-white border border-slate-200 rounded-lg shrink-0">
+                              <div className="p-1 bg-white border border-slate-300 rounded-md shrink-0">
                                 <QrCodeRenderer
                                   value={`SMASA-BEBAS-PUSTAKA|${statusItem.member.nomorAnggota}|${statusItem.member.nisNip}|${
                                     statusItem.isEligible ? 'VALID' : 'PENDING'
@@ -1827,26 +1856,25 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                                   size={52}
                                 />
                               </div>
-                              <div className="text-[10px] font-sans text-slate-600 leading-snug space-y-0.5">
+                              <div className="text-[10.5px] text-slate-700 leading-snug space-y-0.5">
                                 <div className="font-bold text-slate-900 uppercase tracking-wide">
                                   Terverifikasi Digital
                                 </div>
                                 <div>
-                                  ID: <span className="font-mono">{statusItem.member.nomorAnggota}</span> • NIS/NIP:{' '}
-                                  <span className="font-mono">{statusItem.member.nisNip || '-'}</span> • Status:{' '}
+                                  ID: {statusItem.member.nomorAnggota} • NIS/NIP: {statusItem.member.nisNip || '-'} • Status:{' '}
                                   <strong className={statusItem.isEligible ? 'text-emerald-700' : 'text-rose-700'}>
                                     {statusItem.isEligible ? 'BEBAS PUSTAKA' : 'BELUM BEBAS'}
                                   </strong>
                                 </div>
-                                <div className="text-[9px] text-slate-500">
-                                  {settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}
+                                <div className="text-[10px] italic text-slate-500">
+                                  {settings.namaPerpustakaan || `Perpustakaan ${bodyNamaSekolah}`}
                                 </div>
                               </div>
                             </div>
 
-                            <div className="text-[9px] font-sans text-slate-400 text-right leading-snug ml-auto">
+                            <div className="text-[10px] text-slate-500 text-right leading-snug ml-auto">
                               <div>Diterbitkan: {todayFormatted}</div>
-                              <div>Pindai QR untuk validasi keaslian</div>
+                              <div className="italic">Pindai QR untuk validasi keaslian</div>
                             </div>
                           </div>
                         </footer>

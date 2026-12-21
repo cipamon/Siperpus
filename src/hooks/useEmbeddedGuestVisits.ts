@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Anggota, JenisAnggota, Kunjungan, Settings } from '../types';
 import { ExternalGuestVisit, validateExternalDataFeedUrl } from '../utils/embedUrlHelper';
+import { buildVisitMemberIndex, resolveVisitMemberSafely } from '../utils/memberNameMatch';
 import { db } from '../services/db';
 
 export type VisitSourceMode = 'semua' | 'web' | 'embed';
@@ -122,18 +123,7 @@ export function useEmbeddedGuestVisits(settings: Settings, anggota: Anggota[]) {
     };
   }, [parsedFeed.valid, parsedFeed.url, parsedFeed.hostname, refreshNonce]);
 
-  const memberLookup = useMemo(() => {
-    const byId = new Map<string, Anggota>();
-    const byName = new Map<string, Anggota>();
-    for (const a of anggota) {
-      if (a.nomorAnggota) byId.set(a.nomorAnggota.trim().toLowerCase(), a);
-      if (a.nisNip) byId.set(a.nisNip.trim().toLowerCase(), a);
-      if (a.nisn) byId.set(a.nisn.trim().toLowerCase(), a);
-      const nk = normalizeNameKey(a.nama);
-      if (nk && !byName.has(nk)) byName.set(nk, a);
-    }
-    return { byId, byName };
-  }, [anggota]);
+  const memberLookup = useMemo(() => buildVisitMemberIndex(anggota), [anggota]);
 
   // Reflect persisted embed visits from db.kunjungan (plus any unmerged fallback rawItems)
   const dbEmbedVisits: KunjunganWithSource[] = useMemo(() => {
@@ -146,13 +136,14 @@ export function useEmbeddedGuestVisits(settings: Settings, anggota: Anggota[]) {
   const fallbackRawVisits: KunjunganWithSource[] = useMemo(() => {
     return rawItems.map((item, idx) => {
       const cleanNo = (item.nomorAnggota || '').trim();
-      const matchedMember =
-        (cleanNo ? memberLookup.byId.get(cleanNo.toLowerCase()) : undefined) ||
-        memberLookup.byName.get(normalizeNameKey(item.nama));
+      const matchedMember = resolveVisitMemberSafely(memberLookup, {
+        nomorAnggota: cleanNo,
+        nama: item.nama,
+      });
 
       const jenisPengunjung = normalizeToJenisAnggota(item.jenisPengunjung, matchedMember?.jenisAnggota);
       const kelas = (item.kelas || '').trim() || matchedMember?.kelas || undefined;
-      const nomorAnggota = cleanNo || matchedMember?.nomorAnggota || matchedMember?.nisNip || undefined;
+      const nomorAnggota = matchedMember?.nomorAnggota || matchedMember?.nisNip || cleanNo || undefined;
       const tanggal = (item.tanggal || '').trim();
       const waktuMasuk = (item.waktuMasuk || '').trim() || '-';
       const keperluan = (item.keperluan || '').trim() || 'Kunjungan Perpustakaan (Sematan)';
@@ -164,7 +155,7 @@ export function useEmbeddedGuestVisits(settings: Settings, anggota: Anggota[]) {
         waktuMasuk,
         anggotaId: matchedMember?.id,
         nomorAnggota,
-        nama: item.nama.trim(),
+        nama: matchedMember?.nama || item.nama.trim(),
         jenisPengunjung,
         kelas,
         keperluan,

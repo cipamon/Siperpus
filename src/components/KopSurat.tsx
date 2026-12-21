@@ -345,6 +345,7 @@ interface KopSuratProps {
   subJudulTambahan?: string;
   showPerpustakaanHeader?: boolean;
   settings?: Settings;
+  formalSerif?: boolean;
 }
 
 /**
@@ -360,6 +361,7 @@ export const KopSurat: React.FC<KopSuratProps> = ({
   subJudulTambahan,
   showPerpustakaanHeader,
   settings: propSettings,
+  formalSerif = false,
 }) => {
   const currentSettings = propSettings || db.getState().settings;
 
@@ -402,48 +404,91 @@ export const KopSurat: React.FC<KopSuratProps> = ({
         )}
 
         {/* Center Text Header */}
-        <div className="flex-1 text-center font-sans tracking-normal leading-tight px-1">
+        <div
+          className={`flex-1 text-center tracking-normal px-1 ${
+            formalSerif ? 'leading-snug' : 'font-sans leading-tight'
+          }`}
+          style={
+            formalSerif
+              ? {
+                  fontFamily: '"Times New Roman", Tinos, "Liberation Serif", Times, serif',
+                  fontVariantNumeric: 'lining-nums tabular-nums',
+                }
+              : undefined
+          }
+        >
           {instansiAtas && (
-            <h3 className="text-xs sm:text-sm md:text-base font-semibold text-black uppercase tracking-wider">
+            <h3
+              className={`${
+                formalSerif
+                  ? 'text-[12px] sm:text-[13.5px] font-bold tracking-wide'
+                  : 'text-xs sm:text-sm md:text-base font-semibold tracking-wider'
+              } text-black uppercase`}
+            >
               {instansiAtas}
             </h3>
           )}
           {dinas && (
-            <h2 className="text-sm sm:text-base md:text-lg lg:text-xl font-bold text-black uppercase mt-0.5 tracking-tight">
+            <h2
+              className={`${
+                formalSerif
+                  ? 'text-[13.5px] sm:text-[15.5px] font-bold tracking-normal mt-0.5'
+                  : 'text-sm sm:text-base md:text-lg lg:text-xl font-bold tracking-tight mt-0.5'
+              } text-black uppercase`}
+            >
               {dinas}
             </h2>
           )}
           {namaSekolah && (
-            <h1 className="text-base sm:text-lg md:text-xl lg:text-2xl font-black text-black uppercase tracking-tight mt-0.5">
+            <h1
+              className={`${
+                formalSerif
+                  ? 'text-[15.5px] sm:text-[18px] font-bold tracking-normal mt-0.5'
+                  : 'text-base sm:text-lg md:text-xl lg:text-2xl font-black tracking-tight mt-0.5'
+              } text-black uppercase`}
+            >
               {namaSekolah}
             </h1>
           )}
 
           {shouldShowSubUnit && subUnit && (
-            <div className="text-[11px] sm:text-xs font-extrabold text-blue-950 uppercase tracking-widest mt-0.5">
+            <div className="text-[11px] sm:text-xs font-bold text-blue-950 uppercase tracking-wider mt-0.5">
               {subUnit}
             </div>
           )}
 
           {shouldShowSubUnit && (currentSettings.npp || '3319021E2000006') && (
             <div className="text-[9.5px] sm:text-[10.5px] font-bold text-slate-800 tracking-wide mt-0.5">
-              Nomor Pokok Perpustakaan (NPP): <span className="font-mono">{currentSettings.npp || '3319021E2000006'}</span>
+              Nomor Pokok Perpustakaan (NPP):{' '}
+              <span className={formalSerif ? 'font-bold' : 'font-mono'}>
+                {currentSettings.npp || '3319021E2000006'}
+              </span>
             </div>
           )}
 
-          <div className="text-[9.5px] sm:text-[10.5px] md:text-[11.5px] text-black font-normal mt-1 leading-snug">
-            {alamat && <div>{alamat}</div>}
-            {kontak && <div>{kontak}</div>}
+          <div
+            className={`${
+              formalSerif
+                ? 'text-[9.5px] sm:text-[10.5px] text-slate-800 font-normal mt-1 leading-snug'
+                : 'text-[9.5px] sm:text-[10.5px] md:text-[11.5px] text-black font-normal mt-1 leading-snug'
+            }`}
+          >
+            {alamat && (
+              <div>{formalSerif ? alamat.replace(/,\s*$/, '') : alamat}</div>
+            )}
+            {kontak && (
+              <div>{formalSerif ? kontak.replace(/,\s*$/, '') : kontak}</div>
+            )}
             {(website || email) && (
               <div className="flex items-center justify-center gap-2 flex-wrap mt-0.5">
                 {website && (
                   <span>
-                    Laman{' '}
+                    Laman:{' '}
                     <a
                       href={website.startsWith('http') ? website : `http://${website}`}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-blue-700 underline font-medium"
+                      className={formalSerif ? 'text-slate-900 no-underline' : 'text-blue-700 underline font-medium'}
                     >
                       {website}
                     </a>
@@ -452,8 +497,11 @@ export const KopSurat: React.FC<KopSuratProps> = ({
                 {website && email && <span>•</span>}
                 {email && (
                   <span>
-                    Pos-el{' '}
-                    <a href={`mailto:${email}`} className="text-blue-700 underline font-medium">
+                    Pos-el:{' '}
+                    <a
+                      href={`mailto:${email}`}
+                      className={formalSerif ? 'text-slate-900 no-underline' : 'text-blue-700 underline font-medium'}
+                    >
                       {email}
                     </a>
                   </span>

@@ -41,6 +41,7 @@ import {
   ReportPaperSize,
 } from '../utils/pdfExport';
 import { executeReliablePrint } from '../utils/printAndDownload';
+import { buildVisitMemberIndex, resolveVisitMemberSafely } from '../utils/memberNameMatch';
 import { KopSurat } from '../components/KopSurat';
 import {
   InteractiveSignatureBlock,
@@ -548,17 +549,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
       };
     }
 
-    const memberById = new Map<string, Anggota>();
-    const memberByCode = new Map<string, Anggota>();
-    const memberByName = new Map<string, Anggota>();
-
-    for (const a of anggota) {
-      memberById.set(a.id, a);
-      if (a.nomorAnggota) memberByCode.set(a.nomorAnggota.trim().toLowerCase(), a);
-      if (a.nisNip) memberByCode.set(a.nisNip.trim().toLowerCase(), a);
-      if (a.nisn) memberByCode.set(a.nisn.trim().toLowerCase(), a);
-      if (a.nama) memberByName.set(a.nama.trim().toLowerCase(), a);
-    }
+    const memberIndex = buildVisitMemberIndex(anggota);
 
     const map = new Map<string, AggregatedReader>();
 
@@ -606,11 +597,11 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
       if (endDate && pj.tanggalPinjam > endDate) continue;
 
       const cleanName = (pj.namaAnggota || '').trim();
-      const codeKey = (pj.nomorAnggota || '').trim().toLowerCase();
-      const member =
-        (pj.anggotaId ? memberById.get(pj.anggotaId) : undefined) ||
-        (codeKey ? memberByCode.get(codeKey) : undefined) ||
-        (cleanName ? memberByName.get(cleanName.toLowerCase()) : undefined);
+      const member = resolveVisitMemberSafely(memberIndex, {
+        anggotaId: pj.anggotaId,
+        nomorAnggota: pj.nomorAnggota,
+        nama: cleanName,
+      });
 
       const key = member ? `m:${member.id}` : `n:${(cleanName || pj.anggotaId || 'anggota').toLowerCase()}`;
       const entry = upsertReader(
@@ -635,11 +626,11 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
       const cleanName = (k.nama || '').trim();
       if (!cleanName && !k.anggotaId) continue;
 
-      const codeKey = (k.nomorAnggota || '').trim().toLowerCase();
-      const member =
-        (k.anggotaId ? memberById.get(k.anggotaId) : undefined) ||
-        (codeKey ? memberByCode.get(codeKey) : undefined) ||
-        (cleanName ? memberByName.get(cleanName.toLowerCase()) : undefined);
+      const member = resolveVisitMemberSafely(memberIndex, {
+        anggotaId: k.anggotaId,
+        nomorAnggota: k.nomorAnggota,
+        nama: cleanName,
+      });
 
       const key = member ? `m:${member.id}` : `n:${cleanName.toLowerCase()}`;
       const entry = upsertReader(

@@ -74,6 +74,10 @@ import {
 } from '../data/sejarahIndonesiaPresets';
 import { HorizontalSubmenuBar } from './HorizontalSubmenuBar';
 
+let sibiBooksMemoryCache: { books: SibiBook[]; ts: number } | null = null;
+const SIBI_CLIENT_CACHE_TTL_MS = 5 * 60 * 1000;
+const sessionAttemptedCoverIds = new Set<string>();
+
 // Client-side helper to strip all complex formatting (HTML tags, CSS, scripts, binary artifacts)
 export function stripComplexFormatting(raw: string): string {
   if (!raw) return '';
@@ -701,6 +705,16 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   }, [externalSearchQuery]);
 
   const loadSibiCatalog = async (forceRefresh = false) => {
+    if (
+      !forceRefresh &&
+      sibiBooksMemoryCache &&
+      Date.now() - sibiBooksMemoryCache.ts < SIBI_CLIENT_CACHE_TTL_MS &&
+      sibiBooksMemoryCache.books.length > 0
+    ) {
+      setBooks(sibiBooksMemoryCache.books);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
@@ -708,6 +722,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (Array.isArray(data.books) && data.books.length > 0) {
+        sibiBooksMemoryCache = { books: data.books, ts: Date.now() };
         setBooks(data.books);
       } else {
         throw new Error(data.error || 'Data katalog Ruang Baca Virtual kosong.');
@@ -1363,13 +1378,17 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   // Auto-resolve real covers in the background for currently visible page items that still use dummy SVG covers
   useEffect(() => {
     if (loading || isBulkSearchingCovers || paginatedBooks.length === 0) return;
-    const missingOnPage = paginatedBooks.filter((b) => !hasRealBookCover(b.image));
+    const missingOnPage = paginatedBooks.filter(
+      (b) => !hasRealBookCover(b.image) && !sessionAttemptedCoverIds.has(b.id)
+    );
     if (missingOnPage.length === 0) return;
 
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const batchPayload = missingOnPage.slice(0, 20).map((b) => ({
+        const batchTargets = missingOnPage.slice(0, 12);
+        batchTargets.forEach((b) => sessionAttemptedCoverIds.add(b.id));
+        const batchPayload = batchTargets.map((b) => ({
           id: b.id,
           title: b.title,
           author: b.writer,
@@ -1394,7 +1413,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
           persistCoverOverrides(next, false);
         }
       } catch {}
-    }, 350);
+    }, 800);
 
     return () => {
       cancelled = true;
