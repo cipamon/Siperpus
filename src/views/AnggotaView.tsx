@@ -529,10 +529,21 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
     };
   }, [anggota, kelas]);
 
-  const filteredMembers = useMemo(() => {
-    const q = searchQuery.toLowerCase();
+  const { filteredMembers, isClassSearchActive } = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const qCompact = q.replace(/[\s\-_./]+/g, '');
     const normFilterKelas = filterKelas.trim().toLowerCase();
-    return anggota.filter((m) => {
+    let hasClassMatch = filterJenis === 'Siswa' && Boolean(normFilterKelas);
+    const list = anggota.filter((m) => {
+      const classFields = [m.kelas, m.rombel, m.rombelSaatIni]
+        .filter((v): v is string => Boolean(v && v.trim() && v.trim() !== '-'))
+        .map((v) => v.trim().toLowerCase());
+      const byClassQuery =
+        Boolean(q) &&
+        classFields.some(
+          (c) => c.includes(q) || (qCompact.length >= 2 && c.replace(/[\s\-_./]+/g, '').includes(qCompact))
+        );
+      if (byClassQuery) hasClassMatch = true;
       const matchQuery =
         !q ||
         m.nama.toLowerCase().includes(q) ||
@@ -546,27 +557,32 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
         (m.kecamatan || '').toLowerCase().includes(q) ||
         (m.dataAyah?.nama || '').toLowerCase().includes(q) ||
         (m.dataIbu?.nama || '').toLowerCase().includes(q) ||
-        (m.waliKelas || '').toLowerCase().includes(q);
+        (m.waliKelas || '').toLowerCase().includes(q) ||
+        byClassQuery;
       const matchJenis = !filterJenis || m.jenisAnggota === filterJenis;
       const matchKelas =
         filterJenis !== 'Siswa' ||
         !normFilterKelas ||
-        (m.kelas || '').trim().toLowerCase() === normFilterKelas;
+        classFields.includes(normFilterKelas);
       const matchStatus = !filterStatus || m.status === filterStatus;
       return matchQuery && matchJenis && matchKelas && matchStatus;
     });
+    return { filteredMembers: list, isClassSearchActive: hasClassMatch };
   }, [anggota, searchQuery, filterJenis, filterKelas, filterStatus]);
 
   React.useEffect(() => {
     setCurrentPage(1);
   }, [searchQuery, filterJenis, filterKelas, filterStatus, pageSize]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredMembers.length / pageSize));
+  const totalPages = isClassSearchActive
+    ? 1
+    : Math.max(1, Math.ceil(filteredMembers.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
   const paginatedMembers = useMemo(() => {
+    if (isClassSearchActive) return filteredMembers;
     const start = (safePage - 1) * pageSize;
     return filteredMembers.slice(start, start + pageSize);
-  }, [filteredMembers, safePage, pageSize]);
+  }, [filteredMembers, safePage, pageSize, isClassSearchActive]);
 
   const selectedMemberIdSet = useMemo(() => new Set(selectedMemberIds), [selectedMemberIds]);
 
@@ -1319,7 +1335,9 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({ dbState, onNavigateToP
               <span>
                 Menampilkan{' '}
                 <strong className="text-slate-900">
-                  {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, filteredMembers.length)}
+                  {isClassSearchActive
+                    ? `1–${filteredMembers.length}`
+                    : `${(safePage - 1) * pageSize + 1}–${Math.min(safePage * pageSize, filteredMembers.length)}`}
                 </strong>{' '}
                 dari <strong className="text-slate-900">{filteredMembers.length}</strong> anggota
               </span>

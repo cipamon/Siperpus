@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { Anggota, Settings } from '../types';
 import { db } from '../services/db';
-import { KartuAnggota, KTA_TEMPLATES } from './KartuAnggota';
+import { ExactMemberCardPreview } from './ExactMemberCardPreview';
 import { MemberPhoto } from './MemberPhoto';
 import { hasOfficialMemberPhoto, normalizeMemberPhotoUrl } from '../utils/memberPhotoHelper';
 import {
@@ -47,11 +47,17 @@ export const MemberPhotoStudioModal: React.FC<MemberPhotoStudioModalProps> = ({
   const [isCameraOpen, setIsCameraOpen] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [selectedBg, setSelectedBg] = useState<string>('original');
-  const [selectedTemplate, setSelectedTemplate] = useState<Settings['ktaTemplate']>(
-    settings.ktaTemplate || (anggota?.jenisAnggota === 'Siswa' ? 'osis_siswa' : 'klasik')
-  );
   const [isSaving, setIsSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const effectiveCardSettings: Settings = React.useMemo(
+    () => ({
+      ...settings,
+      ktaTemplate: 'klasik',
+      ktaUkuranKartu: 'cr80',
+      ktaSusunanCetak: 'perpus_depan_belakang',
+    }),
+    [settings]
+  );
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -67,13 +73,12 @@ export const MemberPhotoStudioModal: React.FC<MemberPhotoStudioModalProps> = ({
   useEffect(() => {
     setPhotoDataUrl(anggota?.foto || '');
     setDriveUrlInput(anggota?.foto && /^https?:\/\//i.test(anggota.foto) ? anggota.foto : '');
-    setSelectedTemplate(settings.ktaTemplate || 'klasik');
     setSavedNotice(false);
     stopCamera();
     return () => {
       stopCamera();
     };
-  }, [anggota, settings.ktaTemplate]);
+  }, [anggota]);
 
   if (!anggota) return null;
 
@@ -389,30 +394,8 @@ export const MemberPhotoStudioModal: React.FC<MemberPhotoStudioModalProps> = ({
 
             {/* Direct Download & Print Card Section */}
             <div className="pt-2 border-t border-slate-200 space-y-2.5">
-              <div>
-                <label className="block font-bold text-slate-800 mb-1.5">
-                  2. Pilih Jenis Kartu yang Ingin Diunduh / Dicetak:
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {KTA_TEMPLATES.map((tpl) => {
-                    const active = selectedTemplate === tpl.id;
-                    return (
-                      <button
-                        key={tpl.id}
-                        type="button"
-                        onClick={() => setSelectedTemplate(tpl.id)}
-                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition-all ${
-                          active
-                            ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                        }`}
-                        title={tpl.desc}
-                      >
-                        {tpl.label}
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="text-[11px] text-slate-600">
+                2. Unduh / Cetak Kartu (otomatis mengikuti format resmi <strong className="text-slate-800">Admin Perpustakaan · Klasik CR-80</strong>):
               </div>
 
               <div className="flex flex-wrap gap-2 pt-1">
@@ -421,9 +404,9 @@ export const MemberPhotoStudioModal: React.FC<MemberPhotoStudioModalProps> = ({
                   onClick={() =>
                     downloadMemberCardPng(
                       previewMember,
-                      { ...settings, ktaTemplate: selectedTemplate },
-                      undefined,
-                      selectedTemplate
+                      effectiveCardSettings,
+                      true,
+                      'klasik'
                     )
                   }
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-xs cursor-pointer transition-all"
@@ -437,9 +420,9 @@ export const MemberPhotoStudioModal: React.FC<MemberPhotoStudioModalProps> = ({
                   onClick={() =>
                     downloadMemberCardPng(
                       previewMember,
-                      { ...settings, ktaTemplate: selectedTemplate },
+                      effectiveCardSettings,
                       false,
-                      selectedTemplate
+                      'klasik'
                     )
                   }
                   className="inline-flex items-center gap-1.5 px-3 py-2 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 rounded-xl font-bold cursor-pointer transition-all"
@@ -453,10 +436,10 @@ export const MemberPhotoStudioModal: React.FC<MemberPhotoStudioModalProps> = ({
                   onClick={() =>
                     printMemberCardsIdentical(
                       [previewMember],
-                      { ...settings, ktaTemplate: selectedTemplate },
-                      settings.ktaSusunanCetak !== 'depan_saja',
+                      effectiveCardSettings,
+                      true,
                       `Kartu_Anggota_${previewMember.nomorAnggota}_${previewMember.nama}`,
-                      selectedTemplate
+                      'klasik'
                     )
                   }
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold shadow-xs cursor-pointer transition-all"
@@ -474,9 +457,7 @@ export const MemberPhotoStudioModal: React.FC<MemberPhotoStudioModalProps> = ({
           <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 uppercase">
             <span>
               Pratinjau Hasil Kartu:{' '}
-              <strong className="text-blue-700">
-                {KTA_TEMPLATES.find((t) => t.id === selectedTemplate)?.label}
-              </strong>
+              <strong className="text-blue-700">Klasik · Standar CR-80</strong>
             </span>
             <span className="text-blue-700">Siap Unduh &amp; Cetak</span>
           </div>
@@ -484,10 +465,10 @@ export const MemberPhotoStudioModal: React.FC<MemberPhotoStudioModalProps> = ({
             id="single-member-card-print-area"
             className="bg-white p-5 rounded-xl border border-slate-200 flex justify-center overflow-x-auto"
           >
-            <KartuAnggota
+            <ExactMemberCardPreview
               anggota={previewMember}
-              settings={{ ...settings, ktaTemplate: selectedTemplate }}
-              showBack={settings.ktaSusunanCetak !== 'depan_saja'}
+              settings={effectiveCardSettings}
+              showBack={true}
             />
           </div>
         </div>

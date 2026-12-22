@@ -7,6 +7,7 @@ interface ExactMemberCardPreviewProps {
   anggota: Anggota;
   settings: Settings;
   showBack?: boolean;
+  onlyBack?: boolean;
   onClickQr?: (anggota: Anggota) => void;
   onClickPhoto?: (anggota: Anggota) => void;
   onUpdateOffsets?: (patch: Partial<Settings>) => void;
@@ -106,6 +107,7 @@ export const ExactMemberCardPreview: React.FC<ExactMemberCardPreviewProps> = ({
   anggota,
   settings,
   showBack = true,
+  onlyBack = false,
   onClickQr,
   onClickPhoto,
   onUpdateOffsets,
@@ -162,9 +164,10 @@ export const ExactMemberCardPreview: React.FC<ExactMemberCardPreviewProps> = ({
       masaBerlaku: anggota.masaBerlaku,
       foto: anggota.foto,
       showBack,
+      onlyBack,
       s: sPart,
     });
-  }, [anggota, settings, showBack]);
+  }, [anggota, settings, showBack, onlyBack]);
 
   useEffect(() => {
     if (!isVisible) return;
@@ -179,6 +182,7 @@ export const ExactMemberCardPreview: React.FC<ExactMemberCardPreviewProps> = ({
     const timer = window.setTimeout(() => {
       renderMemberCardDataUrl(anggota, settings, showBack, {
         transparentBackdrop: true,
+        onlyBack,
       })
         .then((res) => {
           if (cancelled) return;
@@ -212,21 +216,22 @@ export const ExactMemberCardPreview: React.FC<ExactMemberCardPreviewProps> = ({
   // Exact logical canvas geometry matching renderMemberCardDataUrl (CR-80, transparentBackdrop: true)
   const baseW = 680;
   const baseH = 428;
-  const gap = showBack ? 28 : 0;
+  const isBothSides = showBack && !onlyBack;
+  const gap = isBothSides ? 28 : 0;
   const pad = 4;
-  const totalBaseW = showBack ? baseW * 2 + gap + pad * 2 : baseW + pad * 2;
+  const totalBaseW = isBothSides ? baseW * 2 + gap + pad * 2 : baseW + pad * 2;
   const totalBaseH = baseH + pad * 2;
   const xFront = pad;
   const yFront = pad;
-  const xBack = xFront + baseW + gap;
+  const xBack = onlyBack ? pad : xFront + baseW + gap;
   const yBack = pad;
 
-  const widthStyle = rendered ? `${rendered.widthMm}mm` : showBack ? '174.7mm' : '85.6mm';
+  const widthStyle = rendered ? `${rendered.widthMm}mm` : isBothSides ? '174.7mm' : '85.6mm';
   const heightStyle = rendered ? `${rendered.heightMm}mm` : '53.98mm';
-  const showFoto = settings.ktaTampilkanFoto !== false;
+  const showFoto = !onlyBack && settings.ktaTampilkanFoto !== false;
   const modeKode = settings.ktaModeKode || 'barcode_dan_qr';
-  const showQrCode = settings.ktaTampilkanQrCode !== false && modeKode !== 'barcode_saja';
-  const showBackTtd = showBack && settings.ktaPerpusTampilkanTtd !== false;
+  const showQrCode = !onlyBack && settings.ktaTampilkanQrCode !== false && modeKode !== 'barcode_saja';
+  const showBackTtd = (showBack || onlyBack) && settings.ktaPerpusTampilkanTtd !== false;
 
   const perpusFotoScale = (settings.ktaPerpusUkuranFoto || 100) / 100;
   const photoX = xFront + 24;
@@ -420,7 +425,7 @@ export const ExactMemberCardPreview: React.FC<ExactMemberCardPreviewProps> = ({
       )}
 
       {/* Free-drag handle: Front Biodata */}
-      {rendered?.dataUrl && onUpdateOffsets && (
+      {rendered?.dataUrl && !onlyBack && onUpdateOffsets && (
         <div
           role="button"
           tabIndex={-1}

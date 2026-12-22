@@ -9,7 +9,10 @@ interface BuktiPinjamProps {
 
 export const BuktiPeminjamanSlip: React.FC<BuktiPinjamProps> = ({ peminjaman, settings }) => {
   return (
-    <div className="w-[80mm] max-w-full p-4 bg-white text-slate-900 border border-slate-300 font-mono text-[11px] leading-tight mx-auto shadow print:border-none print:shadow-none print:p-0">
+    <div
+      className="w-[80mm] max-w-full p-4 bg-white text-slate-900 border border-slate-300 text-[11px] leading-tight mx-auto shadow print:border-none print:shadow-none print:p-0"
+      style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}
+    >
       <div className="text-center pb-2 border-b border-dashed border-slate-400">
         <h3 className="font-extrabold text-[13px] uppercase tracking-wide">{settings.namaSekolah}</h3>
         <h4 className="font-bold text-[11px] text-blue-900">{settings.namaPerpustakaan}</h4>
@@ -54,7 +57,7 @@ export const BuktiPeminjamanSlip: React.FC<BuktiPinjamProps> = ({ peminjaman, se
           {peminjaman.items.map((item, idx) => (
             <div key={item.idDetail || idx} className="text-[10px]">
               <div className="font-semibold leading-snug">{idx + 1}. {item.judul}</div>
-              <div className="flex justify-between text-[9px] text-slate-600 font-mono mt-0.5">
+              <div className="flex justify-between text-[9px] text-slate-600 mt-0.5">
                 <span>Barcode: {item.barcode}</span>
                 <span className="text-emerald-700 font-medium">[{item.status}]</span>
               </div>
@@ -83,7 +86,10 @@ interface BuktiPengembalianProps {
 
 export const BuktiPengembalianSlip: React.FC<BuktiPengembalianProps> = ({ pengembalian, settings }) => {
   return (
-    <div className="w-[80mm] max-w-full p-4 bg-white text-slate-900 border border-slate-300 font-mono text-[11px] leading-tight mx-auto shadow print:border-none print:shadow-none print:p-0">
+    <div
+      className="w-[80mm] max-w-full p-4 bg-white text-slate-900 border border-slate-300 text-[11px] leading-tight mx-auto shadow print:border-none print:shadow-none print:p-0"
+      style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}
+    >
       <div className="text-center pb-2 border-b border-dashed border-slate-400">
         <h3 className="font-extrabold text-[13px] uppercase">{settings.namaSekolah}</h3>
         <h4 className="font-bold text-[11px] text-emerald-800">BUKTI PENGEMBALIAN BUKU</h4>
@@ -148,18 +154,21 @@ interface BuktiBayarDendaProps {
 
 export const BuktiPembayaranDendaSlip: React.FC<BuktiBayarDendaProps> = ({ denda, settings }) => {
   return (
-    <div className="w-[90mm] max-w-full p-5 bg-white text-slate-900 border-2 border-slate-800 font-sans text-xs leading-normal mx-auto shadow-md print:border-black print:shadow-none">
+    <div
+      className="w-[90mm] max-w-full p-5 bg-white text-slate-900 border-2 border-slate-800 text-xs leading-normal mx-auto shadow-md print:border-black print:shadow-none"
+      style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}
+    >
       <div className="text-center pb-2 border-b-2 border-slate-800">
         <h3 className="font-extrabold text-sm uppercase text-slate-900">{settings.namaSekolah}</h3>
         <h4 className="font-bold text-xs text-blue-900">{settings.namaPerpustakaan}</h4>
         <p className="text-[10px] text-slate-600">KUDUS - JAWA TENGAH</p>
-        <div className="mt-1.5 py-0.5 px-3 bg-slate-900 text-white font-mono font-bold text-[11px] inline-block rounded print:bg-black">
+        <div className="mt-1.5 py-0.5 px-3 bg-slate-900 text-white font-bold text-[11px] inline-block rounded print:bg-black">
           KUITANSI PEMBAYARAN DENDA
         </div>
       </div>
 
       <div className="py-3 space-y-1.5 text-[11px]">
-        <div className="flex justify-between font-mono">
+        <div className="flex justify-between">
           <span className="text-slate-600">No. Kuitansi :</span>
           <span className="font-bold">{denda.nomorDenda}</span>
         </div>
@@ -175,7 +184,7 @@ export const BuktiPembayaranDendaSlip: React.FC<BuktiBayarDendaProps> = ({ denda
           <span className="text-slate-600">Tanggal Bayar :</span>
           <span>{denda.tanggalBayar || new Date().toLocaleDateString('id-ID')}</span>
         </div>
-        <div className="flex justify-between items-center py-2 px-3 bg-slate-100 rounded border border-slate-300 font-mono my-2 print:border-black">
+        <div className="flex justify-between items-center py-2 px-3 bg-slate-100 rounded border border-slate-300 my-2 print:border-black">
           <span className="font-bold text-slate-800">JUMLAH DIBAYAR :</span>
           <span className="font-extrabold text-sm text-emerald-800">Rp{denda.dendaDibayar.toLocaleString('id-ID')}</span>
         </div>

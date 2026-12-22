@@ -53,6 +53,11 @@ import { Buku, JenisAnggota } from '../types';
 import { BookCover, hasRealBookCover, hasDisplayableBookCover } from '../components/BookCover';
 import { LogoJawaTengah, LogoSmasaKudus, LogoKabupatenKudus, LogoPerpustakaanSmasa } from '../components/KopSurat';
 import {
+  BookRequestCoverField,
+  REQUEST_BUKU_KATEGORI_OPTIONS,
+  REQUEST_BUKU_KATEGORI_LAINNYA,
+} from '../components/BookRequestCoverField';
+import {
   ExternalGuestVisit,
   extractAndValidateEmbedUrl,
   validateExternalDataFeedUrl,
@@ -315,6 +320,8 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   const [reqPenerbit, setReqPenerbit] = useState('');
   const [reqIsbn, setReqIsbn] = useState('');
   const [reqKategori, setReqKategori] = useState('Buku Pelajaran / Kurikulum');
+  const [reqKategoriCustom, setReqKategoriCustom] = useState('');
+  const [reqCoverUrl, setReqCoverUrl] = useState('');
   const [reqAlasan, setReqAlasan] = useState('');
   const [reqNamaPengusul, setReqNamaPengusul] = useState('');
   const [reqIdentitas, setReqIdentitas] = useState('');
@@ -352,12 +359,17 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
           a.nisNip.toLowerCase() === reqIdentitas.trim().toLowerCase() ||
           a.nomorAnggota.toLowerCase() === reqIdentitas.trim().toLowerCase()
       );
+      const resolvedKategori =
+        reqKategori === REQUEST_BUKU_KATEGORI_LAINNYA
+          ? reqKategoriCustom.trim() || 'Lainnya'
+          : reqKategori;
       const created = db.createBookRequest({
         judulBuku: reqJudul,
         pengarang: reqPengarang,
         penerbit: reqPenerbit,
         isbn: reqIsbn,
-        kategoriUsulan: reqKategori,
+        kategoriUsulan: resolvedKategori,
+        coverUrl: reqCoverUrl,
         alasanUsulan: reqAlasan,
         namaPengusul: reqNamaPengusul,
         identitasPengusul: reqIdentitas || '-',
@@ -370,6 +382,8 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       setReqPengarang('');
       setReqPenerbit('');
       setReqIsbn('');
+      setReqKategoriCustom('');
+      setReqCoverUrl('');
       setReqAlasan('');
       const msg = `Usulan buku "${created.judulBuku}" (${created.nomorRequest}) berhasil dikirim ke Dashboard Admin & Petugas Perpustakaan!`;
       setReqSuccessMsg(msg);
@@ -1297,6 +1311,20 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               }`}
             >
               Cek Pinjam
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSection('requestbuku');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                activeSection === 'requestbuku'
+                  ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                  : 'text-blue-50/90 hover:text-white hover:bg-white/12'
+              }`}
+            >
+              Request Buku
             </button>
             <button
               type="button"
@@ -3350,14 +3378,25 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                           onChange={(e) => setReqKategori(e.target.value)}
                           className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-semibold text-slate-800 focus:bg-white focus:outline-blue-500"
                         >
-                          <option value="Buku Pelajaran / Kurikulum">Buku Pelajaran / Kurikulum</option>
-                          <option value="Persiapan Olimpiade / SNBT">Persiapan Olimpiade / SNBT</option>
-                          <option value="Fiksi / Novel & Sastra">Fiksi / Novel & Sastra</option>
-                          <option value="Sains & Teknologi Terapan">Sains & Teknologi Terapan</option>
-                          <option value="Referensi / Ensiklopedia">Referensi / Ensiklopedia</option>
-                          <option value="Pengembangan Diri & Motivasi">Pengembangan Diri & Motivasi</option>
-                          <option value="Sejarah, Budaya & Agama">Sejarah, Budaya & Agama</option>
+                          {REQUEST_BUKU_KATEGORI_OPTIONS.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                          <option value={REQUEST_BUKU_KATEGORI_LAINNYA}>
+                            Lainnya (ketik sendiri)
+                          </option>
                         </select>
+                        {reqKategori === REQUEST_BUKU_KATEGORI_LAINNYA && (
+                          <input
+                            type="text"
+                            required
+                            value={reqKategoriCustom}
+                            onChange={(e) => setReqKategoriCustom(e.target.value)}
+                            placeholder="Ketik kategori buku sendiri..."
+                            className="mt-2 w-full px-3 py-2 bg-white border border-blue-400 rounded-xl text-slate-900 focus:outline-blue-500"
+                          />
+                        )}
                       </div>
                       <div>
                         <label className="block font-bold text-slate-700 mb-1">
@@ -3372,6 +3411,11 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                         />
                       </div>
                     </div>
+
+                    <BookRequestCoverField
+                      value={reqCoverUrl}
+                      onChange={setReqCoverUrl}
+                    />
 
                     <div>
                       <label className="block font-bold text-slate-700 mb-1">
@@ -3435,35 +3479,45 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                         return (
                           <div
                             key={r.id}
-                            className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-1.5 text-xs"
+                            className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/90 text-xs flex items-start gap-3"
                           >
-                            <div className="flex items-start justify-between gap-2">
-                              <div>
-                                <span className="font-mono text-[10px] text-slate-400 font-bold">
-                                  {r.nomorRequest} • {r.createdAt.split('T')[0]}
-                                </span>
-                                <h4 className="font-extrabold text-slate-900 text-xs leading-snug">
-                                  {r.judulBuku}
-                                </h4>
-                              </div>
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 ${badgeStyle}`}
-                              >
-                                {r.status.replace('_', ' ')}
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-slate-600">
-                              Pengarang: <strong>{r.pengarang || '-'}</strong> • Kategori: {r.kategoriUsulan}
-                            </div>
-                            <div className="text-[11px] text-slate-500">
-                              Diusulkan oleh: <strong className="text-slate-700">{r.namaPengusul}</strong> ({r.jenisPengusul}
-                              {r.kelasJabatan && r.kelasJabatan !== '-' ? ` - ${r.kelasJabatan}` : ''})
-                            </div>
-                            {r.catatanPetugas && (
-                              <div className="mt-1.5 p-2 rounded-xl bg-blue-50 border border-blue-200 text-[11px] text-blue-900">
-                                <strong>Tanggapan Petugas:</strong> {r.catatanPetugas}
-                              </div>
+                            {r.coverUrl && (
+                              <img
+                                src={r.coverUrl}
+                                alt={r.judulBuku}
+                                className="w-12 h-16 rounded-lg object-cover border border-slate-200 shrink-0 bg-white"
+                                referrerPolicy="no-referrer"
+                              />
                             )}
+                            <div className="flex-1 min-w-0 space-y-1.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <span className="font-mono text-[10px] text-slate-400 font-bold">
+                                    {r.nomorRequest} • {r.createdAt.split('T')[0]}
+                                  </span>
+                                  <h4 className="font-extrabold text-slate-900 text-xs leading-snug">
+                                    {r.judulBuku}
+                                  </h4>
+                                </div>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 ${badgeStyle}`}
+                                >
+                                  {r.status.replace('_', ' ')}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-600">
+                                Pengarang: <strong>{r.pengarang || '-'}</strong> • Kategori: {r.kategoriUsulan}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                Diusulkan oleh: <strong className="text-slate-700">{r.namaPengusul}</strong> ({r.jenisPengusul}
+                                {r.kelasJabatan && r.kelasJabatan !== '-' ? ` - ${r.kelasJabatan}` : ''})
+                              </div>
+                              {r.catatanPetugas && (
+                                <div className="mt-1.5 p-2 rounded-xl bg-blue-50 border border-blue-200 text-[11px] text-blue-900">
+                                  <strong>Tanggapan Petugas:</strong> {r.catatanPetugas}
+                                </div>
+                              )}
+                            </div>
                           </div>
                         );
                       })
@@ -3964,7 +4018,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             <div className="grid grid-cols-2 gap-2.5">
               {[
                 {
-                  label: 'Cek Pinjaman',
+                  label: 'Cek Pinjam',
                   desc: 'Status pinjam & jatuh tempo',
                   icon: BookCheck,
                   tone: 'bg-emerald-50 text-emerald-700 border-emerald-200',

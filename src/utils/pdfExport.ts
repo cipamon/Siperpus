@@ -218,7 +218,7 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(isCompactPaper ? 7 : 8);
   doc.setTextColor(70, 70, 70);
-  const subText = `Periode: ${periodLabel} (${dateRange})  |  Dicetak: ${new Date().toLocaleDateString('id-ID', { dateStyle: 'full' })}`;
+  const subText = `Periode: ${periodLabel} (${dateRange})  |  Total: ${data.length} Baris  |  Dicetak: ${new Date().toLocaleDateString('id-ID', { dateStyle: 'full' })}`;
   doc.text(subText, pageWidth / 2, currentY, { align: 'center' });
   currentY += 5;
 
@@ -260,11 +260,14 @@ export async function exportReportToPDF(options: PDFReportOptions): Promise<void
     body: tableRows,
     theme: 'grid',
     styles: {
+      font: 'helvetica',
       fontSize: tableFontSize,
       cellPadding: isCompactPaper ? 1.4 : 2,
       textColor: [30, 41, 59],
       lineColor: [226, 232, 240],
       lineWidth: 0.1,
+      overflow: 'linebreak',
+      valign: 'top',
     },
     headStyles: {
       fillColor: [30, 58, 138], // Navy blue SMASA

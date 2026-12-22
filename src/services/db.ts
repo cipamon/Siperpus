@@ -9765,6 +9765,7 @@ class DatabaseService {
     penerbit?: string;
     isbn?: string;
     kategoriUsulan?: string;
+    coverUrl?: string;
     alasanUsulan: string;
     namaPengusul: string;
     identitasPengusul: string;
@@ -9799,6 +9800,7 @@ class DatabaseService {
       penerbit: (data.penerbit || '').trim() || '-',
       isbn: (data.isbn || '').trim() || '-',
       kategoriUsulan: (data.kategoriUsulan || '').trim() || 'Buku Pelajaran / Umum',
+      coverUrl: (data.coverUrl || '').trim() || undefined,
       alasanUsulan: (data.alasanUsulan || '').trim() || 'Kebutuhan referensi belajar di perpustakaan',
       namaPengusul: cleanNama,
       identitasPengusul: (data.identitasPengusul || '').trim() || '-',

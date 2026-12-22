@@ -6,6 +6,7 @@ import {
   DASHBOARD_THEMES,
   DashboardThemePreset,
 } from '../utils/dashboardTheme';
+import { getRoleShortLabel } from '../utils/permissions';
 
 interface TopbarProps {
   onToggleMobile: () => void;
@@ -313,7 +314,7 @@ export const Topbar: React.FC<TopbarProps> = ({
               {currentUser?.nama || 'Petugas'}
             </div>
             <div style={{ color: theme.textMuted }} className="text-[10px] font-semibold uppercase">
-              {userRole}
+              {getRoleShortLabel(userRole)}
             </div>
           </div>
         </div>

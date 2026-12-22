@@ -691,12 +691,23 @@ export const BookCover: React.FC<BookCoverProps> = ({
   const hasValidUrl = Boolean(!forceDummy && activeCoverUrl);
   const isSvgDataUrl = activeCoverUrl.startsWith('data:image/svg+xml');
 
+  // Reject Google Books zoom=2 horizontal strip scans (e.g. 300x48) and the 300x391 "image not available" placeholder
+  const isUnusableCoverImage = (url: string, width: number, height: number): boolean => {
+    if (width <= 1 || height <= 1) return true;
+    if (url.includes('books.google.com/books/content')) {
+      const ratio = width / height;
+      if (height < 90 || ratio > 1.35 || ratio < 0.35) return true;
+      if (url.includes('zoom=2') && width === 300 && height === 391) return true;
+    }
+    return false;
+  };
+
   // Ensure cached browser images are marked loaded immediately so they never stay hidden at opacity-0
   useEffect(() => {
     if (!hasValidUrl || isSvgDataUrl) return;
     const img = imgRef.current;
     if (img && img.complete) {
-      if (img.naturalWidth > 1 && img.naturalHeight > 1) {
+      if (!isUnusableCoverImage(activeCoverUrl, img.naturalWidth, img.naturalHeight)) {
         setImgLoaded(true);
       } else {
         setImgLoaded(false);
@@ -796,7 +807,10 @@ export const BookCover: React.FC<BookCoverProps> = ({
             decoding="async"
             referrerPolicy="no-referrer"
             onLoad={(e) => {
-              if (!isSvgDataUrl && (e.currentTarget.naturalWidth <= 1 || e.currentTarget.naturalHeight <= 1)) {
+              if (
+                !isSvgDataUrl &&
+                isUnusableCoverImage(activeCoverUrl, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)
+              ) {
                 handleImageError();
               } else {
                 setImgLoaded(true);

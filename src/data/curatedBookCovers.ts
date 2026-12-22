@@ -108,6 +108,12 @@ export const CURATED_NON_DRIVE_COVERS: Record<string, string> = {
     'https://i.gr-assets.com/images/S/compressed.photo.goodreads.com/books/1516602134i/36393774.jpg',
   'rembulan tenggelam di wajahmu':
     'https://i.gr-assets.com/images/S/compressed.photo.goodreads.com/books/1328102096i/6509317.jpg',
+  'azab dan sengsara':
+    'https://i.gr-assets.com/images/S/compressed.photo.goodreads.com/books/1327819077i/1492430.jpg',
+  'perang':
+    'https://i.gr-assets.com/images/S/compressed.photo.goodreads.com/books/1277953601i/1271588.jpg',
+  'tirani dan benteng':
+    'https://m.media-amazon.com/images/S/compressed.photo.goodreads.com/books/1489563621i/1540046.jpg',
 };
 
 export const CURATED_NON_DRIVE_COVERS_BY_ISBN: Record<string, string> = {
@@ -139,6 +145,12 @@ export const CURATED_NON_DRIVE_COVERS_BY_ISBN: Record<string, string> = {
     'https://images-na.ssl-images-amazon.com/images/S/compressed.photo.goodreads.com/books/1324707823i/2275464.jpg',
   '9786020851563':
     'https://images-na.ssl-images-amazon.com/images/S/compressed.photo.goodreads.com/books/1472535798i/31705663.jpg',
+  '9789794071687':
+    'https://i.gr-assets.com/images/S/compressed.photo.goodreads.com/books/1327819077i/1492430.jpg',
+  '9789794441053':
+    'https://i.gr-assets.com/images/S/compressed.photo.goodreads.com/books/1277953601i/1271588.jpg',
+  '9789798424007':
+    'https://m.media-amazon.com/images/S/compressed.photo.goodreads.com/books/1489563621i/1540046.jpg',
 };
 
 /**

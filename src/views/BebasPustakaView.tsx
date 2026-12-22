@@ -627,12 +627,12 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
           .join('');
 
         pagesHtml.push(`
-          <div style="font-family: 'Times New Roman', Tinos, Times, serif; color: #0f172a; line-height: 1.5; ${pageBreakStyle}">
+          <div style="font-family: Arial, Helvetica, sans-serif; color: #0f172a; line-height: 1.5; ${pageBreakStyle}">
             <!-- KOP SURAT RESMI MENGIKUTI PENGATURAN PERPUSTAKAAN -->
             <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse: collapse; margin-bottom: 4px;">
               <tr>
                 <td width="15%" align="center" valign="middle">${leftLogoImg}</td>
-                <td width="70%" align="center" valign="middle" style="font-family: 'Times New Roman', Tinos, Times, serif; line-height: 1.25;">
+                <td width="70%" align="center" valign="middle" style="font-family: Arial, Helvetica, sans-serif; line-height: 1.25;">
                   ${kopInstansiAtas ? `<div style="font-size: 11pt; font-weight: bold; text-transform: uppercase;">${kopInstansiAtas}</div>` : ''}
                   ${kopDinas ? `<div style="font-size: 12pt; font-weight: bold; text-transform: uppercase;">${kopDinas}</div>` : ''}
                   <div style="font-size: 13.5pt; font-weight: bold; text-transform: uppercase;">${kopNamaSekolah}</div>
@@ -723,12 +723,12 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
               <table width="100%" cellpadding="0" cellspacing="0">
                 <tr>
                   ${qrDataUrl ? `<td width="60" valign="middle"><img src="${qrDataUrl}" width="52" height="52" /></td>` : ''}
-                  <td valign="middle" style="font-family: 'Times New Roman', Tinos, Times, serif; font-size: 8.5pt; color: #334155; line-height: 1.45;">
+                  <td valign="middle" style="font-family: Arial, Helvetica, sans-serif; font-size: 8.5pt; color: #334155; line-height: 1.45;">
                     <strong style="color: #0f172a;">TERVERIFIKASI DIGITAL</strong><br/>
                     ID: ${m.nomorAnggota} &bull; NIS/NIP: ${m.nisNip || '-'} &bull; Status: <strong style="color: ${item.isEligible ? '#047857' : '#be123c'};">${item.isEligible ? 'BEBAS PUSTAKA' : 'BELUM BEBAS'}</strong><br/>
                     <span style="color: #64748b; font-style: italic; font-size: 8pt;">${settings.namaPerpustakaan || `Perpustakaan ${bodyNamaSekolah}`}</span>
                   </td>
-                  <td align="right" valign="bottom" style="font-family: 'Times New Roman', Tinos, Times, serif; font-size: 8pt; color: #64748b; white-space: nowrap;">
+                  <td align="right" valign="bottom" style="font-family: Arial, Helvetica, sans-serif; font-size: 8pt; color: #64748b; white-space: nowrap;">
                     Diterbitkan: ${todayFormatted}<br/>
                     <em>Pindai QR untuk validasi keaslian</em>
                   </td>
@@ -750,7 +750,7 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                 margin: 1.8cm 2cm 1.8cm 2cm;
               }
               body {
-                font-family: 'Times New Roman', Times, serif;
+                font-family: Arial, Helvetica, sans-serif;
               }
             </style>
           </head>
@@ -1734,7 +1734,7 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
                   id="bebas-pustaka-print-area"
                   data-print-paper="true"
                   style={{
-                    fontFamily: '"Times New Roman", Tinos, "Liberation Serif", Times, serif',
+                    fontFamily: 'Arial, Helvetica, sans-serif',
                     fontVariantNumeric: 'lining-nums tabular-nums',
                   }}
                   className="bg-white text-slate-900 max-w-[210mm] mx-auto leading-relaxed space-y-12"

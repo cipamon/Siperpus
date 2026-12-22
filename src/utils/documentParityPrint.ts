@@ -72,7 +72,7 @@ function generateBarcodeCanvas(value: string, width = 2.2, height = 56, fontSize
       margin: 4,
       background: '#ffffff',
       lineColor: '#0f172a',
-      font: 'monospace',
+      font: 'Arial',
     });
   } catch {
     canvas.width = 260;
@@ -82,7 +82,7 @@ function generateBarcodeCanvas(value: string, width = 2.2, height = 56, fontSize
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 16px monospace';
+      ctx.font = 'bold 16px Arial, Helvetica, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(value || 'EXP-000000', canvas.width / 2, 42);
     }
@@ -210,7 +210,7 @@ export interface BebasPustakaRenderParams {
   todayFormatted: string;
 }
 
-const DOC_SERIF = '"Times New Roman", Tinos, "Liberation Serif", Times, serif';
+const DOC_SERIF = 'Arial, Helvetica, sans-serif';
 
 async function ensureDocumentFontsReady(): Promise<void> {
   if (typeof document === 'undefined' || !('fonts' in document) || !document.fonts?.ready) {
@@ -883,11 +883,11 @@ function drawBookLabelCard(
 
   // Header
   ctx.fillStyle = '#1e3a8a';
-  ctx.font = '900 18px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.font = '900 18px Arial, Helvetica, sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText(`PERPUSTAKAAN ${namaSekolah.toUpperCase()}`.slice(0, 34), baseW / 2, 30);
   ctx.fillStyle = '#64748b';
-  ctx.font = '600 14px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.font = '600 14px Arial, Helvetica, sans-serif';
   ctx.fillText('Koleksi Terdaftar', baseW / 2, 49);
 
   ctx.strokeStyle = '#cbd5e1';
@@ -910,19 +910,19 @@ function drawBookLabelCard(
 
   ctx.textAlign = 'left';
   ctx.fillStyle = '#1e40af';
-  ctx.font = '900 24px monospace';
+  ctx.font = '900 24px Arial, Helvetica, sans-serif';
   ctx.fillText(item.ddc || '000', 32, 99);
   ctx.fillStyle = '#334155';
-  ctx.font = 'bold 21px monospace';
+  ctx.font = 'bold 21px Arial, Helvetica, sans-serif';
   ctx.fillText(pengarangCode, 32, 126);
   ctx.fillText(titleCode, 32, 151);
 
   ctx.textAlign = 'right';
   ctx.fillStyle = '#1e293b';
-  ctx.font = 'bold 17px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.font = 'bold 17px Arial, Helvetica, sans-serif';
   ctx.fillText((item.lokasiRak || 'Rak Utama').slice(0, 20), baseW - 30, 108);
   ctx.fillStyle = '#065f46';
-  ctx.font = 'bold 17px monospace';
+  ctx.font = 'bold 17px Arial, Helvetica, sans-serif';
   ctx.fillText(`Inv: ${item.barcode}`, baseW - 30, 138);
 
   // Barcode
@@ -941,7 +941,7 @@ function drawBookLabelCard(
 
   ctx.textAlign = 'center';
   ctx.fillStyle = '#334155';
-  ctx.font = '600 16px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.font = '600 16px Arial, Helvetica, sans-serif';
   const shortTitle = item.bukuJudul.length > 36 ? `${item.bukuJudul.slice(0, 35)}…` : item.bukuJudul;
   ctx.fillText(shortTitle, baseW / 2, baseH - 15);
 
@@ -976,7 +976,7 @@ function drawBarcodeOnlyCard(
   ctx.stroke();
 
   ctx.fillStyle = '#1e3a8a';
-  ctx.font = '900 18px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.font = '900 18px Arial, Helvetica, sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText(`PERPUSTAKAAN ${namaSekolah.toUpperCase()}`.slice(0, 32), baseW / 2, 30);
 
@@ -986,7 +986,7 @@ function drawBarcodeOnlyCard(
   ctx.drawImage(bcCanvas, (baseW - bcW) / 2, 42, bcW, bcH);
 
   ctx.fillStyle = '#475569';
-  ctx.font = '600 16px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.font = '600 16px Arial, Helvetica, sans-serif';
   const shortTitle = item.bukuJudul.length > 34 ? `${item.bukuJudul.slice(0, 33)}…` : item.bukuJudul;
   ctx.fillText(shortTitle, baseW / 2, baseH - 16);
 
@@ -1030,15 +1030,15 @@ function drawKartuInventarisCard(
 
   ctx.fillStyle = '#020617';
   ctx.textAlign = 'center';
-  ctx.font = '900 32px Georgia, "Times New Roman", serif';
+  ctx.font = '900 32px Arial, Helvetica, sans-serif';
   ctx.fillText(opts.namaSekolah.toUpperCase(), baseW / 2, cy);
   cy += 36;
-  ctx.font = '900 30px Georgia, "Times New Roman", serif';
+  ctx.font = '900 30px Arial, Helvetica, sans-serif';
   ctx.fillText('PERPUSTAKAAN', baseW / 2, cy);
 
   cy += 42;
   ctx.textAlign = 'left';
-  ctx.font = 'bold 21px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.font = 'bold 21px Arial, Helvetica, sans-serif';
 
   const drawDottedField = (
     label: string,
@@ -1049,13 +1049,13 @@ function drawKartuInventarisCard(
     labelW: number
   ) => {
     if (label) {
-      ctx.font = 'bold 20px "Plus Jakarta Sans", Arial, sans-serif';
+      ctx.font = 'bold 20px Arial, Helvetica, sans-serif';
       ctx.fillText(label, fx, fy);
       ctx.fillText(':', fx + labelW, fy);
     }
     const lineStart = fx + labelW + 14;
     const lineEnd = fx + fw;
-    ctx.font = '600 20px "Plus Jakarta Sans", Arial, sans-serif';
+    ctx.font = '600 20px Arial, Helvetica, sans-serif';
     if (!opts.isBlank && val) {
       ctx.fillText(val.slice(0, Math.floor((lineEnd - lineStart) / 10.5)), lineStart + 4, fy - 2);
     }
@@ -1124,11 +1124,11 @@ function drawKartuInventarisCard(
 
   ctx.fillStyle = '#020617';
   ctx.textAlign = 'center';
-  ctx.font = 'bold 20px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.font = 'bold 20px Arial, Helvetica, sans-serif';
   ctx.fillText('Nama', (x0 + x1) / 2, tableTop + 44);
   ctx.fillText('Tanggal', (x1 + x3) / 2, tableTop + 26);
   ctx.fillText('Paraf', (x3 + x4) / 2, tableTop + 44);
-  ctx.font = 'bold 18px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.font = 'bold 18px Arial, Helvetica, sans-serif';
   ctx.fillText('Pinjam', (x1 + x2) / 2, tableTop + hdrH1 + 24);
   ctx.fillText('Kembali', (x2 + x3) / 2, tableTop + hdrH1 + 24);
 

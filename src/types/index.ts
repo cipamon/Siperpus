@@ -306,6 +306,7 @@ export interface RequestBuku {
   penerbit?: string;
   isbn?: string;
   kategoriUsulan?: string;
+  coverUrl?: string;
   alasanUsulan: string;
   namaPengusul: string;
   identitasPengusul: string; // NIS / NIP / No. Anggota / Umum

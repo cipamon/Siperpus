@@ -71,12 +71,17 @@
   html, body {
     background: #ffffff !important;
     color: #000000 !important;
+    font-family: Arial, Helvetica, sans-serif !important;
     margin: 0 !important;
     padding: 0 !important;
     width: 100% !important;
     height: auto !important;
     min-height: auto !important;
     overflow: visible !important;
+  }
+
+  body, body * {
+    font-family: Arial, Helvetica, sans-serif !important;
   }
 
   /* Reset outer application containers */
@@ -120,6 +125,37 @@
     border: none !important;
     box-shadow: none !important;
     position: relative !important;
+  }
+
+  /* Prevent scrollable/clipped table wrappers from hiding rows or columns when printing all data */
+  .overflow-x-auto,
+  .overflow-y-auto,
+  .overflow-hidden,
+  .overflow-auto {
+    overflow: visible !important;
+    max-height: none !important;
+    height: auto !important;
+  }
+
+  table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+  thead {
+    display: table-header-group;
+  }
+  tbody {
+    display: table-row-group;
+  }
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  td, th {
+    word-break: break-word;
+    overflow-wrap: anywhere;
   }
 
   /* Page break utilities */

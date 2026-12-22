@@ -11,19 +11,21 @@ import {
   ArrowLeftRight,
   BookOpen,
   UserCheck,
+  BarChart3,
   Menu,
 } from 'lucide-react';
 import { User, UserRole } from './types';
+import { ADMIN_TAB_TITLES, canAccessAdminTab } from './utils/permissions';
 
-// Keep public landing view static for instant First Contentful Paint
+// Keep public landing view & core admin navigation shell static to prevent stale chunk failures
 import { PortalPublikView } from './views/PortalPublikView';
+import { Sidebar } from './components/Sidebar';
+import { Topbar } from './components/Topbar';
+import { LoginView } from './views/LoginView';
 
 // Resilient code-split lazy shell & views (automatic retry on transient chunk errors)
-const Sidebar = lazyNamed(() => import('./components/Sidebar'), 'Sidebar');
-const Topbar = lazyNamed(() => import('./components/Topbar'), 'Topbar');
 const ChangePasswordModal = lazyNamed(() => import('./components/ChangePasswordModal'), 'ChangePasswordModal');
 const VoiceNotificationCenter = lazyNamed(() => import('./components/VoiceNotificationCenter'), 'VoiceNotificationCenter');
-const LoginView = lazyNamed(() => import('./views/LoginView'), 'LoginView');
 const LayananMandiriView = lazyNamed(() => import('./views/LayananMandiriView'), 'LayananMandiriView');
 const DashboardView = lazyNamed(() => import('./views/DashboardView'), 'DashboardView');
 const KoleksiView = lazyNamed(() => import('./views/KoleksiView'), 'KoleksiView');
@@ -170,17 +172,16 @@ export default function App() {
   const currentUser = dbState.currentUser;
   const userRole = currentUser?.role || 'PETUGAS';
 
-  // Role Permissions Guard for routes/tabs
+  // Role Permissions Guard for routes/tabs (synchronized with Sidebar & permissions.ts)
   useEffect(() => {
-    if (userRole === 'PETUGAS') {
-      // Petugas (Librarian) has access to book management, member management, circulation, reporting, and visits.
-      // Settings (pengaturan, pengguna, logs, import-export, gas-code) are strictly Admin-only.
-      const settingsTabs: NavItemKey[] = ['pengaturan', 'pengguna', 'logs', 'import-export', 'gas-code'];
-      if (settingsTabs.includes(currentTab)) {
-        setCurrentTab('dashboard');
-      }
+    if (
+      !canAccessAdminTab(userRole, currentTab, {
+        ruangBacaAktif: dbState.settings?.ruangBacaAktif !== false,
+      })
+    ) {
+      setCurrentTab('dashboard');
     }
-  }, [userRole, currentTab]);
+  }, [userRole, currentTab, dbState.settings?.ruangBacaAktif]);
 
   // Role Switcher
   const handleSwitchUserRole = (targetRole: UserRole) => {
@@ -193,26 +194,7 @@ export default function App() {
     setAppMode('public');
   };
 
-  const pageTitles: Record<NavItemKey, string> = {
-    dashboard: 'Dashboard Statistik Perpustakaan',
-    koleksi: 'Koleksi Buku & Eksemplar Fisik',
-    anggota: 'Data Anggota Perpustakaan',
-    sirkulasi: 'Sirkulasi (Peminjaman & Pengembalian)',
-    'chat-admin': 'Pusat Layanan Chat & Pesan Pemustaka',
-    kunjungan: 'Presensi Kunjungan Pemustaka',
-    'ruang-baca': 'Manajemen & Pengaturan Ruang Baca Virtual',
-    'request-buku': 'Manajemen Request & Usulan Buku Pemustaka',
-    'stock-opname': 'Stock Opname & Inventarisasi Barcode Koleksi',
-    'bebas-pustaka': 'Cetak Surat Keterangan Bebas Pustaka Resmi',
-    barcode: 'Pencetakan Barcode & Label Buku',
-    'kartu-anggota': 'Pencetakan Kartu Tanda Anggota',
-    laporan: 'Laporan Sirkulasi & Statistik',
-    'import-export': 'Import & Backup Data',
-    pengaturan: 'Pengaturan Perpustakaan',
-    pengguna: 'Kelola Akun & Hak Akses',
-    logs: 'Log Aktivitas Sistem',
-    'gas-code': 'Cek Database Google Cloud & Penjelajah Tabel Live',
-  };
+  const pageTitles: Record<NavItemKey, string> = ADMIN_TAB_TITLES;
 
   // 1. PUBLIC PORTAL (Accessible by everyone)
   if (appMode === 'public') {
@@ -469,8 +451,16 @@ export default function App() {
             { key: 'dashboard' as NavItemKey, label: 'Beranda', icon: LayoutDashboard },
             { key: 'sirkulasi' as NavItemKey, label: 'Sirkulasi', icon: ArrowLeftRight },
             { key: 'koleksi' as NavItemKey, label: 'Koleksi', icon: BookOpen },
+            { key: 'laporan' as NavItemKey, label: 'Laporan', icon: BarChart3 },
             { key: 'kunjungan' as NavItemKey, label: 'Kunjungan', icon: UserCheck },
-          ].map((item) => {
+          ]
+            .filter((item) =>
+              canAccessAdminTab(userRole, item.key, {
+                ruangBacaAktif: dbState.settings?.ruangBacaAktif !== false,
+              })
+            )
+            .slice(0, 4)
+            .map((item) => {
             const Icon = item.icon;
             const active = currentTab === item.key;
             return (

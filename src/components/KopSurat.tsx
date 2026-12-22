@@ -109,7 +109,7 @@ export const LogoKabupatenKudus: React.FC<{ className?: string; size?: number }>
       textAnchor="middle"
       fill="#0F172A"
       fontSize="6"
-      fontFamily="system-ui, -apple-system, sans-serif"
+      fontFamily="Arial, Helvetica, sans-serif"
       fontWeight="900"
       letterSpacing="1.2"
     >
@@ -179,7 +179,7 @@ export const LogoProvinsiJawaTengah: React.FC<{ className?: string; size?: numbe
       textAnchor="middle"
       fill="#0F172A"
       fontSize="6.2"
-      fontFamily="sans-serif"
+      fontFamily="Arial, Helvetica, sans-serif"
       fontWeight="900"
       letterSpacing="0.8"
     >
@@ -248,7 +248,7 @@ export const LogoSmasaKudus: React.FC<{ className?: string; size?: number }> = (
       textAnchor="middle"
       fill="#881337"
       fontSize="16"
-      fontFamily="system-ui, -apple-system, sans-serif"
+      fontFamily="Arial, Helvetica, sans-serif"
       fontWeight="900"
       letterSpacing="1"
     >
@@ -285,7 +285,7 @@ export const LogoSmasaKudus: React.FC<{ className?: string; size?: number }> = (
       textAnchor="middle"
       fill="#F8FAFC"
       fontSize="8.5"
-      fontFamily="system-ui, -apple-system, sans-serif"
+      fontFamily="Arial, Helvetica, sans-serif"
       fontWeight="bold"
       letterSpacing="1.2"
     >
@@ -297,7 +297,7 @@ export const LogoSmasaKudus: React.FC<{ className?: string; size?: number }> = (
       textAnchor="middle"
       fill="#FACC15"
       fontSize="12.5"
-      fontFamily="system-ui, -apple-system, sans-serif"
+      fontFamily="Arial, Helvetica, sans-serif"
       fontWeight="900"
       letterSpacing="2"
     >
@@ -408,14 +408,10 @@ export const KopSurat: React.FC<KopSuratProps> = ({
           className={`flex-1 text-center tracking-normal px-1 ${
             formalSerif ? 'leading-snug' : 'font-sans leading-tight'
           }`}
-          style={
-            formalSerif
-              ? {
-                  fontFamily: '"Times New Roman", Tinos, "Liberation Serif", Times, serif',
-                  fontVariantNumeric: 'lining-nums tabular-nums',
-                }
-              : undefined
-          }
+          style={{
+            fontFamily: 'Arial, Helvetica, sans-serif',
+            fontVariantNumeric: 'lining-nums tabular-nums',
+          }}
         >
           {instansiAtas && (
             <h3

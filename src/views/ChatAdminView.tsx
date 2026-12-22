@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { db } from '../services/db';
 import { Anggota, ChatPesan, ChatSession, User as UserType } from '../types';
+import { MemberPhoto } from '../components/MemberPhoto';
 
 interface ChatAdminViewProps {
   currentUser?: UserType | null;
@@ -398,9 +399,30 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
     setSelectedSessionId(targetSessionId);
   };
 
+  const mapRoleToJenis = (role?: string): string => {
+    if (role === 'SISWA') return 'Siswa';
+    if (role === 'GURU') return 'Guru';
+    if (role === 'TENDIK') return 'Tenaga Kependidikan';
+    return 'Umum';
+  };
+
+  const resolveSessionMember = (s?: ChatSession): Anggota | undefined => {
+    if (!s) return undefined;
+    const direct = memberBySessionId.get(s.sessionId);
+    if (direct) return direct;
+    const cleanName = (s.senderName || '').trim().toLowerCase();
+    return members.find(
+      (m) =>
+        (s.senderId && m.id === s.senderId) ||
+        (cleanName && (m.nama || '').trim().toLowerCase() === cleanName)
+    );
+  };
+
   const selectedSession =
     sessions.find((s) => s.sessionId === selectedSessionId) ||
     (draftSession && draftSession.sessionId === selectedSessionId ? draftSession : undefined);
+
+  const selectedMember = resolveSessionMember(selectedSession);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -426,22 +448,33 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
     });
   }, [sessions, roleFilter, kelasFilter, normalizedQuery, memberBySessionId]);
 
-  const filteredMembers = useMemo(() => {
-    return members
+  const { filteredMembers, isClassSearchActive } = useMemo(() => {
+    const qCompact = normalizedQuery.replace(/[\s\-_./]+/g, '');
+    const targetKelas = kelasFilter === 'ALL' ? '' : kelasFilter.trim().toLowerCase();
+    let hasClassMatch = Boolean(targetKelas);
+    const list = members
       .filter((m) => {
+        const classFields = [m.kelas, m.rombel, m.rombelSaatIni]
+          .filter((v): v is string => Boolean(v && v.trim() && v.trim() !== '-'))
+          .map((v) => v.trim().toLowerCase());
         const role = mapJenisToRole(m.jenisAnggota);
         if (roleFilter !== 'ALL' && role !== roleFilter) return false;
-        if (kelasFilter !== 'ALL' && (m.kelas || '').trim() !== kelasFilter) return false;
+        if (targetKelas && !classFields.includes(targetKelas)) return false;
         if (!normalizedQuery) return true;
+        const byClass = classFields.some(
+          (c) => c.includes(normalizedQuery) || (qCompact.length >= 2 && c.replace(/[\s\-_./]+/g, '').includes(qCompact))
+        );
+        if (byClass) hasClassMatch = true;
         return (
           (m.nama || '').toLowerCase().includes(normalizedQuery) ||
           (m.nisNip || '').toLowerCase().includes(normalizedQuery) ||
           (m.nomorAnggota || '').toLowerCase().includes(normalizedQuery) ||
-          (m.kelas || '').toLowerCase().includes(normalizedQuery) ||
+          byClass ||
           (m.jenisAnggota || '').toLowerCase().includes(normalizedQuery)
         );
       })
       .sort((a, b) => (a.nama || '').localeCompare(b.nama || '', 'id-ID'));
+    return { filteredMembers: list, isClassSearchActive: hasClassMatch };
   }, [members, roleFilter, kelasFilter, normalizedQuery]);
 
   const hasActiveFilters = Boolean(normalizedQuery) || roleFilter !== 'ALL' || kelasFilter !== 'ALL';
@@ -654,7 +687,7 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
                 <div className="divide-y divide-slate-100">
                   {filteredSessions.map((s) => {
                     const isSelected = s.sessionId === selectedSessionId;
-                    const linkedMember = memberBySessionId.get(s.sessionId);
+                    const linkedMember = resolveSessionMember(s);
                     return (
                       <button
                         key={s.sessionId}
@@ -670,11 +703,17 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
                         }`}
                       >
                         <div
-                          className={`w-9 h-9 rounded-xl font-bold flex items-center justify-center shrink-0 text-xs ${
-                            isSelected ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-700'
+                          className={`w-9 h-9 rounded-xl overflow-hidden border shrink-0 bg-slate-100 ${
+                            isSelected ? 'border-blue-500 ring-2 ring-blue-200' : 'border-slate-200'
                           }`}
                         >
-                          {s.senderName.charAt(0)}
+                          <MemberPhoto
+                            foto={linkedMember?.foto}
+                            jenisAnggota={linkedMember?.jenisAnggota || mapRoleToJenis(s.senderRole)}
+                            jenisKelamin={linkedMember?.jenisKelamin}
+                            alt={s.senderName}
+                            className="w-full h-full object-cover object-top"
+                          />
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between mb-0.5 gap-1">
@@ -744,7 +783,7 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100">
-                  {filteredMembers.slice(0, memberLimit).map((m) => {
+                  {(isClassSearchActive ? filteredMembers : filteredMembers.slice(0, memberLimit)).map((m) => {
                     const mSessionId = getMemberSessionId(m);
                     const hasSession = sessionMapById.has(mSessionId);
                     const isSelected = selectedSessionId === mSessionId;
@@ -760,13 +799,17 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
                         }`}
                       >
                         <div
-                          className={`w-8 h-8 rounded-lg font-bold flex items-center justify-center shrink-0 text-xs ${
-                            isSelected
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-slate-100 text-slate-700 border border-slate-200'
+                          className={`w-9 h-9 rounded-lg overflow-hidden border shrink-0 bg-slate-100 ${
+                            isSelected ? 'border-blue-500 ring-2 ring-blue-200' : 'border-slate-200'
                           }`}
                         >
-                          {(m.nama || '?').charAt(0).toUpperCase()}
+                          <MemberPhoto
+                            foto={m.foto}
+                            jenisAnggota={m.jenisAnggota}
+                            jenisKelamin={m.jenisKelamin}
+                            alt={m.nama}
+                            className="w-full h-full object-cover object-top"
+                          />
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="text-xs font-semibold text-slate-900 truncate">
@@ -791,7 +834,7 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
                     );
                   })}
 
-                  {filteredMembers.length > memberLimit && (
+                  {!isClassSearchActive && filteredMembers.length > memberLimit && (
                     <div className="p-2.5 bg-slate-50 text-center">
                       <button
                         type="button"
@@ -816,8 +859,15 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
               {/* Active User Header */}
               <div className="px-5 py-3 border-b border-slate-200 bg-white flex items-center justify-between shadow-xs">
                 <div className="flex items-center space-x-3">
-                  <div className="w-10 h-10 rounded-xl bg-blue-600 text-white font-bold flex items-center justify-center text-sm shadow">
-                    {selectedSession.senderName.charAt(0)}
+                  <div className="w-10 h-10 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 shrink-0 shadow-xs">
+                    <MemberPhoto
+                      foto={selectedMember?.foto}
+                      jenisAnggota={selectedMember?.jenisAnggota || mapRoleToJenis(selectedSession.senderRole)}
+                      jenisKelamin={selectedMember?.jenisKelamin}
+                      alt={selectedSession.senderName}
+                      className="w-full h-full object-cover object-top"
+                      loading="eager"
+                    />
                   </div>
                   <div>
                     <div className="flex items-center space-x-2">
@@ -880,8 +930,14 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
                       className={`flex gap-3 ${isAdmin ? 'justify-end' : 'justify-start'}`}
                     >
                       {!isAdmin && (
-                        <div className="w-8 h-8 rounded-xl bg-slate-200 text-slate-700 flex items-center justify-center text-xs font-bold flex-shrink-0 mt-0.5">
-                          {m.senderName.charAt(0)}
+                        <div className="w-8 h-8 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 flex-shrink-0 mt-0.5">
+                          <MemberPhoto
+                            foto={selectedMember?.foto}
+                            jenisAnggota={selectedMember?.jenisAnggota || mapRoleToJenis(m.senderRole)}
+                            jenisKelamin={selectedMember?.jenisKelamin}
+                            alt={m.senderName}
+                            className="w-full h-full object-cover object-top"
+                          />
                         </div>
                       )}
                       <div

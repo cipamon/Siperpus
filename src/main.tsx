@@ -18,6 +18,20 @@ if (import.meta.env.DEV && typeof window !== 'undefined' && 'serviceWorker' in n
     .catch(() => {});
 }
 
+// Automatically recover once if a stale browser tab requests an outdated Vite chunk hash
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', () => {
+    try {
+      const key = 'siperpus_root_chunk_reload_ts';
+      const lastTs = Number(sessionStorage.getItem(key) || '0');
+      if (!Number.isFinite(lastTs) || Date.now() - lastTs > 10000) {
+        sessionStorage.setItem(key, String(Date.now()));
+        window.location.reload();
+      }
+    } catch {}
+  });
+}
+
 interface ErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
@@ -50,7 +64,7 @@ class AppErrorBoundary extends React.Component<
       try {
         const key = 'siperpus_root_chunk_reload_ts';
         const lastTs = Number(sessionStorage.getItem(key) || localStorage.getItem(key) || '0');
-        if (!Number.isFinite(lastTs) || Date.now() - lastTs > 60000) {
+        if (!Number.isFinite(lastTs) || Date.now() - lastTs > 10000) {
           const nowStr = String(Date.now());
           sessionStorage.setItem(key, nowStr);
           try {

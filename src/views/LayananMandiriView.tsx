@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   BookOpen,
   Clock,
@@ -31,7 +31,6 @@ import {
   BellRing,
   LayoutDashboard,
   Palette,
-  Library,
   Bell,
   ArrowRight,
   MapPin,
@@ -45,7 +44,7 @@ import {
 import { DatabaseState, db, formatMasaBerlakuDisplay } from '../services/db';
 import { User, Anggota, Buku, Eksemplar, Peminjaman, PeminjamanItem, UserRole, Settings } from '../types';
 import { BarcodeRenderer } from '../components/BarcodeRenderer';
-import { KartuAnggota, KTA_TEMPLATES } from '../components/KartuAnggota';
+import { ExactMemberCardPreview } from '../components/ExactMemberCardPreview';
 import { QrMemberModal } from '../components/QrMemberModal';
 import { MemberPhotoStudioModal } from '../components/MemberPhotoStudioModal';
 import { BuktiPeminjamanSlip } from '../components/CetakBukti';
@@ -56,6 +55,11 @@ import { ChangePasswordModal } from '../components/ChangePasswordModal';
 import { RuangBacaVirtualSibi } from '../components/RuangBacaVirtualSibi';
 import { FloatingChatButton } from '../components/FloatingChatButton';
 import { MemberPhoto } from '../components/MemberPhoto';
+import {
+  BookRequestCoverField,
+  REQUEST_BUKU_KATEGORI_OPTIONS,
+  REQUEST_BUKU_KATEGORI_LAINNYA,
+} from '../components/BookRequestCoverField';
 import { hasOfficialMemberPhoto } from '../utils/memberPhotoHelper';
 import {
   DASHBOARD_THEMES,
@@ -69,6 +73,7 @@ import {
   printMemberCardsIdentical,
 } from '../utils/printAndDownload';
 import { voiceNotifier } from '../utils/voiceNotifier';
+import { getRoleShortLabel } from '../utils/permissions';
 
 export type MandiriTab =
   | 'dashboard'
@@ -102,12 +107,15 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
 }) => {
   const { anggota, buku, eksemplar, peminjaman, denda, kunjungan, settings } = dbState;
   const isDark = theme.isDark;
+  const ruangBacaAktif = settings?.ruangBacaAktif !== false;
 
   // Active tab state - default to themed Dashboard Pemustaka
   const [activeTab, setActiveTab] = useState<MandiriTab>('dashboard');
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
   const [isDesktopCollapsed, setIsDesktopCollapsed] = useState<boolean>(() => {
     try {
+      const saved = localStorage.getItem('siperpus_sidebar_collapsed');
+      if (saved !== null) return saved === '1' || saved === 'true';
       return localStorage.getItem('siperpus_member_sidebar_collapsed') === 'true';
     } catch {
       return false;
@@ -116,11 +124,17 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
 
+  useEffect(() => {
+    if (!ruangBacaAktif && activeTab === 'ruangbaca') {
+      setActiveTab('dashboard');
+    }
+  }, [ruangBacaAktif, activeTab]);
+
   const toggleDesktopSidebar = () => {
     setIsDesktopCollapsed((prev) => {
       const next = !prev;
       try {
-        localStorage.setItem('siperpus_member_sidebar_collapsed', String(next));
+        localStorage.setItem('siperpus_sidebar_collapsed', next ? '1' : '0');
       } catch {
         // ignore storage errors
       }
@@ -146,13 +160,15 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
   const [mandiriCardSide, setMandiriCardSide] = useState<
     'depan_dan_belakang' | 'depan_saja' | 'belakang_saja'
   >('depan_dan_belakang');
-  const [mandiriCardTemplate, setMandiriCardTemplate] = useState<Settings['ktaTemplate']>(() => {
-    const libraryTemplates: Settings['ktaTemplate'][] = ['klasik', 'modern', 'minimalis', 'emas', 'vertikal'];
-    if (settings.ktaTemplate && libraryTemplates.includes(settings.ktaTemplate)) {
-      return settings.ktaTemplate;
-    }
-    return 'klasik';
-  });
+  const effectiveCardSettings = useMemo<Settings>(
+    () => ({
+      ...settings,
+      ktaTemplate: 'klasik',
+      ktaUkuranKartu: 'cr80',
+      ktaSusunanCetak: 'perpus_depan_belakang',
+    }),
+    [settings]
+  );
 
   // Find linked member record
   const rawFoundMember = anggota.find(
@@ -209,52 +225,61 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
   const durationDays = roleLimits.durationDays;
 
   const roleMeta = useMemo(() => {
+    const filterActions = (
+      actions: {
+        label: string;
+        tab: MandiriTab;
+        icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
+        primary: boolean;
+      }[]
+    ) => (ruangBacaAktif ? actions : actions.filter((a) => a.tab !== 'ruangbaca'));
+
     if (role === 'GURU') {
       return {
         label: 'Guru / Tenaga Pendidik',
-        shortLabel: 'Guru',
+        shortLabel: getRoleShortLabel(role),
         portalTitle: 'Dashboard Layanan Guru',
         idLabel: 'NIP',
         unitLabel: 'Mata Pelajaran / Unit',
         unitFallback: 'Tenaga Pendidik',
         subtitle:
-          'Pantau referensi ajar, pinjaman hingga 5 buku selama 14 hari, Buku Panduan Guru SIBI, dan pengajuan pengadaan koleksi.',
+          `Pantau referensi ajar, pinjaman hingga ${maxBooks} buku selama ${durationDays} hari, Buku Panduan Guru SIBI, dan pengajuan pengadaan koleksi.`,
         entitlementNote:
-          'Sebagai Tenaga Pendidik, Anda berhak meminjam hingga 5 koleksi sekaligus selama 14 hari, mengakses Buku Panduan Guru di Ruang Baca Virtual, serta mengajukan prioritas pengadaan buku referensi.',
+          `Sebagai Tenaga Pendidik, Anda berhak meminjam hingga ${maxBooks} koleksi sekaligus selama ${durationDays} hari, mengakses Buku Panduan Guru di Ruang Baca Virtual, serta mengajukan prioritas pengadaan buku referensi.`,
         recHeading: 'Rekomendasi Referensi & Bahan Ajar',
         recSub: 'Koleksi terbaru untuk mendukung pembelajaran dan literasi kelas',
-        quickActions: [
+        quickActions: filterActions([
           { label: 'Pinjam Mandiri', tab: 'pinjam' as MandiriTab, icon: BarcodeIcon, primary: true },
           { label: 'Ruang Baca Virtual', tab: 'ruangbaca' as MandiriTab, icon: BookOpen, primary: false },
-          { label: 'Request Buku Ajar', tab: 'request' as MandiriTab, icon: MessageSquarePlus, primary: false },
-        ],
+          { label: 'Request / Usulan Buku', tab: 'request' as MandiriTab, icon: MessageSquarePlus, primary: false },
+        ]),
       };
     }
     if (role === 'TENDIK') {
       return {
         label: 'Tenaga Kependidikan',
-        shortLabel: 'Tendik',
+        shortLabel: getRoleShortLabel(role),
         portalTitle: 'Dashboard Layanan Tendik',
         idLabel: 'NIP / ID Pegawai',
         unitLabel: 'Unit / Bagian',
         unitFallback: 'Tata Usaha / Staf Sekolah',
         subtitle:
-          'Akses katalog buku kerja & literasi hingga 4 buku selama 10 hari, perpanjangan mandiri, serta layanan kartu digital.',
+          `Akses katalog buku kerja & literasi hingga ${maxBooks} buku selama ${durationDays} hari, perpanjangan mandiri, serta layanan kartu digital.`,
         entitlementNote:
-          'Sebagai Tenaga Kependidikan, Anda berhak meminjam hingga 4 koleksi selama 10 hari, melakukan perpanjangan mandiri online, serta memanfaatkan koleksi digital Ruang Baca Virtual.',
+          `Sebagai Tenaga Kependidikan, Anda berhak meminjam hingga ${maxBooks} koleksi selama ${durationDays} hari, melakukan perpanjangan mandiri online, serta memanfaatkan koleksi digital Ruang Baca Virtual.`,
         recHeading: 'Rekomendasi Koleksi & Literasi Umum',
         recSub: 'Pilihan buku pengembangan diri, administrasi, dan bacaan populer',
-        quickActions: [
+        quickActions: filterActions([
           { label: 'Pinjam Mandiri', tab: 'pinjam' as MandiriTab, icon: BarcodeIcon, primary: true },
           { label: 'Perpanjangan Buku', tab: 'perpanjang' as MandiriTab, icon: RotateCw, primary: false },
           { label: 'Ruang Baca Virtual', tab: 'ruangbaca' as MandiriTab, icon: BookOpen, primary: false },
-        ],
+        ]),
       };
     }
     if (role === 'TAMU') {
       return {
         label: 'Pemustaka Umum / Tamu',
-        shortLabel: 'Umum',
+        shortLabel: getRoleShortLabel(role),
         portalTitle: 'Dashboard Pemustaka Umum',
         idLabel: 'NIK / Identitas Tamu',
         unitLabel: 'Instansi / Asal',
@@ -262,19 +287,19 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
         subtitle:
           'Jelajahi katalog OPAC sekolah, akses ribuan e-book gratis di Ruang Baca Virtual, dan pantau status kunjungan Anda.',
         entitlementNote:
-          'Pemustaka Umum / Tamu dapat memanfaatkan layanan baca di tempat, meminjam hingga 2 koleksi selama 7 hari sesuai ketentuan keanggotaan, serta mengakses koleksi digital Ruang Baca Virtual.',
+          `Pemustaka Umum / Tamu dapat memanfaatkan layanan baca di tempat, meminjam hingga ${maxBooks} koleksi selama ${durationDays} hari sesuai ketentuan keanggotaan, serta mengakses koleksi digital Ruang Baca Virtual.`,
         recHeading: 'Koleksi Pilihan Perpustakaan',
         recSub: 'Buku populer, sejarah, dan bacaan umum yang tersedia di rak',
-        quickActions: [
-          { label: 'Jelajahi Katalog OPAC', tab: 'koleksi' as MandiriTab, icon: Search, primary: true },
+        quickActions: filterActions([
+          { label: 'Katalog OPAC', tab: 'koleksi' as MandiriTab, icon: Search, primary: true },
           { label: 'Ruang Baca Virtual', tab: 'ruangbaca' as MandiriTab, icon: BookOpen, primary: false },
-          { label: 'Kartu & QR Check-In', tab: 'kartu' as MandiriTab, icon: CreditCard, primary: false },
-        ],
+          { label: 'Cetak Kartu Anggota (KTA)', tab: 'kartu' as MandiriTab, icon: CreditCard, primary: false },
+        ]),
       };
     }
     return {
       label: 'Siswa',
-      shortLabel: 'Siswa',
+      shortLabel: getRoleShortLabel(role),
       portalTitle: 'Dashboard Layanan Siswa',
       idLabel: 'NIS',
       unitLabel: 'Kelas',
@@ -282,16 +307,16 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
       subtitle:
         'Pantau buku pelajaran & literasi yang dipinjam, sisa waktu pengembalian, status bebas pustaka, serta ribuan e-book gratis.',
       entitlementNote:
-        'Sebagai Siswa aktif, Anda berhak meminjam hingga 3 buku selama 7 hari, memperpanjang pinjaman secara mandiri, mengakses Ruang Baca Virtual, dan mencetak Kartu Anggota digital.',
+        `Sebagai Siswa aktif, Anda berhak meminjam hingga ${maxBooks} buku selama ${durationDays} hari, memperpanjang pinjaman secara mandiri, mengakses Ruang Baca Virtual, dan mencetak Kartu Anggota digital.`,
       recHeading: 'Rekomendasi Buku Pelajaran & Fiksi Populer',
       recSub: 'Pilihan koleksi menarik yang tersedia untuk langsung dipinjam',
-      quickActions: [
+      quickActions: filterActions([
         { label: 'Pinjam Mandiri', tab: 'pinjam' as MandiriTab, icon: BarcodeIcon, primary: true },
         { label: 'Ruang Baca Virtual', tab: 'ruangbaca' as MandiriTab, icon: BookOpen, primary: false },
-        { label: 'Kartu Anggota & QR', tab: 'kartu' as MandiriTab, icon: CreditCard, primary: false },
-      ],
+        { label: 'Cetak Kartu Anggota (KTA)', tab: 'kartu' as MandiriTab, icon: CreditCard, primary: false },
+      ]),
     };
-  }, [role]);
+  }, [role, ruangBacaAktif, maxBooks, durationDays]);
 
   const roleLabel = roleMeta.label;
 
@@ -697,6 +722,8 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
   const [userReqPenerbit, setUserReqPenerbit] = useState('');
   const [userReqIsbn, setUserReqIsbn] = useState('');
   const [userReqKategori, setUserReqKategori] = useState('Buku Pelajaran / Kurikulum');
+  const [userReqKategoriCustom, setUserReqKategoriCustom] = useState('');
+  const [userReqCoverUrl, setUserReqCoverUrl] = useState('');
   const [userReqAlasan, setUserReqAlasan] = useState('');
 
   const allBookRequests = dbState.requestBuku || [];
@@ -713,12 +740,17 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
     setErrorMsg('');
     setSuccessMsg('');
     try {
+      const resolvedKategori =
+        userReqKategori === REQUEST_BUKU_KATEGORI_LAINNYA
+          ? userReqKategoriCustom.trim() || 'Lainnya'
+          : userReqKategori;
       const created = db.createBookRequest({
         judulBuku: userReqJudul,
         pengarang: userReqPengarang,
         penerbit: userReqPenerbit,
         isbn: userReqIsbn,
-        kategoriUsulan: userReqKategori,
+        kategoriUsulan: resolvedKategori,
+        coverUrl: userReqCoverUrl,
         alasanUsulan: userReqAlasan,
         namaPengusul: currentMember.nama,
         identitasPengusul: currentMember.nisNip || currentMember.nomorAnggota,
@@ -731,6 +763,8 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
       setUserReqPengarang('');
       setUserReqPenerbit('');
       setUserReqIsbn('');
+      setUserReqKategoriCustom('');
+      setUserReqCoverUrl('');
       setUserReqAlasan('');
       const msg = `Request Buku Berhasil! Usulan buku "${created.judulBuku}" (${created.nomorRequest}) telah dikirim dan langsung tampil di Dashboard Admin & Petugas Perpustakaan.`;
       setSuccessMsg(msg);
@@ -834,18 +868,22 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
     },
     {
       key: 'koleksi',
-      label: 'Koleksi Buku (OPAC)',
+      label: 'Katalog OPAC',
       shortLabel: 'Katalog',
       icon: <Search className="w-[18px] h-[18px]" />,
       group: 'Katalog & Layanan',
     },
-    {
-      key: 'ruangbaca',
-      label: 'Ruang Baca Virtual',
-      shortLabel: 'E-Book',
-      icon: <BookOpen className="w-[18px] h-[18px]" />,
-      badge: 'E-BOOK',
-    },
+    ...(ruangBacaAktif
+      ? [
+          {
+            key: 'ruangbaca' as MandiriTab,
+            label: 'Ruang Baca Virtual',
+            shortLabel: 'E-Book',
+            icon: <BookOpen className="w-[18px] h-[18px]" />,
+            badge: 'E-BOOK',
+          },
+        ]
+      : []),
     {
       key: 'pinjam',
       label: 'Pinjam Mandiri',
@@ -877,7 +915,7 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
     },
     {
       key: 'request',
-      label: 'Request Buku Baru',
+      label: 'Request / Usulan Buku',
       shortLabel: 'Request',
       icon: <MessageSquarePlus className="w-[18px] h-[18px]" />,
       badge: myBookRequests.length > 0 ? myBookRequests.length : undefined,
@@ -891,7 +929,7 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
     },
     {
       key: 'kartu',
-      label: 'Cetak Kartu (KTA)',
+      label: 'Cetak Kartu Anggota (KTA)',
       shortLabel: 'Kartu KTA',
       icon: <CreditCard className="w-[18px] h-[18px]" />,
     },
@@ -1264,18 +1302,6 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
               <div className="hidden lg:flex flex-col items-center gap-2">
                 <button
                   type="button"
-                  onClick={onGoToPublic}
-                  className="w-10 h-10 rounded-xl flex items-center justify-center text-white cursor-pointer transition-transform hover:scale-105"
-                  style={{
-                    background: theme.gradientHero,
-                    boxShadow: theme.kpiOrbs[0].shadow,
-                  }}
-                  title="Buka Portal Publik OPAC"
-                >
-                  <ExternalLink className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
                   onClick={onLogout}
                   className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer border ${
                     isDark
@@ -1290,32 +1316,6 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
             ) : null}
 
             <div className={isDesktopCollapsed ? 'lg:hidden space-y-2' : 'space-y-2'}>
-              <div
-                className="rounded-2xl p-3 text-white relative overflow-hidden"
-                style={{
-                  background: theme.gradientHero,
-                  boxShadow: theme.kpiOrbs[0].shadow,
-                }}
-              >
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="w-6 h-6 rounded-lg bg-white/20 flex items-center justify-center">
-                    <Library className="w-3.5 h-3.5 text-white" />
-                  </span>
-                  <span className="text-[13px] font-extrabold tracking-tight">Portal Publik OPAC</span>
-                </div>
-                <p className="text-[11px] text-white/85 leading-snug mb-2.5">
-                  Katalog online, ruang baca digital &amp; buku tamu.
-                </p>
-                <button
-                  type="button"
-                  onClick={onGoToPublic}
-                  className="btn-3d w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-white text-slate-900 text-xs font-bold cursor-pointer whitespace-nowrap"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" style={{ color: theme.primary }} />
-                  <span>Buka Portal</span>
-                </button>
-              </div>
-
               <div className="flex items-center gap-2">
                 <div
                   style={{
@@ -1507,6 +1507,22 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                   </>
                 )}
               </div>
+
+              {/* Portal Publik */}
+              <button
+                type="button"
+                onClick={onGoToPublic}
+                style={{
+                  background: theme.cardBg,
+                  borderColor: theme.cardBorder,
+                  color: theme.textPrimary,
+                }}
+                className="hidden sm:inline-flex btn-3d items-center gap-1.5 min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap"
+                title="Buka Portal Publik Perpustakaan"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-blue-600" />
+                <span className="hidden lg:inline">Portal Publik</span>
+              </button>
 
               {/* Ganti Password */}
               <button
@@ -2011,18 +2027,20 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                             >
                               Cari Buku di Katalog
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleSelectTab('ruangbaca')}
-                              style={{
-                                background: theme.cardBg,
-                                borderColor: theme.cardBorder,
-                                color: theme.textPrimary,
-                              }}
-                              className="px-3.5 py-2 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap"
-                            >
-                              Buka Ruang Baca Virtual
-                            </button>
+                            {ruangBacaAktif && (
+                              <button
+                                type="button"
+                                onClick={() => handleSelectTab('ruangbaca')}
+                                style={{
+                                  background: theme.cardBg,
+                                  borderColor: theme.cardBorder,
+                                  color: theme.textPrimary,
+                                }}
+                                className="px-3.5 py-2 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap"
+                              >
+                                Buka Ruang Baca Virtual
+                              </button>
+                            )}
                           </div>
                         </div>
                       ) : (
@@ -2526,7 +2544,7 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
         {/* ----------------------------------------------------------------- */}
         {/* TAB: RUANG BACA VIRTUAL (SIBI KEMENDIKDASMEN)                     */}
         {/* ----------------------------------------------------------------- */}
-        {activeTab === 'ruangbaca' && (
+        {activeTab === 'ruangbaca' && ruangBacaAktif && (
           <div key="tab-ruangbaca" className="catalog-enter-from-right">
             <RuangBacaVirtualSibi
               settings={settings}
@@ -3460,14 +3478,25 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                       onChange={(e) => setUserReqKategori(e.target.value)}
                       className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl font-semibold text-slate-800 focus:outline-blue-500"
                     >
-                      <option value="Buku Pelajaran / Kurikulum">Buku Pelajaran / Kurikulum</option>
-                      <option value="Persiapan Olimpiade / SNBT">Persiapan Olimpiade / SNBT</option>
-                      <option value="Fiksi / Novel & Sastra">Fiksi / Novel & Sastra</option>
-                      <option value="Sains & Teknologi Terapan">Sains & Teknologi Terapan</option>
-                      <option value="Referensi / Ensiklopedia">Referensi / Ensiklopedia</option>
-                      <option value="Pengembangan Diri & Motivasi">Pengembangan Diri & Motivasi</option>
-                      <option value="Sejarah, Budaya & Agama">Sejarah, Budaya & Agama</option>
+                      {REQUEST_BUKU_KATEGORI_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                      <option value={REQUEST_BUKU_KATEGORI_LAINNYA}>
+                        Lainnya (ketik sendiri)
+                      </option>
                     </select>
+                    {userReqKategori === REQUEST_BUKU_KATEGORI_LAINNYA && (
+                      <input
+                        type="text"
+                        required
+                        value={userReqKategoriCustom}
+                        onChange={(e) => setUserReqKategoriCustom(e.target.value)}
+                        placeholder="Ketik kategori buku sendiri..."
+                        className="mt-2 w-full px-3.5 py-2 bg-white border border-blue-400 rounded-xl text-slate-900 focus:outline-blue-500"
+                      />
+                    )}
                   </div>
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">
@@ -3482,6 +3511,11 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                     />
                   </div>
                 </div>
+
+                <BookRequestCoverField
+                  value={userReqCoverUrl}
+                  onChange={setUserReqCoverUrl}
+                />
 
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
@@ -3540,35 +3574,45 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                     return (
                       <div
                         key={r.id}
-                        className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-xs"
+                        className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs flex items-start gap-3"
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <span className="font-mono text-[10px] text-slate-400 font-bold">
-                              {r.nomorRequest} • {r.createdAt.split('T')[0]}
-                            </span>
-                            <h4 className="font-extrabold text-slate-900 text-sm leading-snug">
-                              {r.judulBuku}
-                            </h4>
-                          </div>
-                          <span
-                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 ${badgeStyle}`}
-                          >
-                            {r.status.replace('_', ' ')}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-600">
-                          Pengarang: <strong>{r.pengarang || '-'}</strong> • Penerbit: <strong>{r.penerbit || '-'}</strong>
-                        </div>
-                        <div className="text-[11px] text-slate-600 italic">
-                          "{r.alasanUsulan}"
-                        </div>
-                        {r.catatanPetugas && (
-                          <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-[11px] text-blue-900">
-                            <strong>Tanggapan Admin / Petugas ({r.ditindaklanjutiOleh || 'Petugas'}):</strong>{' '}
-                            {r.catatanPetugas}
-                          </div>
+                        {r.coverUrl && (
+                          <img
+                            src={r.coverUrl}
+                            alt={r.judulBuku}
+                            className="w-12 h-16 rounded-lg object-cover border border-slate-200 shrink-0 bg-white"
+                            referrerPolicy="no-referrer"
+                          />
                         )}
+                        <div className="flex-1 min-w-0 space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <span className="font-mono text-[10px] text-slate-400 font-bold">
+                                {r.nomorRequest} • {r.createdAt.split('T')[0]}
+                              </span>
+                              <h4 className="font-extrabold text-slate-900 text-sm leading-snug">
+                                {r.judulBuku}
+                              </h4>
+                            </div>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 ${badgeStyle}`}
+                            >
+                              {r.status.replace('_', ' ')}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-600">
+                            Pengarang: <strong>{r.pengarang || '-'}</strong> • Penerbit: <strong>{r.penerbit || '-'}</strong>
+                          </div>
+                          <div className="text-[11px] text-slate-600 italic">
+                            "{r.alasanUsulan}"
+                          </div>
+                          {r.catatanPetugas && (
+                            <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-[11px] text-blue-900">
+                              <strong>Tanggapan Admin / Petugas ({r.ditindaklanjutiOleh || 'Petugas'}):</strong>{' '}
+                              {r.catatanPetugas}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     );
                   })
@@ -3836,13 +3880,9 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                   onClick={() =>
                     downloadMemberCardPng(
                       currentMember,
-                      {
-                        ...settings,
-                        ktaTemplate: mandiriCardTemplate,
-                        ktaSusunanCetak: mandiriCardSide === 'depan_dan_belakang' ? 'perpus_depan_belakang' : 'depan_saja',
-                      },
+                      effectiveCardSettings,
                       mandiriCardSide !== 'depan_saja',
-                      mandiriCardTemplate,
+                      'klasik',
                       { onlyBack: mandiriCardSide === 'belakang_saja' }
                     )
                   }
@@ -3857,14 +3897,10 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                   onClick={() =>
                     printMemberCardsIdentical(
                       [currentMember],
-                      {
-                        ...settings,
-                        ktaTemplate: mandiriCardTemplate,
-                        ktaSusunanCetak: mandiriCardSide === 'depan_dan_belakang' ? 'perpus_depan_belakang' : 'depan_saja',
-                      },
+                      effectiveCardSettings,
                       mandiriCardSide !== 'depan_saja',
                       `Kartu_Anggota_Perpustakaan_${currentMember.nomorAnggota}_${currentMember.nama}`,
-                      mandiriCardTemplate,
+                      'klasik',
                       { onlyBack: mandiriCardSide === 'belakang_saja' }
                     )
                   }
@@ -3928,46 +3964,23 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
                 </button>
               </div>
 
-              {/* Pilihan Desain Kartu Perpustakaan (Hanya Desain Perpustakaan Resmi) */}
-              <div className="pt-3 border-t border-slate-200">
-                <div className="text-[11px] font-bold text-slate-600 mb-2">
-                  Pilih Desain / Tema Kartu Anggota Perpustakaan:
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {KTA_TEMPLATES.filter((tpl) =>
-                    ['klasik', 'modern', 'minimalis', 'emas', 'vertikal'].includes(tpl.id)
-                  ).map((tpl) => {
-                    const active = mandiriCardTemplate === tpl.id;
-                    return (
-                      <button
-                        key={tpl.id}
-                        type="button"
-                        onClick={() => setMandiriCardTemplate(tpl.id)}
-                        className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
-                          active
-                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                            : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
-                        }`}
-                        title={tpl.desc}
-                      >
-                        {tpl.label}
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="pt-2.5 border-t border-slate-200 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Desain, warna, logo, tata letak QR/biodata, tanda tangan, dan tata tertib mengikuti{' '}
+                  <strong className="text-slate-800">format resmi dari Admin Perpustakaan</strong> secara otomatis.
+                </span>
+                <span className="font-mono font-bold text-blue-700">
+                  Klasik · Standar CR-80
+                </span>
               </div>
             </div>
 
-            <div id="printable-area" className="flex justify-center py-6 print:p-0 print:m-0 print:w-full">
-              <KartuAnggota
+            <div id="printable-area" className="flex justify-center py-6 overflow-x-auto print:p-0 print:m-0 print:w-full">
+              <ExactMemberCardPreview
                 anggota={currentMember}
-                settings={{
-                  ...settings,
-                  ktaTemplate: mandiriCardTemplate,
-                  ktaSusunanCetak: mandiriCardSide === 'depan_dan_belakang' ? 'perpus_depan_belakang' : 'depan_saja',
-                }}
-                showFront={mandiriCardSide !== 'belakang_saja'}
+                settings={effectiveCardSettings}
                 showBack={mandiriCardSide !== 'depan_saja'}
+                onlyBack={mandiriCardSide === 'belakang_saja'}
                 onClickQr={() => setShowQrPassModal(true)}
                 onClickPhoto={() => setShowPhotoStudioModal(true)}
               />
@@ -4028,7 +4041,9 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
           {[
             { key: 'dashboard' as MandiriTab, label: 'Beranda', icon: LayoutDashboard },
             { key: 'koleksi' as MandiriTab, label: 'Katalog', icon: Search },
-            { key: 'ruangbaca' as MandiriTab, label: 'E-Book', icon: BookOpen },
+            ruangBacaAktif
+              ? { key: 'ruangbaca' as MandiriTab, label: 'E-Book', icon: BookOpen }
+              : { key: 'perpanjang' as MandiriTab, label: 'Perpanjang', icon: RotateCw },
             { key: 'pinjam' as MandiriTab, label: 'Pinjam', icon: BarcodeIcon },
           ].map((item) => {
             const Icon = item.icon;

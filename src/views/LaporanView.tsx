@@ -947,50 +947,98 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
     reportTitle = 'Laporan Peringkat Anggota Teraktif Membaca (Leaderboard Literasi)';
     reportColumns = ['Peringkat', 'No. KTA', 'NIS/NIP', 'Nama Pemustaka', 'Kategori', 'Kelas / Unit', 'Total Buku Dipinjam', 'Frekuensi Kunjungan'];
 
-    // Group loans by member
-    const mapCount: Record<string, { count: number; visits: number }> = {};
+    // Group loans and visits using safe member index so unmatched/guest or nomorAnggota-matched records are never dropped
+    const memberIndex = buildVisitMemberIndex(anggota);
+    const mapCount = new Map<
+      string,
+      {
+        member?: Anggota;
+        nama: string;
+        nomorAnggota: string;
+        nisNip: string;
+        kategori: string;
+        kelasUnit: string;
+        count: number;
+        visits: number;
+      }
+    >();
+
+    const upsertActive = (
+      key: string,
+      nama: string,
+      member?: Anggota,
+      fallbackJenis?: string,
+      fallbackKelas?: string,
+      fallbackCode?: string
+    ) => {
+      const existing = mapCount.get(key);
+      if (existing) {
+        if (existing.kelasUnit === '-' && fallbackKelas && fallbackKelas.trim()) {
+          existing.kelasUnit = fallbackKelas.trim();
+        }
+        return existing;
+      }
+      const resolvedKelas = (member?.kelas || member?.rombel || fallbackKelas || '').trim() || '-';
+      const created = {
+        member,
+        nama: member?.nama || nama || '-',
+        nomorAnggota: member?.nomorAnggota || fallbackCode || '-',
+        nisNip: member?.nisNip || member?.nisn || '-',
+        kategori: normalizePemustakaCategory(member?.jenisAnggota || fallbackJenis, resolvedKelas),
+        kelasUnit: resolvedKelas,
+        count: 0,
+        visits: 0,
+      };
+      mapCount.set(key, created);
+      return created;
+    };
+
     peminjaman
       .filter((p) => (!startDate || p.tanggalPinjam >= startDate) && (!endDate || p.tanggalPinjam <= endDate))
       .forEach((p) => {
-        if (!mapCount[p.anggotaId]) mapCount[p.anggotaId] = { count: 0, visits: 0 };
-        mapCount[p.anggotaId].count += p.jumlahBuku;
+        const cleanName = (p.namaAnggota || '').trim();
+        const m = resolveVisitMemberSafely(memberIndex, {
+          anggotaId: p.anggotaId,
+          nomorAnggota: p.nomorAnggota,
+          nama: cleanName,
+        });
+        const key = m ? `m:${m.id}` : `n:${(p.anggotaId || cleanName || 'anggota').toLowerCase()}`;
+        const entry = upsertActive(key, cleanName || 'Anggota', m, undefined, p.kelas, p.nomorAnggota);
+        entry.count += p.jumlahBuku || (Array.isArray(p.items) ? p.items.length : 1);
       });
 
     activeKunjungan
       .filter((k) => (!startDate || (k.tanggal && k.tanggal >= startDate)) && (!endDate || (k.tanggal && k.tanggal <= endDate)))
       .forEach((k) => {
-        if (k.anggotaId) {
-          if (!mapCount[k.anggotaId]) mapCount[k.anggotaId] = { count: 0, visits: 0 };
-          mapCount[k.anggotaId].visits += 1;
-        }
+        const cleanName = (k.nama || '').trim();
+        if (!cleanName && !k.anggotaId) return;
+        const m = resolveVisitMemberSafely(memberIndex, {
+          anggotaId: k.anggotaId,
+          nomorAnggota: k.nomorAnggota,
+          nama: cleanName,
+        });
+        const key = m ? `m:${m.id}` : `n:${(k.anggotaId || cleanName).toLowerCase()}`;
+        const entry = upsertActive(key, cleanName || 'Pengunjung', m, k.jenisPengunjung, k.kelas, k.nomorAnggota);
+        entry.visits += 1;
       });
 
-    const sortedMembers = Object.entries(mapCount)
-      .map(([id, info]) => {
-        const m = anggota.find((a) => a.id === id);
-        return {
-          id,
-          member: m,
-          count: info.count,
-          visits: info.visits,
-        };
-      })
-      .filter((item) => Boolean(item.member))
-      .sort((a, b) => b.count - a.count || b.visits - a.visits);
+    const sortedMembers = Array.from(mapCount.values()).sort(
+      (a, b) => b.count - a.count || b.visits - a.visits || a.nama.localeCompare(b.nama, 'id')
+    );
 
     summaryBadges = [
-      { label: 'Anggota Aktif Literasi', value: `${sortedMembers.length} Orang` },
-      { label: 'Peringkat #1 Terbanyak', value: sortedMembers[0]?.member?.nama || '-', color: 'text-amber-600' },
+      { label: 'Pemustaka Aktif Literasi', value: `${sortedMembers.length} Orang` },
+      { label: 'Peringkat #1 Terbanyak', value: sortedMembers[0]?.nama || '-', color: 'text-amber-600' },
       { label: 'Total Sirkulasi Terbanyak', value: sortedMembers[0] ? `${sortedMembers[0].count} Buku` : '-' },
     ];
 
     reportData = sortedMembers.map((item, idx) => [
       `#${idx + 1}`,
-      item.member?.nomorAnggota || '-',
-      item.member?.nisNip || '-',
-      item.member?.nama || '-',
-      item.member?.jenisAnggota || '-',
-      item.member?.kelas || '-',
+      item.nomorAnggota,
+      item.nisNip,
+      item.nama,
+      item.kategori,
+      item.kelasUnit,
       `${item.count} buku`,
       `${item.visits} kali`,
     ]);
@@ -1025,7 +1073,15 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
     const mostPopular = sortedBooks[0];
 
     summaryBadges = [
-      { label: 'Buku Paling Populer', value: mostPopular?.book.judul.slice(0, 24) + '...' || '-', color: 'text-amber-600' },
+      {
+        label: 'Buku Paling Populer',
+        value: mostPopular?.book.judul
+          ? mostPopular.book.judul.length > 24
+            ? `${mostPopular.book.judul.slice(0, 24)}...`
+            : mostPopular.book.judul
+          : '-',
+        color: 'text-amber-600',
+      },
       { label: 'Rekor Peminjaman Judul #1', value: `${mostPopular?.borrowCount || 0} Kali Peminjaman` },
       { label: 'Jumlah Judul Terpinjam', value: `${sortedBooks.filter((s) => s.borrowCount > 0).length} Judul` },
     ];
@@ -1163,6 +1219,55 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
     reportType === 'teraktif' ||
     reportType === 'rekap_eksekutif' ||
     reportType === 'pemustaka_teraktif_kategori';
+
+  const isDateFilteredReport =
+    reportType === 'peminjaman' ||
+    reportType === 'pengembalian' ||
+    reportType === 'denda' ||
+    reportType === 'kunjungan' ||
+    reportType === 'teraktif' ||
+    reportType === 'buku_terfavorit' ||
+    reportType === 'rekap_eksekutif' ||
+    reportType === 'pemustaka_teraktif_kategori';
+
+  const rawTotalForReport: number | null =
+    reportType === 'peminjaman'
+      ? peminjaman.length
+      : reportType === 'pengembalian'
+      ? pengembalian.length
+      : reportType === 'denda'
+      ? denda.length
+      : reportType === 'kunjungan'
+      ? allMergedKunjungan.length
+      : reportType === 'koleksi'
+      ? buku.length
+      : reportType === 'kondisi_buku'
+      ? eksemplar.length
+      : reportType === 'pemustaka_teraktif_kategori'
+      ? pemustakaTeraktifData.allRanked.length
+      : null;
+
+  const hasRestrictiveFilter =
+    (isDateFilteredReport && periodPreset !== 'semua') ||
+    (reportType === 'kunjungan' && subFilter !== 'ALL') ||
+    (reportType === 'koleksi' && subFilter !== 'ALL') ||
+    (reportType === 'kondisi_buku' && subFilter !== 'ALL') ||
+    (reportType === 'pemustaka_teraktif_kategori' &&
+      (!isAllReaderCategories ||
+        pemustakaTeraktifData.effectiveKelas !== 'ALL' ||
+        activeReaderLimit !== 'ALL')) ||
+    (isVisitRelatedReport && embedded.embedVisits.length > 0 && visitSourceMode !== 'semua');
+
+  const handleShowAllData = () => {
+    applyPreset('semua');
+    setSubFilter('ALL');
+    setSelectedReaderCategories([]);
+    setActiveReaderKelas('ALL');
+    setActiveReaderLimit('ALL');
+    if (isVisitRelatedReport && visitSourceMode !== 'semua') {
+      handleSelectVisitSource('semua');
+    }
+  };
 
   // --- Export Excel (.xlsx) ---
   const handleExportExcel = () => {
@@ -1681,16 +1786,49 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                   <input
                     type="number"
                     min={1}
-                    max={500}
                     value={customReaderTopN}
                     onChange={(e) => setCustomReaderTopN(Math.max(1, Number(e.target.value) || 1))}
                     aria-label="Jumlah Top kustom"
-                    className="w-16 px-2 py-1.5 border border-slate-300 rounded-lg text-xs font-mono tabular-nums bg-white"
+                    className="w-20 px-2 py-1.5 border border-slate-300 rounded-lg text-xs font-mono tabular-nums bg-white"
                   />
                 )}
               </div>
             </div>
           )}
+
+          {/* Ringkasan Cakupan Data & Tombol Satu Klik Tampilkan Semua */}
+          <div className="w-full pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600 font-medium">
+              {rawTotalForReport !== null && reportData.length < rawTotalForReport ? (
+                <>
+                  Menampilkan <strong className="text-slate-900">{reportData.length}</strong> dari{' '}
+                  <strong className="text-slate-900">{rawTotalForReport}</strong> total data yang tersedia
+                </>
+              ) : (
+                <>
+                  Menampilkan seluruh <strong className="text-slate-900">{reportData.length}</strong> baris data
+                </>
+              )}
+              {reportType === 'pemustaka_teraktif_kategori' &&
+                activeReaderLimit !== 'ALL' &&
+                pemustakaTeraktifData.totalMatchedBeforeLimit > reportData.length && (
+                  <span className="text-amber-700 font-semibold">
+                    {' '}
+                    (dibatasi Top {activeReaderLimit === 'CUSTOM' ? customReaderTopN : activeReaderLimit} dari{' '}
+                    {pemustakaTeraktifData.totalMatchedBeforeLimit} pemustaka)
+                  </span>
+                )}
+            </span>
+            {hasRestrictiveFilter && (
+              <button
+                type="button"
+                onClick={handleShowAllData}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer"
+              >
+                Tampilkan Semua Data
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Pilihan Sumber Data Kunjungan (Web Aplikasi vs Buku Tamu Sematan / Embed) */}
@@ -2167,7 +2305,10 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                   </span>
                 </>
               )}{' '}
-              • Total {reportData.length} baris data
+              •{' '}
+              {rawTotalForReport !== null && reportData.length < rawTotalForReport
+                ? `Menampilkan ${reportData.length} dari ${rawTotalForReport} baris data`
+                : `Seluruh ${reportData.length} baris data`}
             </p>
           </div>
           <div className="text-right text-[11px] text-slate-500 font-mono">
@@ -2209,17 +2350,15 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ dbState }) => {
                     <div>
                       Tidak ada data untuk periode yang dipilih ({dateRangeDisplay}).
                     </div>
-                    {(reportType === 'kunjungan' || reportType === 'pemustaka_teraktif_kategori') &&
-                      (activeKunjungan.length > 0 || peminjaman.length > 0) &&
-                      periodPreset !== 'semua' && (
-                        <button
-                          type="button"
-                          onClick={() => applyPreset('semua')}
-                          className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
-                        >
-                          Tampilkan Semua Waktu
-                        </button>
-                      )}
+                    {hasRestrictiveFilter && (
+                      <button
+                        type="button"
+                        onClick={handleShowAllData}
+                        className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        Tampilkan Semua Data
+                      </button>
+                    )}
                   </td>
                 </tr>
               )}

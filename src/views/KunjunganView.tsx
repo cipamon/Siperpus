@@ -254,39 +254,55 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
     if (!raw) return [];
     const extracted = raw.startsWith('SMASA-KTA|') ? raw.split('|')[1] || raw : raw;
     const q = extracted.trim().toLowerCase();
-    const qNoSpace = q.replace(/\s+/g, '');
+    const qCompact = q.replace(/[\s\-_./]+/g, '');
     if (!q) return [];
 
-    const scored: Array<{ member: Anggota; score: number }> = [];
+    const scored: Array<{ member: Anggota; score: number; byClass: boolean }> = [];
     for (const a of anggota) {
       const namaLower = (a.nama || '').toLowerCase();
       const nisLower = (a.nisNip || '').toLowerCase();
       const nisNoSpace = nisLower.replace(/\s+/g, '');
       const nisnLower = (a.nisn || '').toLowerCase();
       const noAgtLower = (a.nomorAnggota || '').toLowerCase();
-      const kelasLower = (a.kelas || '').toLowerCase();
+      const classFields = [a.kelas, a.rombel, a.rombelSaatIni]
+        .filter((v): v is string => Boolean(v && v.trim() && v.trim() !== '-'))
+        .map((v) => v.trim().toLowerCase());
+      const classExact = classFields.some(
+        (c) => c === q || (qCompact.length >= 2 && c.replace(/[\s\-_./]+/g, '') === qCompact)
+      );
+      const classPartial =
+        !classExact &&
+        classFields.some(
+          (c) => c.includes(q) || (qCompact.length >= 2 && c.replace(/[\s\-_./]+/g, '').includes(qCompact))
+        );
 
       let score = 0;
-      if (nisLower === q || nisNoSpace === qNoSpace || nisnLower === q || noAgtLower === q) {
+      let byClass = false;
+      if (nisLower === q || nisNoSpace === qCompact || nisnLower === q || noAgtLower === q) {
         score = 100;
       } else if (namaLower.startsWith(q)) {
-        score = 80;
+        score = 85;
+      } else if (classExact) {
+        score = 75;
+        byClass = true;
       } else if (namaLower.split(/\s+/).some((w) => w.startsWith(q))) {
         score = 65;
-      } else if (nisLower.includes(q) || nisNoSpace.includes(qNoSpace) || nisnLower.includes(q) || noAgtLower.includes(q)) {
+      } else if (nisLower.includes(q) || nisNoSpace.includes(qCompact) || nisnLower.includes(q) || noAgtLower.includes(q)) {
         score = 55;
       } else if (namaLower.includes(q)) {
         score = 45;
-      } else if (kelasLower.includes(q)) {
+      } else if (classPartial) {
         score = 25;
+        byClass = true;
       }
 
-      if (score > 0) scored.push({ member: a, score });
+      if (score > 0) scored.push({ member: a, score, byClass });
     }
     scored.sort((a, b) =>
       b.score !== a.score ? b.score - a.score : (a.member.nama || '').localeCompare(b.member.nama || '', 'id')
     );
-    return scored.slice(0, 20).map((s) => s.member);
+    const hasClassMatch = scored.some((s) => s.byClass);
+    return (hasClassMatch ? scored : scored.slice(0, 20)).map((s) => s.member);
   }, [scanOrIdInput, anggota]);
 
   // Matched member lookup for Quick Presensi
@@ -1072,7 +1088,11 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
                 {isQuickDropdownOpen && scanOrIdInput.trim().length > 0 && (
                   <div className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden">
                     {quickSuggestions.length > 0 ? (
-                      <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                      <div>
+                        <div className="px-3.5 py-1.5 bg-slate-50 border-b border-slate-100 text-[11px] font-semibold text-slate-500">
+                          Menampilkan {quickSuggestions.length} data yang cocok
+                        </div>
+                        <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
                         {quickSuggestions.map((m) => {
                           const formattedName = formatNamaGelarEYD(m.nama);
                           const catRingkas = formatKategoriRingkas(m.jenisAnggota);
@@ -1105,6 +1125,7 @@ export const KunjunganView: React.FC<KunjunganViewProps> = ({ dbState }) => {
                             </button>
                           );
                         })}
+                        </div>
                       </div>
                     ) : (
                       <div className="px-4 py-3 text-xs text-slate-500 text-center">

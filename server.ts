@@ -12411,7 +12411,7 @@ self.addEventListener('activate', (event) => {
         res.setHeader(
           'Cache-Control',
           isNoCacheEntry
-            ? 'no-cache, must-revalidate'
+            ? 'no-store, no-cache, must-revalidate'
             : isHashedAsset
             ? 'public, max-age=31536000, immutable'
             : 'public, max-age=86400'
@@ -12422,27 +12422,109 @@ self.addEventListener('activate', (event) => {
       }
     });
 
-    // Immutable 1-year browser caching for hashed build assets (images, fonts, chunks)
-    app.use(
-      '/assets',
-      express.static(path.join(distPath, 'assets'), {
-        maxAge: '1y',
-        immutable: true,
-      })
-    );
+    const ASSET_MIME_BY_EXT: Record<string, string> = {
+      '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.svg': 'image/svg+xml; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.webmanifest': 'application/manifest+json; charset=utf-8',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.ico': 'image/x-icon',
+      '.woff': 'font/woff',
+      '.woff2': 'font/woff2',
+      '.ttf': 'font/ttf',
+    };
+    const distAssetsDir = path.join(distPath, 'assets');
+    app.get('/assets/*', async (req, res) => {
+      const relAsset = req.path.replace(/^\/assets\/+/, '');
+      const resolvedAsset = path.resolve(distAssetsDir, relAsset);
+      if (!resolvedAsset.startsWith(distAssetsDir + path.sep)) {
+        return res.status(403).type('text/plain').send('Forbidden');
+      }
+      const ext = path.extname(resolvedAsset).toLowerCase();
+      const mime = ASSET_MIME_BY_EXT[ext] || 'application/octet-stream';
+
+      // Retry briefly on ENOENT so mid-build dist/ refreshes never emit raw open/stat ENOENT errors
+      let buf: Buffer | null = null;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try {
+          buf = await fs.promises.readFile(resolvedAsset);
+          break;
+        } catch (err: any) {
+          if (err?.code === 'ENOENT' || err?.code === 'EISDIR') {
+            if (attempt < 7) {
+              await new Promise((resolve) => setTimeout(resolve, 250));
+              continue;
+            }
+            return res.status(404).type('text/plain').send('Asset not found');
+          }
+          return res.status(500).type('text/plain').send('Failed to load asset');
+        }
+      }
+      if (!buf) {
+        return res.status(404).type('text/plain').send('Asset not found');
+      }
+
+      const isHashed = /-[a-zA-Z0-9_-]{6,}\.[a-z0-9]+$/i.test(relAsset);
+      res.setHeader('Content-Type', mime);
+      res.setHeader(
+        'Cache-Control',
+        isHashed ? 'public, max-age=31536000, immutable' : 'public, max-age=86400'
+      );
+      return res.status(200).send(buf);
+    });
     app.use(
       express.static(distPath, {
         maxAge: '1d',
         setHeaders(res, filePath) {
           if (filePath.endsWith('index.html') || filePath.endsWith('sw.js') || filePath.endsWith('registerSW.js')) {
-            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
           }
         },
       })
     );
-    app.get('*', (req, res) => {
-      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-      res.sendFile(path.join(distPath, 'index.html'));
+    const distIndexPath = path.join(distPath, 'index.html');
+    app.get('*', async (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ error: 'Endpoint tidak ditemukan' });
+      }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+
+      const sendFallbackRebuilding = () => {
+        if (res.headersSent) return;
+        res.status(503).setHeader('Retry-After', '2');
+        res.type('html').send(
+          '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="2"><title>Memuat Aplikasi...</title></head>' +
+            '<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a">' +
+            '<div style="text-align:center;padding:24px;max-width:360px">' +
+            '<div style="font-size:16px;font-weight:700;margin-bottom:8px">Aplikasi sedang diperbarui</div>' +
+            '<div style="font-size:13px;color:#475569;margin-bottom:16px">Halaman akan dimuat ulang otomatis dalam beberapa detik.</div>' +
+            '<button onclick="location.reload()" style="padding:10px 18px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer">Muat Ulang</button>' +
+            '</div></body></html>'
+        );
+      };
+
+      // During a rebuild Vite temporarily clears dist/; poll briefly before falling back
+      let attempts = 0;
+      while (!fs.existsSync(distIndexPath) && attempts < 10) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        attempts++;
+      }
+      if (!fs.existsSync(distIndexPath)) {
+        return sendFallbackRebuilding();
+      }
+
+      res.sendFile(distIndexPath, (err) => {
+        if (err) {
+          console.warn('[SIPERPUS SPA SENDFILE WARN]', err.message);
+          sendFallbackRebuilding();
+        }
+      });
     });
   } else {
     // Start Vite initialization concurrently so Express binds port 3000 immediately
@@ -12706,6 +12788,25 @@ self.addEventListener('activate', (event) => {
       }
     });
   }
+
+  // Global safety net: convert transient mid-build ENOENT errors into clean HTTP responses
+  app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (res.headersSent) return;
+    if (err?.code === 'ENOENT') {
+      if (req.path.startsWith('/assets/') || req.path.startsWith('/api/')) {
+        return res.status(404).type('text/plain').send('Not found');
+      }
+      return res
+        .status(503)
+        .setHeader('Retry-After', '2')
+        .type('html')
+        .send(
+          '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta http-equiv="refresh" content="2"><title>Memuat Aplikasi...</title></head><body style="font-family:system-ui;padding:40px;text-align:center">Aplikasi sedang diperbarui, memuat ulang...</body></html>'
+        );
+    }
+    console.error('[SIPERPUS EXPRESS ERROR]', err?.message || err);
+    return res.status(500).type('text/plain').send('Internal Server Error');
+  });
 
   const server = app.listen(Number(PORT), '0.0.0.0', () => {
     console.log(`\n  VITE v8.3.0  ready in 150 ms\n`);

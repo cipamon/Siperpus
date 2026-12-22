@@ -16,8 +16,6 @@ import {
   Code2,
   LayoutDashboard,
   LogOut,
-  Library,
-  ExternalLink,
   MessageSquare,
   MessageSquarePlus,
   FileCheck2,
@@ -30,29 +28,11 @@ import {
 } from 'lucide-react';
 import { UserRole, Settings } from '../types';
 import { LogoSmasaKudus } from './KopSurat';
-import { hasPermission } from '../utils/permissions';
+import { canAccessAdminTab, AdminNavTabKey, getRoleShortLabel, getRoleDisplayName } from '../utils/permissions';
 import { db } from '../services/db';
 import { DashboardThemePreset, DASHBOARD_THEMES } from '../utils/dashboardTheme';
 
-export type NavItemKey =
-  | 'dashboard'
-  | 'koleksi'
-  | 'anggota'
-  | 'sirkulasi'
-  | 'chat-admin'
-  | 'kunjungan'
-  | 'ruang-baca'
-  | 'request-buku'
-  | 'stock-opname'
-  | 'bebas-pustaka'
-  | 'barcode'
-  | 'kartu-anggota'
-  | 'laporan'
-  | 'import-export'
-  | 'pengaturan'
-  | 'pengguna'
-  | 'logs'
-  | 'gas-code';
+export type NavItemKey = AdminNavTabKey;
 
 interface SidebarProps {
   currentTab: NavItemKey;
@@ -73,7 +53,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isMobileOpen,
   onCloseMobile,
   onLogout,
-  onGoToPublic,
   settings,
   theme = DASHBOARD_THEMES[0],
 }) => {
@@ -110,38 +89,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return () => clearInterval(interval);
   }, []);
 
-  const isAllowed = (itemKey: NavItemKey): boolean => {
-    switch (itemKey) {
-      case 'dashboard':
-        return userRole === 'ADMIN' || userRole === 'PETUGAS' || userRole === 'PIMPINAN';
-      case 'koleksi':
-      case 'stock-opname':
-      case 'barcode':
-        return hasPermission(userRole, 'book_management');
-      case 'anggota':
-      case 'kartu-anggota':
-      case 'bebas-pustaka':
-        return hasPermission(userRole, 'member_management');
-      case 'sirkulasi':
-      case 'chat-admin':
-        return hasPermission(userRole, 'circulation');
-      case 'laporan':
-        return hasPermission(userRole, 'reporting');
-      case 'pengaturan':
-      case 'pengguna':
-      case 'logs':
-      case 'import-export':
-      case 'gas-code':
-        return hasPermission(userRole, 'settings');
-      case 'kunjungan':
-        return hasPermission(userRole, 'manage_visits');
-      case 'ruang-baca':
-      case 'request-buku':
-        return hasPermission(userRole, 'view_catalog');
-      default:
-        return false;
-    }
-  };
+  const isAllowed = (itemKey: NavItemKey): boolean =>
+    canAccessAdminTab(userRole, itemKey, {
+      ruangBacaAktif: settings?.ruangBacaAktif !== false,
+    });
 
   const activeMenuStyles: Record<
     NavItemKey,
@@ -251,10 +202,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { key: 'stock-opname', label: 'Stock Opname Barcode', icon: <ClipboardCheck className="w-[18px] h-[18px]" /> },
     { key: 'bebas-pustaka', label: 'Surat Bebas Pustaka', icon: <FileCheck2 className="w-[18px] h-[18px]" />, group: 'Pencetakan & Surat Resmi' },
     { key: 'barcode', label: 'Barcode & Label Buku', icon: <Barcode className="w-[18px] h-[18px]" /> },
-    { key: 'kartu-anggota', label: 'Cetak Kartu Anggota', icon: <CreditCard className="w-[18px] h-[18px]" /> },
+    { key: 'kartu-anggota', label: 'Cetak Kartu Anggota (KTA)', icon: <CreditCard className="w-[18px] h-[18px]" /> },
     { key: 'laporan', label: 'Laporan & Statistik', icon: <BarChart3 className="w-[18px] h-[18px]" />, group: 'Manajemen Sistem' },
     { key: 'import-export', label: 'Import & Backup Data', icon: <UploadCloud className="w-[18px] h-[18px]" /> },
-    { key: 'pengaturan', label: 'Pengaturan Perpus', icon: <SettingsIcon className="w-[18px] h-[18px]" /> },
+    { key: 'pengaturan', label: 'Pengaturan Perpustakaan', icon: <SettingsIcon className="w-[18px] h-[18px]" /> },
     { key: 'pengguna', label: 'Kelola Pengguna', icon: <ShieldCheck className="w-[18px] h-[18px]" /> },
     { key: 'logs', label: 'Log Aktivitas', icon: <FileText className="w-[18px] h-[18px]" /> },
     { key: 'gas-code', label: 'Cek Database Google & Cloud', icon: <Code2 className="w-[18px] h-[18px]" />, group: 'Database Google & Deploy' },
@@ -441,7 +392,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               : 'font-medium text-slate-700 hover:bg-slate-100/90 hover:text-slate-950 cursor-pointer'
                             : 'text-slate-400 cursor-not-allowed opacity-50'
                         }`}
-                        title={!allowed ? `Akses dibatasi untuk role ${userRole}` : item.label}
+                        title={!allowed ? `Akses dibatasi untuk ${getRoleDisplayName(userRole)}` : item.label}
                       >
                         <span
                           style={
@@ -489,48 +440,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             isDesktopCollapsed ? 'lg:px-2' : ''
           }`}
         >
-          {onGoToPublic && (
-            <div
-              className={`rounded-2xl p-3 text-white relative overflow-hidden ${
-                isDesktopCollapsed ? 'lg:hidden' : ''
-              }`}
-              style={{
-                background: theme.gradientHero,
-                boxShadow: theme.kpiOrbs[0].shadow,
-              }}
-            >
-              <div className="flex items-center gap-2 mb-1">
-                <span className="w-6 h-6 rounded-lg bg-white/20 flex items-center justify-center">
-                  <Library className="w-3.5 h-3.5 text-white" />
-                </span>
-                <span className="text-[13px] font-extrabold tracking-tight">Portal Publik OPAC</span>
-              </div>
-              <p className="text-[11px] text-white/85 leading-snug mb-2.5">
-                Katalog online, ruang baca digital &amp; buku tamu.
-              </p>
-              <button
-                type="button"
-                onClick={onGoToPublic}
-                className="btn-3d w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-white text-slate-900 text-xs font-bold cursor-pointer"
-              >
-                <ExternalLink className="w-3.5 h-3.5" style={{ color: theme.primary }} />
-                <span>Buka Portal</span>
-              </button>
-            </div>
-          )}
-
-          {onGoToPublic && isDesktopCollapsed && (
-            <button
-              type="button"
-              onClick={onGoToPublic}
-              className="hidden lg:flex w-full h-10 items-center justify-center rounded-xl text-white cursor-pointer"
-              style={{ background: theme.gradientHero }}
-              title="Buka Portal Publik OPAC"
-            >
-              <ExternalLink className="w-4 h-4" />
-            </button>
-          )}
-
           <div className={`flex items-center gap-2 ${isDesktopCollapsed ? 'lg:justify-center' : ''}`}>
             <div
               style={{
@@ -541,9 +450,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 isDesktopCollapsed ? 'lg:hidden' : ''
               }`}
             >
-              <span style={{ color: theme.textMuted }}>Role</span>
-              <span style={{ color: theme.primary }} className="font-bold uppercase text-[11px]">
-                {userRole}
+              <span style={{ color: theme.textMuted }}>Status</span>
+              <span style={{ color: theme.primary }} className="font-bold uppercase text-[11px] truncate">
+                {getRoleShortLabel(userRole)}
               </span>
             </div>
 

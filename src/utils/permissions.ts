@@ -134,13 +134,117 @@ export const ROLE_PERMISSIONS: Record<UserRole, SystemPermission[]> = {
   TAMU: [
     'view_catalog',
     'reserve_books',
+    'view_own_loans',
   ],
 };
+
+export type AdminNavTabKey =
+  | 'dashboard'
+  | 'koleksi'
+  | 'anggota'
+  | 'sirkulasi'
+  | 'chat-admin'
+  | 'kunjungan'
+  | 'ruang-baca'
+  | 'request-buku'
+  | 'stock-opname'
+  | 'bebas-pustaka'
+  | 'barcode'
+  | 'kartu-anggota'
+  | 'laporan'
+  | 'import-export'
+  | 'pengaturan'
+  | 'pengguna'
+  | 'logs'
+  | 'gas-code';
+
+export const ADMIN_TAB_TITLES: Record<AdminNavTabKey, string> = {
+  dashboard: 'Dashboard Statistik Perpustakaan',
+  koleksi: 'Koleksi Buku & Eksemplar Fisik',
+  anggota: 'Data Anggota Perpustakaan',
+  sirkulasi: 'Sirkulasi (Peminjaman & Pengembalian)',
+  'chat-admin': 'Chat & Bantuan Pemustaka',
+  kunjungan: 'Presensi Kunjungan Pemustaka',
+  'ruang-baca': 'Ruang Baca Virtual',
+  'request-buku': 'Request / Usulan Buku Pemustaka',
+  'stock-opname': 'Stock Opname Barcode Koleksi',
+  'bebas-pustaka': 'Surat Keterangan Bebas Pustaka',
+  barcode: 'Barcode & Label Buku',
+  'kartu-anggota': 'Cetak Kartu Anggota (KTA)',
+  laporan: 'Laporan Sirkulasi & Statistik',
+  'import-export': 'Import & Backup Data',
+  pengaturan: 'Pengaturan Perpustakaan',
+  pengguna: 'Kelola Pengguna & Hak Akses',
+  logs: 'Log Aktivitas Sistem',
+  'gas-code': 'Cek Database Google & Cloud',
+};
+
+export function canAccessAdminTab(
+  role: UserRole | undefined,
+  tab: AdminNavTabKey,
+  options?: { ruangBacaAktif?: boolean }
+): boolean {
+  if (!role) return false;
+  switch (tab) {
+    case 'dashboard':
+      return role === 'ADMIN' || role === 'PETUGAS' || role === 'PIMPINAN';
+    case 'koleksi':
+    case 'stock-opname':
+    case 'barcode':
+      return hasPermission(role, 'book_management');
+    case 'anggota':
+    case 'kartu-anggota':
+    case 'bebas-pustaka':
+      return hasPermission(role, 'member_management');
+    case 'sirkulasi':
+    case 'chat-admin':
+      return hasPermission(role, 'circulation');
+    case 'laporan':
+      return hasPermission(role, 'reporting');
+    case 'pengaturan':
+    case 'pengguna':
+    case 'logs':
+    case 'import-export':
+    case 'gas-code':
+      return hasPermission(role, 'settings');
+    case 'kunjungan':
+      return hasPermission(role, 'manage_visits');
+    case 'ruang-baca':
+      // Admin & Petugas always retain access so Ruang Baca can be managed/re-enabled; Pimpinan follows visibility toggle.
+      if (role === 'PIMPINAN' && options?.ruangBacaAktif === false) return false;
+      return hasPermission(role, 'view_catalog');
+    case 'request-buku':
+      return hasPermission(role, 'view_catalog');
+    default:
+      return false;
+  }
+}
 
 export function hasPermission(role: UserRole | undefined, permission: SystemPermission): boolean {
   if (!role) return false;
   const permissions = ROLE_PERMISSIONS[role] || [];
   return permissions.includes(permission);
+}
+
+export function getRoleShortLabel(role: UserRole | undefined): string {
+  switch (role) {
+    case 'ADMIN':
+      return 'Admin';
+    case 'PETUGAS':
+      return 'Petugas';
+    case 'PIMPINAN':
+      return 'Kepala Sekolah';
+    case 'SISWA':
+      return 'Siswa';
+    case 'GURU':
+      return 'Guru';
+    case 'TENDIK':
+      return 'Tendik';
+    case 'TAMU':
+      return 'Umum';
+    default:
+      return role || 'Pemustaka';
+  }
 }
 
 export function getRoleDisplayName(role: UserRole): string {

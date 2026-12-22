@@ -37,7 +37,7 @@ export const BarcodeRenderer: React.FC<BarcodeRendererProps> = ({
           margin: 4,
           background: '#ffffff',
           lineColor: '#0f172a',
-          font: 'JetBrains Mono',
+          font: 'Arial',
         });
       } catch (err) {
         console.warn('JsBarcode render fallback', err);
@@ -85,15 +85,15 @@ export const BookLabel: React.FC<BookLabelProps> = ({
       </div>
 
       {/* Call Number Spine Label Box */}
-      <div className="my-1 py-1 px-2 border border-dashed border-slate-400 bg-slate-50 rounded flex justify-between items-center text-center">
-        <div className="font-mono font-bold leading-tight text-left">
+      <div className="my-1 py-1 px-2 border border-dashed border-slate-400 bg-slate-50 rounded flex justify-between items-center text-center" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
+        <div className="font-bold leading-tight text-left">
           <div className="text-[11px] text-blue-800 font-extrabold print:text-black">{ddc || '000'}</div>
           <div className="text-[10px] text-slate-700">{pengarangCode}</div>
           <div className="text-[10px] text-slate-700">{titleCode}</div>
         </div>
-        <div className="text-right text-[8px] text-slate-600 font-sans">
+        <div className="text-right text-[8px] text-slate-600">
           <div className="font-semibold text-slate-800">{lokasiRak || 'Rak Utama'}</div>
-          <div className="font-mono font-bold text-emerald-800">Inv: {barcode}</div>
+          <div className="font-bold text-emerald-800">Inv: {barcode}</div>
         </div>
       </div>
 
@@ -156,19 +156,19 @@ export const KartuInventarisBuku: React.FC<KartuInventarisBukuProps> = ({
   return (
     <div
       className={`${sizeClass} ${bgClass} text-slate-950 border border-slate-400/80 shadow-xs select-none print:shadow-none print:break-inside-avoid print:border-slate-500`}
-      style={{ WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact' }}
+      style={{ WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact', fontFamily: 'Arial, Helvetica, sans-serif' }}
     >
       {/* Header Judul Sekolah & Perpustakaan */}
       <div className="text-center mb-3">
         <div
-          className={`font-serif font-extrabold tracking-wide uppercase leading-tight text-slate-950 ${
+          className={`font-extrabold tracking-wide uppercase leading-tight text-slate-950 ${
             isLarge ? 'text-[17px]' : 'text-[14.5px]'
           }`}
         >
           {namaSekolah.toUpperCase()}
         </div>
         <div
-          className={`font-serif font-extrabold tracking-wider uppercase leading-tight text-slate-950 ${
+          className={`font-extrabold tracking-wider uppercase leading-tight text-slate-950 ${
             isLarge ? 'text-[16px]' : 'text-[13.5px]'
           }`}
         >

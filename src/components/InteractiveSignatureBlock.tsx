@@ -577,7 +577,7 @@ export const InteractiveSignatureBlock: React.FC<InteractiveSignatureBlockProps>
                     : undefined,
                 ...(formalSerif
                   ? {
-                      fontFamily: '"Times New Roman", Tinos, "Liberation Serif", Times, serif',
+                      fontFamily: 'Arial, Helvetica, sans-serif',
                       fontVariantNumeric: 'lining-nums tabular-nums',
                     }
                   : {}),

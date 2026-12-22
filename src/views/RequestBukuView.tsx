@@ -21,6 +21,11 @@ import { DatabaseState, db } from '../services/db';
 import { RequestBuku, StatusRequestBuku } from '../types';
 import { exportToExcel, exportToCSV } from '../utils/exportImport';
 import { voiceNotifier } from '../utils/voiceNotifier';
+import {
+  BookRequestCoverField,
+  REQUEST_BUKU_KATEGORI_OPTIONS,
+  REQUEST_BUKU_KATEGORI_LAINNYA,
+} from '../components/BookRequestCoverField';
 
 interface RequestBukuViewProps {
   dbState: DatabaseState;
@@ -51,6 +56,8 @@ export const RequestBukuView: React.FC<RequestBukuViewProps> = ({
   const [newPengarang, setNewPengarang] = useState('');
   const [newPenerbit, setNewPenerbit] = useState('');
   const [newKategori, setNewKategori] = useState('Fiksi / Novel & Sastra');
+  const [newKategoriCustom, setNewKategoriCustom] = useState('');
+  const [newCoverUrl, setNewCoverUrl] = useState('');
   const [newAlasan, setNewAlasan] = useState('');
 
   const pendingCount = requestBuku.filter((r) => r.status === 'MENUNGGU').length;
@@ -162,6 +169,10 @@ export const RequestBukuView: React.FC<RequestBukuViewProps> = ({
   const handleCreateManualRequest = (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const resolvedKategori =
+        newKategori === REQUEST_BUKU_KATEGORI_LAINNYA
+          ? newKategoriCustom.trim() || 'Lainnya'
+          : newKategori;
       const created = db.createBookRequest({
         namaPengusul: newNama,
         identitasPengusul: newIdentitas,
@@ -170,7 +181,8 @@ export const RequestBukuView: React.FC<RequestBukuViewProps> = ({
         judulBuku: newJudul,
         pengarang: newPengarang,
         penerbit: newPenerbit,
-        kategoriUsulan: newKategori,
+        kategoriUsulan: resolvedKategori,
+        coverUrl: newCoverUrl,
         alasanUsulan: newAlasan,
       });
       setShowAddModal(false);
@@ -180,6 +192,8 @@ export const RequestBukuView: React.FC<RequestBukuViewProps> = ({
       setNewJudul('');
       setNewPengarang('');
       setNewPenerbit('');
+      setNewKategoriCustom('');
+      setNewCoverUrl('');
       setNewAlasan('');
       setNotice({
         type: 'success',
@@ -418,7 +432,16 @@ export const RequestBukuView: React.FC<RequestBukuViewProps> = ({
                 <div key={req.id} className="p-5 hover:bg-slate-50/70 transition-colors">
                   <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
                     {/* Left Info */}
-                    <div className="space-y-2 flex-1 min-w-0">
+                    <div className="flex items-start gap-3.5 flex-1 min-w-0">
+                      {req.coverUrl && (
+                        <img
+                          src={req.coverUrl}
+                          alt={req.judulBuku}
+                          className="w-14 h-20 rounded-xl object-cover border border-slate-200 shrink-0 bg-white"
+                          referrerPolicy="no-referrer"
+                        />
+                      )}
+                      <div className="space-y-2 flex-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[11px] font-bold">
                           {req.nomorRequest}
@@ -512,6 +535,7 @@ export const RequestBukuView: React.FC<RequestBukuViewProps> = ({
                           </div>
                         </div>
                       )}
+                      </div>
                     </div>
 
                     {/* Right Action Buttons */}
@@ -708,13 +732,35 @@ export const RequestBukuView: React.FC<RequestBukuViewProps> = ({
               </div>
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Kategori Koleksi</label>
-                <input
-                  type="text"
+                <select
                   value={newKategori}
                   onChange={(e) => setNewKategori(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                />
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold text-slate-800"
+                >
+                  {REQUEST_BUKU_KATEGORI_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                  <option value={REQUEST_BUKU_KATEGORI_LAINNYA}>
+                    Lainnya (ketik sendiri)
+                  </option>
+                </select>
+                {newKategori === REQUEST_BUKU_KATEGORI_LAINNYA && (
+                  <input
+                    type="text"
+                    required
+                    value={newKategoriCustom}
+                    onChange={(e) => setNewKategoriCustom(e.target.value)}
+                    placeholder="Ketik kategori buku sendiri..."
+                    className="mt-2 w-full px-3 py-2 rounded-xl border border-blue-400"
+                  />
+                )}
               </div>
+              <BookRequestCoverField
+                value={newCoverUrl}
+                onChange={setNewCoverUrl}
+              />
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Alasan / Kebutuhan Pengadaan</label>
                 <textarea

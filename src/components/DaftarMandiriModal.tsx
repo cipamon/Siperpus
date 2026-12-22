@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { db, DatabaseState, formatMasaBerlakuDisplay } from '../services/db';
 import { User, Anggota } from '../types';
-import { KartuAnggota } from './KartuAnggota';
+import { ExactMemberCardPreview } from './ExactMemberCardPreview';
 
 interface DaftarMandiriModalProps {
   isOpen: boolean;
@@ -286,9 +286,14 @@ export const DaftarMandiriModal: React.FC<DaftarMandiriModalProps> = ({
                     Kartu Tanda Anggota (KTA) Digital Perpustakaan:
                   </p>
                   <div className="flex justify-center overflow-x-auto p-2 bg-slate-100 rounded-2xl">
-                    <KartuAnggota
+                    <ExactMemberCardPreview
                       anggota={registeredResult.member}
-                      settings={dbState.settings}
+                      settings={{
+                        ...dbState.settings,
+                        ktaTemplate: 'klasik',
+                        ktaUkuranKartu: 'cr80',
+                        ktaSusunanCetak: 'perpus_depan_belakang',
+                      }}
                       showBack={false}
                     />
                   </div>

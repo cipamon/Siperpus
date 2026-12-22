@@ -263,25 +263,34 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
   // Filtered member suggestions for instant fast search
   const filteredMembers = useMemo(() => {
     const q = memberInput.trim().toLowerCase();
-    return anggota
-      .filter((a) => {
-        if (memberClassFilter !== 'ALL') {
-          if (memberClassFilter === 'GURU_TENDIK') {
-            if (a.jenisAnggota !== 'Guru' && a.jenisAnggota !== 'Tenaga Kependidikan') return false;
-          } else if (a.kelas !== memberClassFilter) {
-            return false;
-          }
+    const qCompact = q.replace(/[\s\-_./]+/g, '');
+    let hasClassMatch = memberClassFilter !== 'ALL';
+    const matched = anggota.filter((a) => {
+      const classFields = [a.kelas, a.rombel, a.rombelSaatIni]
+        .filter((v): v is string => Boolean(v && v.trim() && v.trim() !== '-'))
+        .map((v) => v.trim().toLowerCase());
+      if (memberClassFilter !== 'ALL') {
+        if (memberClassFilter === 'GURU_TENDIK') {
+          if (a.jenisAnggota !== 'Guru' && a.jenisAnggota !== 'Tenaga Kependidikan') return false;
+        } else {
+          const target = memberClassFilter.trim().toLowerCase();
+          if (!classFields.includes(target)) return false;
         }
-        if (!q) return true;
-        return (
-          a.nama.toLowerCase().includes(q) ||
-          a.nomorAnggota.toLowerCase().includes(q) ||
-          (a.nisNip && a.nisNip.toLowerCase().includes(q)) ||
-          (a.nisn && a.nisn.toLowerCase().includes(q)) ||
-          (a.kelas && a.kelas.toLowerCase().includes(q))
-        );
-      })
-      .slice(0, 12);
+      }
+      if (!q) return true;
+      const byClass = classFields.some(
+        (c) => c.includes(q) || (qCompact.length >= 2 && c.replace(/[\s\-_./]+/g, '').includes(qCompact))
+      );
+      if (byClass) hasClassMatch = true;
+      return (
+        a.nama.toLowerCase().includes(q) ||
+        a.nomorAnggota.toLowerCase().includes(q) ||
+        (a.nisNip && a.nisNip.toLowerCase().includes(q)) ||
+        (a.nisn && a.nisn.toLowerCase().includes(q)) ||
+        byClass
+      );
+    });
+    return hasClassMatch ? matched : matched.slice(0, 12);
   }, [anggota, memberInput, memberClassFilter]);
 
   const handleSelectMemberDirect = (m: Anggota) => {
@@ -523,35 +532,42 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
 
   const filteredReturnItems = useMemo(() => {
     const q = (returnSearchQuery || returnBarcode).trim().toLowerCase();
-    return allBorrowedItems
-      .filter(({ loan, item, overdueDays }) => {
-        if (returnClassFilter !== 'ALL') {
-          if (returnClassFilter === 'GURU_TENDIK') {
-            if (loan.kelas && loan.kelas !== '-' && !loan.kelas.toLowerCase().includes('guru') && !loan.kelas.toLowerCase().includes('tata')) {
-              return false;
-            }
-          } else if (loan.kelas !== returnClassFilter) {
+    const qCompact = q.replace(/[\s\-_./]+/g, '');
+    let hasClassMatch = returnClassFilter !== 'ALL';
+    const matched = allBorrowedItems.filter(({ loan, item, overdueDays }) => {
+      const loanClass = (loan.kelas || '').trim().toLowerCase();
+      if (returnClassFilter !== 'ALL') {
+        if (returnClassFilter === 'GURU_TENDIK') {
+          if (loanClass && loanClass !== '-' && !loanClass.includes('guru') && !loanClass.includes('tata')) {
             return false;
           }
+        } else if (loanClass !== returnClassFilter.trim().toLowerCase()) {
+          return false;
         }
-        if (returnStatusFilter === 'OVERDUE' && overdueDays <= 0) return false;
-        if (returnStatusFilter === 'ONTIME' && overdueDays > 0) return false;
+      }
+      if (returnStatusFilter === 'OVERDUE' && overdueDays <= 0) return false;
+      if (returnStatusFilter === 'ONTIME' && overdueDays > 0) return false;
 
-        if (!q) return true;
-        // Don't filter out the list if returnBarcode is an exact selected barcode and returnSearchQuery is empty
-        if (!returnSearchQuery && activeLoanInfo?.item.barcode.toLowerCase() === q) return true;
+      if (!q) return true;
+      // Don't filter out the list if returnBarcode is an exact selected barcode and returnSearchQuery is empty
+      if (!returnSearchQuery && activeLoanInfo?.item.barcode.toLowerCase() === q) return true;
 
-        return (
-          item.barcode.toLowerCase().includes(q) ||
-          item.judul.toLowerCase().includes(q) ||
-          loan.namaAnggota.toLowerCase().includes(q) ||
-          loan.nomorAnggota.toLowerCase().includes(q) ||
-          (loan.nisNip && loan.nisNip.toLowerCase().includes(q)) ||
-          loan.nomorPeminjaman.toLowerCase().includes(q) ||
-          (loan.kelas && loan.kelas.toLowerCase().includes(q))
-        );
-      })
-      .slice(0, 20);
+      const byClass =
+        Boolean(loanClass && loanClass !== '-') &&
+        (loanClass.includes(q) || (qCompact.length >= 2 && loanClass.replace(/[\s\-_./]+/g, '').includes(qCompact)));
+      if (byClass) hasClassMatch = true;
+
+      return (
+        item.barcode.toLowerCase().includes(q) ||
+        item.judul.toLowerCase().includes(q) ||
+        loan.namaAnggota.toLowerCase().includes(q) ||
+        loan.nomorAnggota.toLowerCase().includes(q) ||
+        (loan.nisNip && loan.nisNip.toLowerCase().includes(q)) ||
+        loan.nomorPeminjaman.toLowerCase().includes(q) ||
+        byClass
+      );
+    });
+    return hasClassMatch ? matched : matched.slice(0, 20);
   }, [allBorrowedItems, returnSearchQuery, returnBarcode, returnClassFilter, returnStatusFilter, activeLoanInfo]);
 
   const handleSelectReturnItemDirect = (entry: {

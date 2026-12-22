@@ -234,7 +234,7 @@ function generateBarcodeCanvas(value: string, textLabel?: string): HTMLCanvasEle
       width: 2.5,
       height: 54,
       fontSize: 15,
-      font: 'monospace',
+      font: 'Arial',
       fontOptions: 'bold',
       textMargin: 3,
       displayValue: true,
@@ -250,7 +250,7 @@ function generateBarcodeCanvas(value: string, textLabel?: string): HTMLCanvasEle
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, 220, 50);
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 12px monospace';
+      ctx.font = 'bold 12px Arial, Helvetica, sans-serif';
       ctx.fillText(textLabel || value, 10, 30);
     }
   }
@@ -329,22 +329,43 @@ export function executeReliablePrint(
             print-color-adjust: exact !important;
             box-sizing: border-box;
           }
-          body {
+          html, body {
             background: #ffffff !important;
             margin: 0 !important;
             padding: ${pageRuleCss ? '0' : '12px'} !important;
-            font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+            width: 100% !important;
+            height: auto !important;
+            min-height: auto !important;
+            overflow: visible !important;
+            font-family: Arial, Helvetica, sans-serif;
+          }
+          .overflow-x-auto,
+          .overflow-y-auto,
+          .overflow-hidden,
+          .overflow-auto {
+            overflow: visible !important;
+            max-height: none !important;
+            height: auto !important;
           }
           table {
             width: 100% !important;
             border-collapse: collapse !important;
+            break-inside: auto !important;
+            page-break-inside: auto !important;
           }
           thead {
             display: table-header-group;
           }
+          tbody {
+            display: table-row-group;
+          }
           tr {
             break-inside: avoid;
             page-break-inside: avoid;
+          }
+          td, th {
+            word-break: break-word;
+            overflow-wrap: anywhere;
           }
           .no-print {
             display: none !important;
@@ -492,10 +513,8 @@ function printReceiptImageDataUrl(
   }
 }
 
-const RECEIPT_MONO_FONT =
-  'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
-const RECEIPT_SANS_FONT =
-  '"Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+const RECEIPT_MONO_FONT = 'Arial, Helvetica, sans-serif';
+const RECEIPT_SANS_FONT = 'Arial, Helvetica, sans-serif';
 
 /**
  * Shared high-DPI renderer for Bukti Peminjaman Slip (80mm thermal style).
@@ -1109,7 +1128,7 @@ const DEFAULT_SMASA_LOGO_SVG_DATA_URL =
     <path d="M80 22C104 22 122 38 122 68C122 96 102 118 80 128C58 118 38 96 38 68C38 38 56 22 80 22Z" fill="#FACC15"/>
     <path d="M80 26C85 36 92 44 98 50C90 52 86 54 80 60C74 54 70 52 62 50C68 44 75 36 80 26Z" fill="#DC2626"/>
     <path d="M80 32C83 39 88 45 92 49C86 50 84 52 80 55C76 52 74 50 68 49C72 45 77 39 80 32Z" fill="#EA580C"/>
-    <text x="80" y="65" text-anchor="middle" fill="#881337" font-size="16" font-family="sans-serif" font-weight="900" letter-spacing="1">SMA</text>
+    <text x="80" y="65" text-anchor="middle" fill="#881337" font-size="16" font-family="Arial, Helvetica, sans-serif" font-weight="900" letter-spacing="1">SMA</text>
     <path d="M48 78C60 69 73 71 80 75C87 71 100 69 112 78C106 94 90 96 80 97C70 96 54 94 48 78Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.6"/>
     <path d="M80 75V97" stroke="#0F172A" stroke-width="1.6"/>
     <path d="M54 82C62 76 72 78 77 80" stroke="#64748B" stroke-width="0.9" stroke-linecap="round"/>
@@ -1117,8 +1136,8 @@ const DEFAULT_SMASA_LOGO_SVG_DATA_URL =
     <path d="M83 80C88 78 98 76 106 82" stroke="#64748B" stroke-width="0.9" stroke-linecap="round"/>
     <path d="M83 84C88 82 98 80 106 86" stroke="#64748B" stroke-width="0.9" stroke-linecap="round"/>
     <path d="M42 98C60 93 100 93 118 98C117 114 102 128 80 136C58 128 43 114 42 98Z" fill="#0F172A" stroke="#FACC15" stroke-width="1.8"/>
-    <text x="80" y="110" text-anchor="middle" fill="#F8FAFC" font-size="8.5" font-family="sans-serif" font-weight="bold" letter-spacing="1.2">NEGERI 1</text>
-    <text x="80" y="124" text-anchor="middle" fill="#FACC15" font-size="12.5" font-family="sans-serif" font-weight="900" letter-spacing="2">KUDUS</text>
+    <text x="80" y="110" text-anchor="middle" fill="#F8FAFC" font-size="8.5" font-family="Arial, Helvetica, sans-serif" font-weight="bold" letter-spacing="1.2">NEGERI 1</text>
+    <text x="80" y="124" text-anchor="middle" fill="#FACC15" font-size="12.5" font-family="Arial, Helvetica, sans-serif" font-weight="900" letter-spacing="2">KUDUS</text>
   </svg>`);
 
 /**
@@ -1140,7 +1159,7 @@ const DEFAULT_PROVINSI_JATENG_LOGO_SVG_DATA_URL =
     <path d="M120 90C126 68 120 44 102 30" stroke="#15803D" stroke-width="4" stroke-linecap="round"/>
     <polygon points="80,19 83,27 91,27.5 85,32 87,40 80,35.5 73,40 75,32 69,27.5 77,27" fill="#FACC15" stroke="#854D0E" stroke-width="0.9"/>
     <rect x="44" y="122" width="72" height="10" rx="2" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.2"/>
-    <text x="80" y="129" text-anchor="middle" fill="#0F172A" font-size="6.2" font-family="sans-serif" font-weight="900" letter-spacing="0.8">JAWA TENGAH</text>
+    <text x="80" y="129" text-anchor="middle" fill="#0F172A" font-size="6.2" font-family="Arial, Helvetica, sans-serif" font-weight="900" letter-spacing="0.8">JAWA TENGAH</text>
     <path d="M30 135C52 143 108 143 130 135L126 144C104 150 56 150 34 144L30 135Z" fill="#F8FAFC" stroke="#0F172A" stroke-width="1"/>
   </svg>`);
 
@@ -1565,30 +1584,30 @@ export async function renderMemberCardDataUrl(
 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#0f172a';
-    ctx.font = `800 ${+(13.5 * osisHeaderScale).toFixed(1)}px sans-serif`;
+    ctx.font = `800 ${+(13.5 * osisHeaderScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(
       osisInstansiAtas.toUpperCase(),
       xFront + baseW / 2 + 12,
       yFront + 26
     );
-    ctx.font = `800 ${+(13 * osisHeaderScale).toFixed(1)}px sans-serif`;
+    ctx.font = `800 ${+(13 * osisHeaderScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(
       osisDinas.toUpperCase(),
       xFront + baseW / 2 + 12,
       yFront + 43
     );
     ctx.fillStyle = '#020617';
-    ctx.font = `900 ${+(20 * osisHeaderScale).toFixed(1)}px sans-serif`;
+    ctx.font = `900 ${+(20 * osisHeaderScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(headerSekolah.toUpperCase(), xFront + baseW / 2 + 12, yFront + 65);
 
     ctx.fillStyle = '#1e293b';
-    ctx.font = `600 ${+(9.8 * osisHeaderScale).toFixed(1)}px sans-serif`;
+    ctx.font = `600 ${+(9.8 * osisHeaderScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(
       osisAlamatSekolah,
       xFront + baseW / 2 + 12,
       yFront + 79
     );
-    ctx.font = `600 ${+(9.5 * osisHeaderScale).toFixed(1)}px sans-serif`;
+    ctx.font = `600 ${+(9.5 * osisHeaderScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(
       osisKontakSekolah,
       xFront + baseW / 2 + 12,
@@ -1624,7 +1643,7 @@ export async function renderMemberCardDataUrl(
     } else {
       ctx.fillStyle = '#ffffff';
       ctx.textAlign = 'center';
-      ctx.font = 'bold 12px sans-serif';
+      ctx.font = 'bold 12px Arial, Helvetica, sans-serif';
       ctx.fillText('FOTO SISWA', pX + pW / 2, pY + pH / 2 + 4);
     }
     ctx.restore();
@@ -1635,7 +1654,7 @@ export async function renderMemberCardDataUrl(
 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#0f172a';
-    ctx.font = `900 ${+(10 * osisBioScale).toFixed(1)}px sans-serif`;
+    ctx.font = `900 ${+(10 * osisBioScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     const berlakuLines = osisTeksBerlaku.split('\n');
     berlakuLines.forEach((bLine, bIdx) => {
       ctx.fillText(bLine.toUpperCase(), pX + pW / 2, pY + pH + 15 + bIdx * 12);
@@ -1675,13 +1694,13 @@ export async function renderMemberCardDataUrl(
     ctx.textAlign = 'left';
     osisRows.forEach(([lbl, val, isBold]) => {
       ctx.fillStyle = '#0f172a';
-      ctx.font = `bold ${+(13 * osisBioScale).toFixed(1)}px sans-serif`;
+      ctx.font = `bold ${+(13 * osisBioScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
       ctx.fillText(lbl, colLblX, curY);
       ctx.fillText(':', colColonX, curY);
 
       ctx.font = isBold
-        ? `800 ${+(13.2 * osisBioScale).toFixed(1)}px sans-serif`
-        : `600 ${+(12.8 * osisBioScale).toFixed(1)}px sans-serif`;
+        ? `800 ${+(13.2 * osisBioScale).toFixed(1)}px Arial, Helvetica, sans-serif`
+        : `600 ${+(12.8 * osisBioScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
       const maxValWidth = baseW - (colValX - xFront) - 88;
       if (lbl === 'Alamat' && ctx.measureText(val).width > maxValWidth) {
         const words = val.split(/\s+/);
@@ -1722,7 +1741,7 @@ export async function renderMemberCardDataUrl(
 
     ctx.fillStyle = '#0f172a';
     ctx.textAlign = 'center';
-    ctx.font = '900 9.5px sans-serif';
+    ctx.font = '900 9.5px Arial, Helvetica, sans-serif';
     ctx.fillText('INDONESIA', flagX + flagW / 2, flagY + flagH + 12);
 
     // Bottom Left: Barcode Box (Uses student NIS)
@@ -1746,7 +1765,7 @@ export async function renderMemberCardDataUrl(
     const sigTopY = yFront + baseH - 96;
     ctx.textAlign = 'center';
     ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 11.5px sans-serif';
+    ctx.font = 'bold 11.5px Arial, Helvetica, sans-serif';
     ctx.fillText(kepsekJabatan, sigCenterX, sigTopY);
 
     // School Stamp (Left of signature)
@@ -1779,7 +1798,7 @@ export async function renderMemberCardDataUrl(
         ctx.arc(0, 0, 22, 0, Math.PI * 2);
         ctx.stroke();
         ctx.fillStyle = 'rgba(49, 46, 129, 0.82)';
-        ctx.font = '900 5px sans-serif';
+        ctx.font = '900 5px Arial, Helvetica, sans-serif';
         ctx.fillText('PEMPROV JATENG', 0, -9);
         ctx.fillText('SMAN 1 KUDUS', 0, 2);
         ctx.fillText('DINAS PENDIDIKAN', 0, 12);
@@ -1804,21 +1823,21 @@ export async function renderMemberCardDataUrl(
         ctx.translate(sigCenterX + osisTtdX, sigTopY + 34 + osisTtdY);
         ctx.scale(osisTtdScale, osisTtdScale);
         ctx.fillStyle = '#0f172a';
-        ctx.font = 'bold italic 16px serif';
+        ctx.font = 'bold italic 16px Arial, Helvetica, sans-serif';
         ctx.fillText('ttd', 0, 0);
         ctx.restore();
       }
     }
 
     ctx.fillStyle = '#020617';
-    ctx.font = '800 12px sans-serif';
+    ctx.font = '800 12px Arial, Helvetica, sans-serif';
     ctx.fillText(kepsekNama, sigCenterX, sigTopY + 60);
     // Underline Principal Name
     const nameW = ctx.measureText(kepsekNama).width;
     ctx.fillRect(sigCenterX - nameW / 2, sigTopY + 62, nameW, 1.2);
 
     ctx.fillStyle = '#1e293b';
-    ctx.font = 'bold 10.5px sans-serif';
+    ctx.font = 'bold 10.5px Arial, Helvetica, sans-serif';
     ctx.fillText(`NIP. ${kepsekNip}`, sigCenterX, sigTopY + 75);
 
     ctx.restore();
@@ -1903,13 +1922,13 @@ export async function renderMemberCardDataUrl(
 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#0f172a';
-    ctx.font = `900 ${+(19 * idCardHeaderScale).toFixed(1)}px sans-serif`;
+    ctx.font = `900 ${+(19 * idCardHeaderScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(
       idCardInstansiBaris1.toUpperCase(),
       rightLogoImg ? xFront + baseW / 2 + 10 : xFront + 266,
       yFront + 64
     );
-    ctx.font = `900 ${+(20 * idCardHeaderScale).toFixed(1)}px sans-serif`;
+    ctx.font = `900 ${+(20 * idCardHeaderScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(
       idCardInstansiBaris2.toUpperCase(),
       rightLogoImg ? xFront + baseW / 2 + 10 : xFront + 266,
@@ -1925,7 +1944,7 @@ export async function renderMemberCardDataUrl(
     ctx.fillStyle = '#eab308';
     ctx.textAlign = 'center';
     const basePitaFont = idCardPitaTeks.length > 13 ? 25 : 30;
-    ctx.font = `900 ${+(basePitaFont * idCardPitaScale).toFixed(1)}px sans-serif`;
+    ctx.font = `900 ${+(basePitaFont * idCardPitaScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(idCardPitaTeks.toUpperCase(), xFront + baseW / 2, bandY + 39);
 
     // Centered Portrait Photo with Rounded Corners
@@ -1944,7 +1963,7 @@ export async function renderMemberCardDataUrl(
     } else {
       ctx.fillStyle = '#ffffff';
       ctx.textAlign = 'center';
-      ctx.font = 'bold 14px sans-serif';
+      ctx.font = 'bold 14px Arial, Helvetica, sans-serif';
       ctx.fillText('FOTO PEGAWAI', xFront + baseW / 2, pY + pH / 2 + 5);
     }
     ctx.restore();
@@ -1957,14 +1976,14 @@ export async function renderMemberCardDataUrl(
     // Bottom Identity: Bold Name & NIP (+ Optional Front Signature Block)
     ctx.textAlign = 'center';
     ctx.fillStyle = '#09090b';
-    ctx.font = `900 ${+((idCardShowTtdDepan ? 20 : 22) * idCardNamaScale).toFixed(1)}px sans-serif`;
+    ctx.font = `900 ${+((idCardShowTtdDepan ? 20 : 22) * idCardNamaScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     const cleanGuruName =
       anggota.nama.length > 28 ? anggota.nama.slice(0, 28) + '...' : anggota.nama;
     const nameY = idCardShowTtdDepan ? yFront + 474 : yFront + 566;
     ctx.fillText(cleanGuruName, xFront + baseW / 2, nameY);
 
     ctx.fillStyle = '#0f172a';
-    ctx.font = `800 ${+((idCardShowTtdDepan ? 15 : 17) * idCardNamaScale).toFixed(1)}px sans-serif`;
+    ctx.font = `800 ${+((idCardShowTtdDepan ? 15 : 17) * idCardNamaScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(`NIP. ${rawNisNip || anggota.nomorAnggota}`, xFront + baseW / 2, nameY + 26);
 
     if (idCardShowTtdDepan) {
@@ -1978,7 +1997,7 @@ export async function renderMemberCardDataUrl(
       ctx.stroke();
 
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 11px sans-serif';
+      ctx.font = 'bold 11px Arial, Helvetica, sans-serif';
       ctx.fillText(idCardJabatan, fSigCenterX, fSigTopY);
 
       if (idCardShowStempel) {
@@ -2014,19 +2033,19 @@ export async function renderMemberCardDataUrl(
           ctx.translate(fSigCenterX + idCardTtdX, fSigTopY + 28 + idCardTtdY);
           ctx.scale(idCardTtdScale, idCardTtdScale);
           ctx.fillStyle = '#0f172a';
-          ctx.font = 'bold italic 14px serif';
+          ctx.font = 'bold italic 14px Arial, Helvetica, sans-serif';
           ctx.fillText('ttd', 0, 0);
           ctx.restore();
         }
       }
 
       ctx.fillStyle = '#020617';
-      ctx.font = '800 11.5px sans-serif';
+      ctx.font = '800 11.5px Arial, Helvetica, sans-serif';
       ctx.fillText(idCardNama, fSigCenterX, fSigTopY + 52);
       const nw = ctx.measureText(idCardNama).width;
       ctx.fillRect(fSigCenterX - nw / 2, fSigTopY + 54, nw, 1.1);
       ctx.fillStyle = '#334155';
-      ctx.font = 'bold 10px monospace';
+      ctx.font = 'bold 10px Arial, Helvetica, sans-serif';
       ctx.fillText(`NIP. ${idCardNip}`, fSigCenterX, fSigTopY + 66);
     }
 
@@ -2068,7 +2087,7 @@ export async function renderMemberCardDataUrl(
     if (showWatermark) {
       ctx.fillStyle = 'rgba(255,255,255,0.05)';
       ctx.textAlign = 'center';
-      ctx.font = '900 68px sans-serif';
+      ctx.font = '900 68px Arial, Helvetica, sans-serif';
       ctx.fillText(watermarkText, xFront + baseW / 2, yFront + 240);
     }
 
@@ -2088,10 +2107,10 @@ export async function renderMemberCardDataUrl(
     // Header
     ctx.textAlign = 'center';
     ctx.fillStyle = pal.accent;
-    ctx.font = `800 ${+(16 * perpusHeaderScale).toFixed(1)}px sans-serif`;
+    ctx.font = `800 ${+(16 * perpusHeaderScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(headerSekolah.toUpperCase(), xFront + baseW / 2, yFront + 120);
     ctx.fillStyle = '#ffffff';
-    ctx.font = `bold ${+(14 * perpusHeaderScale).toFixed(1)}px sans-serif`;
+    ctx.font = `bold ${+(14 * perpusHeaderScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(headerPerpus, xFront + baseW / 2, yFront + 141);
 
     ctx.fillStyle = 'rgba(255,255,255,0.22)';
@@ -2115,7 +2134,7 @@ export async function renderMemberCardDataUrl(
       } else {
         ctx.fillStyle = '#64748b';
         ctx.textAlign = 'center';
-        ctx.font = 'bold 12px sans-serif';
+        ctx.font = 'bold 12px Arial, Helvetica, sans-serif';
         ctx.fillText('FOTO 2×3', xFront + baseW / 2, pY + pH / 2 + 4);
       }
 
@@ -2123,7 +2142,7 @@ export async function renderMemberCardDataUrl(
       ctx.fillRect(pX, pY + pH - 26, pW, 26);
       ctx.fillStyle = '#ffffff';
       ctx.textAlign = 'center';
-      ctx.font = 'bold 11px sans-serif';
+      ctx.font = 'bold 11px Arial, Helvetica, sans-serif';
       ctx.fillText(anggota.jenisAnggota.toUpperCase(), xFront + baseW / 2, pY + pH - 9);
       ctx.restore();
 
@@ -2145,7 +2164,7 @@ export async function renderMemberCardDataUrl(
     } else if (rawMemberName.length > 24) {
       nameFontSize = +(16.5 * perpusBioScale).toFixed(1);
     }
-    ctx.font = `800 ${nameFontSize}px sans-serif`;
+    ctx.font = `800 ${nameFontSize}px Arial, Helvetica, sans-serif`;
     const nameLines = wrapCanvasLines(rawMemberName, baseW - 52);
     const nameLineHeight = Math.round(nameFontSize * 1.18);
     nameLines.forEach((nLine, nIdx) => {
@@ -2155,18 +2174,18 @@ export async function renderMemberCardDataUrl(
 
     if (showNomorAnggota) {
       ctx.fillStyle = '#dbeafe';
-      ctx.font = `bold ${+(13 * perpusBioScale).toFixed(1)}px monospace`;
+      ctx.font = `bold ${+(13 * perpusBioScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
       ctx.fillText(`No. Anggota: ${anggota.nomorAnggota}`, xFront + baseW / 2, idY);
       idY += 22;
     }
 
     ctx.fillStyle = '#fcd34d';
-    ctx.font = `bold ${+(13.5 * perpusBioScale).toFixed(1)}px monospace`;
+    ctx.font = `bold ${+(13.5 * perpusBioScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(`${identityInfo.idLabel}: ${identityInfo.idValue}`, xFront + baseW / 2, idY);
 
     idY += 21;
     ctx.fillStyle = '#ffffff';
-    ctx.font = `600 ${+(13 * perpusBioScale).toFixed(1)}px sans-serif`;
+    ctx.font = `600 ${+(13 * perpusBioScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(
       `Kelas / Unit: ${anggota.kelas || (anggota.jenisAnggota === 'Umum' ? 'Masyarakat Umum' : '-')}`,
       xFront + baseW / 2,
@@ -2176,7 +2195,7 @@ export async function renderMemberCardDataUrl(
     if (showMasaBerlaku) {
       idY += 20;
       ctx.fillStyle = '#6ee7b7';
-      ctx.font = `600 ${+(12.5 * perpusBioScale).toFixed(1)}px sans-serif`;
+      ctx.font = `600 ${+(12.5 * perpusBioScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
       ctx.fillText(
         `Berlaku: ${formatMasaBerlakuDisplay(anggota.masaBerlaku, anggota.kelas, anggota.jenisAnggota, anggota.rombel)}`,
         xFront + baseW / 2,
@@ -2199,7 +2218,7 @@ export async function renderMemberCardDataUrl(
       ctx.drawImage(bcCanvas, xFront + 26, fY + 8, bcW, 68);
       ctx.fillStyle = '#172554';
       ctx.textAlign = 'center';
-      ctx.font = '800 10.5px sans-serif';
+      ctx.font = '800 10.5px Arial, Helvetica, sans-serif';
       ctx.fillText(teksFooter.toUpperCase(), xFront + 26 + bcW / 2, fY + 91);
     }
 
@@ -2210,13 +2229,13 @@ export async function renderMemberCardDataUrl(
       if (!showBarcode1D) {
         ctx.textAlign = 'left';
         ctx.fillStyle = '#172554';
-        ctx.font = '800 13.5px sans-serif';
+        ctx.font = '800 13.5px Arial, Helvetica, sans-serif';
         ctx.fillText(teksFooter.toUpperCase(), xFront + 32, fY + 38);
         ctx.fillStyle = '#334155';
-        ctx.font = 'bold 13px monospace';
+        ctx.font = 'bold 13px Arial, Helvetica, sans-serif';
         ctx.fillText(`ID: ${qrMemberIdValue}`, xFront + 32, fY + 60);
         ctx.fillStyle = '#64748b';
-        ctx.font = '11px sans-serif';
+        ctx.font = '11px Arial, Helvetica, sans-serif';
         ctx.fillText('Scan QR Pintu Masuk', xFront + 32, fY + 80);
       }
     }
@@ -2275,7 +2294,7 @@ export async function renderMemberCardDataUrl(
     if (showWatermark) {
       ctx.fillStyle = isMinimalis ? 'rgba(15,23,42,0.05)' : 'rgba(255,255,255,0.055)';
       ctx.textAlign = 'right';
-      ctx.font = '900 54px sans-serif';
+      ctx.font = '900 54px Arial, Helvetica, sans-serif';
       ctx.fillText(watermarkText, xFront + baseW - 22, yFront + 68);
     }
 
@@ -2308,15 +2327,15 @@ export async function renderMemberCardDataUrl(
     // Header Text
     ctx.textAlign = 'left';
     ctx.fillStyle = isGold ? '#fcd34d' : pal.accent;
-    ctx.font = `800 ${+(18.5 * perpusHeaderScale).toFixed(1)}px sans-serif`;
+    ctx.font = `800 ${+(18.5 * perpusHeaderScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(headerSekolah.toUpperCase(), xFront + 88, yFront + 35);
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = `bold ${+(15 * perpusHeaderScale).toFixed(1)}px sans-serif`;
+    ctx.font = `bold ${+(15 * perpusHeaderScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(headerPerpus, xFront + 88, yFront + 56);
 
     ctx.fillStyle = isMinimalis ? 'rgba(255,255,255,0.85)' : '#bfdbfe';
-    ctx.font = `${+(11.5 * perpusHeaderScale).toFixed(1)}px sans-serif`;
+    ctx.font = `${+(11.5 * perpusHeaderScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
     ctx.fillText(tagline, xFront + 88, yFront + 74);
 
     if (isModern || isMinimalis) {
@@ -2332,7 +2351,7 @@ export async function renderMemberCardDataUrl(
       ctx.fill();
       ctx.fillStyle = '#0f172a';
       ctx.textAlign = 'center';
-      ctx.font = '900 11.5px sans-serif';
+      ctx.font = '900 11.5px Arial, Helvetica, sans-serif';
       ctx.fillText(anggota.jenisAnggota.toUpperCase(), xFront + baseW - 84, yFront + 44);
     }
 
@@ -2355,7 +2374,7 @@ export async function renderMemberCardDataUrl(
       } else {
         ctx.fillStyle = '#64748b';
         ctx.textAlign = 'center';
-        ctx.font = 'bold 12px sans-serif';
+        ctx.font = 'bold 12px Arial, Helvetica, sans-serif';
         ctx.fillText('FOTO 2×3', photoX + photoW / 2, photoY + photoH / 2 + 4);
       }
 
@@ -2383,7 +2402,7 @@ export async function renderMemberCardDataUrl(
     } else if (rawMemberName.length > 24) {
       nameFontSize = +(17.5 * perpusBioScale).toFixed(1);
     }
-    ctx.font = `800 ${nameFontSize}px sans-serif`;
+    ctx.font = `800 ${nameFontSize}px Arial, Helvetica, sans-serif`;
     const nameLines = wrapCanvasLines(rawMemberName, maxNameWidth);
     const nameLineHeight = Math.round(nameFontSize * 1.18);
     nameLines.forEach((nLine, nIdx) => {
@@ -2424,15 +2443,15 @@ export async function renderMemberCardDataUrl(
     infoY += Math.round(30 * perpusBioScale);
     detailRows.forEach(([lbl, val, valColor]) => {
       ctx.fillStyle = isMinimalis ? '#64748b' : '#bfdbfe';
-      ctx.font = `600 ${+(13.5 * perpusBioScale).toFixed(1)}px sans-serif`;
+      ctx.font = `600 ${+(13.5 * perpusBioScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
       ctx.fillText(lbl, infoX, infoY);
 
       ctx.fillStyle = isMinimalis ? '#94a3b8' : '#93c5fd';
-      ctx.font = `600 ${+(13.5 * perpusBioScale).toFixed(1)}px sans-serif`;
+      ctx.font = `600 ${+(13.5 * perpusBioScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
       ctx.fillText(':', colonX, infoY);
 
       ctx.fillStyle = valColor;
-      ctx.font = `bold ${+(14 * perpusBioScale).toFixed(1)}px monospace`;
+      ctx.font = `bold ${+(14 * perpusBioScale).toFixed(1)}px Arial, Helvetica, sans-serif`;
       ctx.fillText(val, valueX, infoY);
       infoY += Math.round(28 * perpusBioScale);
     });
@@ -2453,7 +2472,7 @@ export async function renderMemberCardDataUrl(
 
       ctx.fillStyle = isMinimalis ? '#64748b' : '#fde68a';
       ctx.textAlign = 'center';
-      ctx.font = 'bold 10.5px monospace';
+      ctx.font = 'bold 10.5px Arial, Helvetica, sans-serif';
       ctx.fillText(
         isMinimalis ? 'QR CHECK-IN' : `ID: ${qrMemberIdValue}`,
         qrBoxX + 44,
@@ -2487,7 +2506,7 @@ export async function renderMemberCardDataUrl(
     } else {
       ctx.textAlign = 'left';
       ctx.fillStyle = '#1e293b';
-      ctx.font = 'bold 13.5px monospace';
+      ctx.font = 'bold 13.5px Arial, Helvetica, sans-serif';
       ctx.fillText(
         isMinimalis
           ? `ID Anggota: ${qrMemberIdValue} • ${barcodeRawSource || '-'}`
@@ -2499,7 +2518,7 @@ export async function renderMemberCardDataUrl(
 
     ctx.textAlign = 'right';
     ctx.fillStyle = isMinimalis ? '#334155' : pal.textDark;
-    ctx.font = '800 11.5px sans-serif';
+    ctx.font = '800 11.5px Arial, Helvetica, sans-serif';
     ctx.fillText(teksFooter.toUpperCase(), xFront + baseW - 30, footerY + 40);
 
     ctx.restore();
@@ -2537,7 +2556,7 @@ export async function renderMemberCardDataUrl(
     const titleY = isPortrait ? yBack + 54 : yBack + 36;
     ctx.fillStyle = pal.textDark;
     ctx.textAlign = 'center';
-    ctx.font = isPortrait ? '800 14.5px sans-serif' : '800 15.5px sans-serif';
+    ctx.font = isPortrait ? '800 14.5px Arial, Helvetica, sans-serif' : '800 15.5px Arial, Helvetica, sans-serif';
     ctx.fillText(
       (settings.ktaJudulTataTertib || 'TATA TERTIB ANGGOTA PERPUSTAKAAN').toUpperCase(),
       xBack + baseW / 2,
@@ -2584,7 +2603,7 @@ export async function renderMemberCardDataUrl(
     let lineHeight = isPortrait ? 16 : 14.5;
     let itemGap = isPortrait ? 5.5 : 3.5;
 
-    ctx.font = `${fontSize}px sans-serif`;
+    ctx.font = `${fontSize}px Arial, Helvetica, sans-serif`;
     const activeRules = rules
       .slice(0, 7)
       .map((r) => String(r).replace(/^\s*\d+[\.\)]\s*/, '').trim());
@@ -2598,7 +2617,7 @@ export async function renderMemberCardDataUrl(
       fontSize = isPortrait ? 11 : 10.5;
       lineHeight = isPortrait ? 14.5 : 13.5;
       itemGap = isPortrait ? 3.5 : 2;
-      ctx.font = `${fontSize}px sans-serif`;
+      ctx.font = `${fontSize}px Arial, Helvetica, sans-serif`;
       wrappedItems = activeRules.map((r) => wrapCanvasLines(r, maxTextWidth));
     }
 
@@ -2608,12 +2627,12 @@ export async function renderMemberCardDataUrl(
       // Draw bullet number in bold primary color (hanging indent)
       ctx.textAlign = 'left';
       ctx.fillStyle = pal.textDark;
-      ctx.font = `bold ${fontSize}px sans-serif`;
+      ctx.font = `bold ${fontSize}px Arial, Helvetica, sans-serif`;
       ctx.fillText(`${idx + 1}.`, numColX, currentRuleY);
 
       // Draw wrapped lines aligned cleanly and right-left justified (rapi kanan-kiri)
       ctx.fillStyle = '#334155';
-      ctx.font = `${fontSize}px sans-serif`;
+      ctx.font = `${fontSize}px Arial, Helvetica, sans-serif`;
       lines.forEach((line, lineIdx) => {
         if (currentRuleY + lineIdx * lineHeight <= rulesBottomLimit + 4) {
           const isLastLine = lineIdx === lines.length - 1;
@@ -2651,12 +2670,12 @@ export async function renderMemberCardDataUrl(
       if (isPortrait) {
         ctx.fillStyle = '#334155';
         ctx.textAlign = 'center';
-        ctx.font = 'bold 9.5px monospace';
+        ctx.font = 'bold 9.5px Arial, Helvetica, sans-serif';
         ctx.fillText(qrMemberIdValue, xBack + 61, sigBoxY + 80);
       } else {
         ctx.textAlign = 'left';
         ctx.fillStyle = '#64748b';
-        ctx.font = '11.5px sans-serif';
+        ctx.font = '11.5px Arial, Helvetica, sans-serif';
         ctx.fillText(headerPerpus, xBack + 110, sigBoxY + 18);
         ctx.fillText(
           `Tanggal Persetujuan: ${titimangsaInfo.tanggalText}`,
@@ -2664,7 +2683,7 @@ export async function renderMemberCardDataUrl(
           sigBoxY + 36
         );
         ctx.fillStyle = '#334155';
-        ctx.font = 'bold 11px monospace';
+        ctx.font = 'bold 11px Arial, Helvetica, sans-serif';
         ctx.fillText(
           isMinimalis ? `ID: ${qrMemberIdValue}` : `ID Check-In: ${qrMemberIdValue}`,
           xBack + 110,
@@ -2674,7 +2693,7 @@ export async function renderMemberCardDataUrl(
     } else if (!isPortrait) {
       ctx.textAlign = 'left';
       ctx.fillStyle = '#64748b';
-      ctx.font = '11.5px sans-serif';
+      ctx.font = '11.5px Arial, Helvetica, sans-serif';
       ctx.fillText(headerPerpus, xBack + 24, sigBoxY + 18);
       ctx.fillText(
         `Tanggal Persetujuan: ${titimangsaInfo.tanggalText}`,
@@ -2682,7 +2701,7 @@ export async function renderMemberCardDataUrl(
         sigBoxY + 36
       );
       ctx.fillStyle = '#334155';
-      ctx.font = 'bold 11px monospace';
+      ctx.font = 'bold 11px Arial, Helvetica, sans-serif';
       ctx.fillText(`ID Check-In: ${qrMemberIdValue}`, xBack + 24, sigBoxY + 54);
     }
 
@@ -2805,7 +2824,7 @@ export async function renderMemberCardDataUrl(
 
     ctx.textAlign = sigIsLeft ? 'left' : 'center';
     ctx.fillStyle = '#64748b';
-    ctx.font = '11px sans-serif';
+    ctx.font = '11px Arial, Helvetica, sans-serif';
     ctx.fillText(
       titimangsaInfo.fullTitimangsa,
       sigAnchorX,
@@ -2813,7 +2832,7 @@ export async function renderMemberCardDataUrl(
     );
 
     ctx.fillStyle = '#1e293b';
-    ctx.font = '11.5px sans-serif';
+    ctx.font = '11.5px Arial, Helvetica, sans-serif';
     ctx.fillText(backJabatan, sigAnchorX, sigBoxY + (isPortrait ? 20 : 14));
 
     const sigAreaTop = sigBoxY + (isPortrait ? 24 : 18);
@@ -2859,14 +2878,14 @@ export async function renderMemberCardDataUrl(
         ctx.scale(backTtdScale, backTtdScale);
         ctx.textAlign = sigIsLeft ? 'left' : 'center';
         ctx.fillStyle = pal.textDark;
-        ctx.font = 'bold italic 13.5px serif';
+        ctx.font = 'bold italic 13.5px Arial, Helvetica, sans-serif';
         ctx.fillText('ttd', 0, 0);
         ctx.restore();
       }
     }
 
     ctx.fillStyle = pal.textDark;
-    ctx.font = '800 12px sans-serif';
+    ctx.font = '800 12px Arial, Helvetica, sans-serif';
     ctx.fillText(backNama, sigAnchorX, sigBoxY + (isPortrait ? 72 : 66));
     const bNameW = ctx.measureText(backNama).width;
     ctx.fillRect(
@@ -2877,7 +2896,7 @@ export async function renderMemberCardDataUrl(
     );
 
     ctx.fillStyle = '#334155';
-    ctx.font = '10.5px monospace';
+    ctx.font = '10.5px Arial, Helvetica, sans-serif';
     ctx.fillText(`NIP. ${backNip}`, sigAnchorX, sigBoxY + (isPortrait ? 86 : 80));
 
     ctx.restore();
@@ -2998,7 +3017,7 @@ export async function printMemberCardsIdentical(
             background: #ffffff !important;
             margin: 0 !important;
             padding: 4mm !important;
-            font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+            font-family: Arial, Helvetica, sans-serif;
           }
           .kta-print-grid {
             display: flex;

@@ -23,7 +23,7 @@ import {
   KTA_CARD_SIZES,
   KTA_PRINT_LAYOUTS,
   normalizeKtaPrintLayout,
-} from '../components/KartuAnggota';
+} from '../utils/ktaConstants';
 import { ExactMemberCardPreview } from '../components/ExactMemberCardPreview';
 import { QrMemberModal } from '../components/QrMemberModal';
 import { MemberPhotoStudioModal } from '../components/MemberPhotoStudioModal';
@@ -349,19 +349,32 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
     setPickerLimit(60);
   }, [searchQuery, filterJenis, filterKelas]);
 
-  const filteredMembers = React.useMemo(() => {
+  const { filteredMembers, isClassSearchActive } = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return anggota.filter((m) => {
+    const qCompact = q.replace(/[\s\-_./]+/g, '');
+    const targetKelas = filterKelas.trim().toLowerCase();
+    let hasClassMatch = Boolean(targetKelas);
+    const list = anggota.filter((m) => {
+      const classFields = [m.kelas, m.rombel, m.rombelSaatIni]
+        .filter((v): v is string => Boolean(v && v.trim() && v.trim() !== '-'))
+        .map((v) => v.trim().toLowerCase());
+      const byClassQuery =
+        Boolean(q) &&
+        classFields.some(
+          (c) => c.includes(q) || (qCompact.length >= 2 && c.replace(/[\s\-_./]+/g, '').includes(qCompact))
+        );
+      if (byClassQuery) hasClassMatch = true;
       const matchQuery =
         !q ||
         m.nama.toLowerCase().includes(q) ||
         m.nomorAnggota.toLowerCase().includes(q) ||
         (m.nisNip && m.nisNip.toLowerCase().includes(q)) ||
-        (m.kelas && m.kelas.toLowerCase().includes(q));
+        byClassQuery;
       const matchJenis = !filterJenis || m.jenisAnggota === filterJenis;
-      const matchKelas = !filterKelas || (m.kelas || '').trim() === filterKelas;
+      const matchKelas = !targetKelas || classFields.includes(targetKelas);
       return matchQuery && matchJenis && matchKelas;
     });
+    return { filteredMembers: list, isClassSearchActive: hasClassMatch };
   }, [anggota, searchQuery, filterJenis, filterKelas]);
 
   const allFilteredSelected =
@@ -1319,7 +1332,7 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
                     Tidak ada anggota yang sesuai dengan filter kelas/unit atau kata kunci pencarian.
                   </div>
                 ) : (
-                  filteredMembers.slice(0, pickerLimit).map((m) => {
+                  (isClassSearchActive ? filteredMembers : filteredMembers.slice(0, pickerLimit)).map((m) => {
                     const isSelected = selectedMemberIdSet.has(m.id);
                     return (
                       <button
@@ -1348,7 +1361,7 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
                     );
                   })
                 )}
-                {filteredMembers.length > pickerLimit && (
+                {!isClassSearchActive && filteredMembers.length > pickerLimit && (
                   <button
                     type="button"
                     onClick={() => setPickerLimit((prev) => prev + 100)}

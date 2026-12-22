@@ -45,7 +45,8 @@ import { DatabaseState, db, DEFAULT_SIRKULASI_GAS_URL, formatMasaBerlakuDisplay 
 import { Settings, SocialMediaPlatform } from '../types';
 import { applyDynamicFavicon } from '../utils/siteIconHelper';
 import { KopSurat, LogoJawaTengah, LogoSmasaKudus, LogoKabupatenKudus, LogoPerpustakaanSmasa } from '../components/KopSurat';
-import { KartuAnggota, KTA_TEMPLATES, KTA_COLOR_THEMES } from '../components/KartuAnggota';
+import { KTA_TEMPLATES, KTA_COLOR_THEMES } from '../utils/ktaConstants';
+import { ExactMemberCardPreview } from '../components/ExactMemberCardPreview';
 import { exportToExcel, SheetExportData } from '../utils/exportImport';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { BukuTamuModeConfigCard } from '../components/BukuTamuModeConfigCard';
@@ -600,11 +601,19 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
     nomorAnggota: 'AGT-000000',
     nisNip: '-',
     nama: 'Contoh Nama Anggota',
-    jenisAnggota: 'Siswa',
+    jenisAnggota: 'Siswa' as const,
     kelas: '-',
+    jenisKelamin: 'L' as const,
+    tanggalLahir: '2008-01-01',
+    alamat: '-',
+    noHp: '-',
+    email: '-',
+    tanggalDaftar: '2026-01-01',
     masaBerlaku: '',
-    status: 'AKTIF',
+    status: 'AKTIF' as const,
     foto: '',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
   };
 
   const handleSaveAll = async (e?: React.FormEvent) => {
@@ -1935,7 +1944,16 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             </div>
 
             <div className="p-4 sm:p-6 bg-slate-50 border border-slate-300 rounded-2xl overflow-x-auto shadow-inner flex flex-wrap justify-center gap-6">
-              <KartuAnggota anggota={sampleMember} settings={formSettings} showBack={true} />
+              <ExactMemberCardPreview
+                anggota={sampleMember}
+                settings={{
+                  ...formSettings,
+                  ktaTemplate: 'klasik',
+                  ktaUkuranKartu: 'cr80',
+                  ktaSusunanCetak: 'perpus_depan_belakang',
+                }}
+                showBack={true}
+              />
             </div>
           </div>
 
