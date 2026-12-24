@@ -25,6 +25,7 @@ import {
   ChevronRight,
   PanelLeftClose,
   PanelLeftOpen,
+  Clapperboard,
 } from 'lucide-react';
 import { UserRole, Settings } from '../types';
 import { LogoSmasaKudus } from './KopSurat';
@@ -133,6 +134,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       shadow: '0 10px 20px -8px rgba(192, 38, 211, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
       accent: '#C026D3',
     },
+    'karya-siswa-guru': {
+      gradient: 'linear-gradient(135deg, #EC4899 0%, #DB2777 55%, #BE185D 100%)',
+      shadow: '0 10px 20px -8px rgba(219, 39, 119, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
+      accent: '#DB2777',
+    },
     'request-buku': {
       gradient: 'linear-gradient(135deg, #F43F5E 0%, #E11D48 55%, #BE123C 100%)',
       shadow: '0 10px 20px -8px rgba(225, 29, 72, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
@@ -198,6 +204,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { key: 'chat-admin', label: 'Chat & Bantuan Pemustaka', icon: <MessageSquare className="w-[18px] h-[18px]" /> },
     { key: 'kunjungan', label: 'Kunjungan Presensi', icon: <UserCheck className="w-[18px] h-[18px]" /> },
     { key: 'ruang-baca', label: 'Ruang Baca Virtual', icon: <BookOpen className="w-[18px] h-[18px]" /> },
+    { key: 'karya-siswa-guru', label: 'Karya Siswa & Guru', icon: <Clapperboard className="w-[18px] h-[18px]" /> },
     { key: 'request-buku', label: 'Request / Usulan Buku', icon: <MessageSquarePlus className="w-[18px] h-[18px]" /> },
     { key: 'stock-opname', label: 'Stock Opname Barcode', icon: <ClipboardCheck className="w-[18px] h-[18px]" /> },
     { key: 'bebas-pustaka', label: 'Surat Bebas Pustaka', icon: <FileCheck2 className="w-[18px] h-[18px]" />, group: 'Pencetakan & Surat Resmi' },

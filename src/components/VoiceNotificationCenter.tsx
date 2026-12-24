@@ -66,7 +66,7 @@ export const VoiceNotificationCenter: React.FC = () => {
     <>
       {/* Toast Notification Popups (Floats cleanly above the bottom action buttons) */}
       {notifications.length > 0 && (
-        <div className="fixed bottom-24 right-4 sm:right-6 z-50 flex flex-col items-end gap-2.5 max-w-md w-full pointer-events-none px-4 sm:px-0 no-print">
+        <div className="fixed bottom-[calc(116px+env(safe-area-inset-bottom,0px))] lg:bottom-16 right-3 lg:right-4 z-50 flex flex-col items-end gap-2.5 max-w-md w-full pointer-events-none px-4 sm:px-0 no-print">
           {notifications.map((notif) => {
             let styleBox =
               'bg-slate-900/95 border-blue-500/50 text-white shadow-2xl ring-1 ring-blue-400/30';
@@ -139,10 +139,12 @@ export const VoiceNotificationCenter: React.FC = () => {
         </div>
       )}
 
-      {/* Floating Audio Toggle Button */}
+      {/* Floating Audio Toggle Button: Kecil & sejajar adaptif dengan tombol chat */}
       <div
-        className={`fixed bottom-6 ${
-          hasChatButton ? 'right-22 sm:right-24' : 'right-6'
+        className={`fixed bottom-[calc(72px+env(safe-area-inset-bottom,0px))] lg:bottom-4 ${
+          hasChatButton
+            ? 'right-[56px] sm:right-[60px] lg:right-[64px]'
+            : 'right-3 lg:right-4'
         } z-40 no-print transition-all duration-300`}
       >
         <button
@@ -154,23 +156,23 @@ export const VoiceNotificationCenter: React.FC = () => {
               ? 'Suara Notifikasi: Aktif (Klik untuk membisukan)'
               : 'Suara Notifikasi: Nonaktif (Klik untuk mengaktifkan)'
           }
-          className={`relative group pointer-events-auto w-12 h-12 sm:w-13 sm:h-13 rounded-full shadow-2xl border flex items-center justify-center transition-all duration-300 cursor-pointer hover:scale-105 active:scale-95 ${
+          className={`relative group pointer-events-auto w-9 h-9 sm:w-10 sm:h-10 rounded-full shadow-lg border flex items-center justify-center transition-all duration-200 cursor-pointer opacity-90 hover:opacity-100 hover:scale-105 active:scale-95 ${
             audioEnabled
-              ? 'bg-slate-900/95 hover:bg-slate-800 text-emerald-400 border-emerald-500/40 shadow-emerald-950/40 ring-2 ring-emerald-500/20'
-              : 'bg-slate-900/90 hover:bg-slate-800 text-slate-400 border-slate-700 shadow-slate-950/40'
+              ? 'bg-slate-900/95 hover:bg-slate-800 text-emerald-400 border-emerald-500/40 shadow-emerald-950/30 ring-1 ring-emerald-500/20'
+              : 'bg-slate-900/90 hover:bg-slate-800 text-slate-400 border-slate-700 shadow-slate-950/30'
           }`}
         >
           {audioEnabled ? (
             <>
-              <Volume2 className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-400" />
-              <span className="absolute top-0.5 right-0.5 w-3 h-3 bg-emerald-400 border-2 border-slate-900 rounded-full shadow-xs">
+              <Volume2 className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-emerald-400" />
+              <span className="absolute top-0 right-0 w-2.5 h-2.5 bg-emerald-400 border-[1.5px] border-slate-900 rounded-full shadow-xs">
                 <span className="absolute inset-0 rounded-full bg-emerald-400 animate-ping opacity-75"></span>
               </span>
             </>
           ) : (
             <>
-              <VolumeX className="w-5 h-5 sm:w-6 sm:h-6 text-slate-400" />
-              <span className="absolute top-0.5 right-0.5 w-3 h-3 bg-slate-500 border-2 border-slate-900 rounded-full shadow-xs"></span>
+              <VolumeX className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-slate-400" />
+              <span className="absolute top-0 right-0 w-2.5 h-2.5 bg-slate-500 border-[1.5px] border-slate-900 rounded-full shadow-xs"></span>
             </>
           )}
         </button>

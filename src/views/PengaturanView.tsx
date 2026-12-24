@@ -50,6 +50,7 @@ import { ExactMemberCardPreview } from '../components/ExactMemberCardPreview';
 import { exportToExcel, SheetExportData } from '../utils/exportImport';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { BukuTamuModeConfigCard } from '../components/BukuTamuModeConfigCard';
+import { PortalVisibilityConfigCard } from '../components/PortalVisibilityConfigCard';
 import {
   SocialBrandLogo,
   SOCIAL_PLATFORM_LIST,
@@ -111,6 +112,8 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
       '/assets/aistudio/image_0dc2c5e9.png',
     publikPengumumanRunning: dbState.settings.publikPengumumanRunning ?? 'Selamat Datang di Perpustakaan SMA Negeri 1 Kudus • Layanan Sirkulasi & Presensi Mandiri Tersedia • Harap Membawa Kartu Tanda Anggota (KTA)',
     publikTampilkanRunningText: dbState.settings.publikTampilkanRunningText ?? true,
+    portalMenuVisibility: dbState.settings.portalMenuVisibility ?? {},
+    portalHeroCardVisibility: dbState.settings.portalHeroCardVisibility ?? {},
     publikHeroBadge: dbState.settings.publikHeroBadge ?? '',
     publikHeroJudul: dbState.settings.publikHeroJudul ?? 'Literasi Unggul',
     publikHeroSubjudul: dbState.settings.publikHeroSubjudul ?? 'untuk Masa Depan Cerah',
@@ -2425,6 +2428,12 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
               Teks ini akan berjalan di bilah atas paling mencolok pada layar Portal Publik bagi seluruh siswa dan pengunjung.
             </span>
           </div>
+
+          {/* PENGATURAN TAYANG / SEMBUNYI MENU NAVIGASI & KARTU LAYANAN BERANDA */}
+          <PortalVisibilityConfigCard
+            formSettings={formSettings}
+            onUpdate={(patch) => setFormSettings((prev) => ({ ...prev, ...patch }))}
+          />
 
           {/* INFORMASI HERO & DISPLAY UTAMA */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">

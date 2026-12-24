@@ -40,6 +40,7 @@ import {
   ChevronRight,
   PanelLeftClose,
   PanelLeftOpen,
+  Clapperboard,
 } from 'lucide-react';
 import { DatabaseState, db, formatMasaBerlakuDisplay } from '../services/db';
 import { User, Anggota, Buku, Eksemplar, Peminjaman, PeminjamanItem, UserRole, Settings } from '../types';
@@ -53,6 +54,7 @@ import { BookCover } from '../components/BookCover';
 import { BookDetailModal } from '../components/BookDetailModal';
 import { ChangePasswordModal } from '../components/ChangePasswordModal';
 import { RuangBacaVirtualSibi } from '../components/RuangBacaVirtualSibi';
+import { KaryaSiswaGuruGallery } from '../components/KaryaSiswaGuruGallery';
 import { FloatingChatButton } from '../components/FloatingChatButton';
 import { MemberPhoto } from '../components/MemberPhoto';
 import {
@@ -79,6 +81,7 @@ export type MandiriTab =
   | 'dashboard'
   | 'koleksi'
   | 'ruangbaca'
+  | 'karya'
   | 'profil'
   | 'kartu'
   | 'pinjam'
@@ -108,6 +111,8 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
   const { anggota, buku, eksemplar, peminjaman, denda, kunjungan, settings } = dbState;
   const isDark = theme.isDark;
   const ruangBacaAktif = settings?.ruangBacaAktif !== false;
+  const isRegisteredMemberForKarya = currentUser.role !== 'TAMU';
+  const karyaAktif = settings?.karyaAktif !== false && isRegisteredMemberForKarya;
 
   // Active tab state - default to themed Dashboard Pemustaka
   const [activeTab, setActiveTab] = useState<MandiriTab>('dashboard');
@@ -128,7 +133,10 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
     if (!ruangBacaAktif && activeTab === 'ruangbaca') {
       setActiveTab('dashboard');
     }
-  }, [ruangBacaAktif, activeTab]);
+    if (!karyaAktif && activeTab === 'karya') {
+      setActiveTab('dashboard');
+    }
+  }, [ruangBacaAktif, karyaAktif, activeTab]);
 
   const toggleDesktopSidebar = () => {
     setIsDesktopCollapsed((prev) => {
@@ -463,6 +471,7 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
     koleksi: 'Katalog Koleksi Buku (OPAC)',
     reservasi: 'Reservasi & Antrean Buku Saya',
     ruangbaca: 'Ruang Baca Virtual (E-Book)',
+    karya: 'Karya Siswa & Guru',
     pinjam: 'Peminjaman Mandiri Barcode',
     perpanjang: 'Perpanjangan & Pengembalian Mandiri',
     riwayat: 'Riwayat Transaksi Peminjaman',
@@ -814,6 +823,11 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
       shadow: '0 10px 20px -8px rgba(192, 38, 211, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
       accent: '#C026D3',
     },
+    karya: {
+      gradient: 'linear-gradient(135deg, #EC4899 0%, #DB2777 55%, #BE185D 100%)',
+      shadow: '0 10px 20px -8px rgba(219, 39, 119, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
+      accent: '#DB2777',
+    },
     pinjam: {
       gradient: 'linear-gradient(135deg, #06B6D4 0%, #0891B2 55%, #0E7490 100%)',
       shadow: '0 10px 20px -8px rgba(8, 145, 178, 0.58), inset 0 1px 0 rgba(255,255,255,0.35)',
@@ -881,6 +895,17 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
             shortLabel: 'E-Book',
             icon: <BookOpen className="w-[18px] h-[18px]" />,
             badge: 'E-BOOK',
+          },
+        ]
+      : []),
+    ...(karyaAktif
+      ? [
+          {
+            key: 'karya' as MandiriTab,
+            label: 'Karya Siswa & Guru',
+            shortLabel: 'Karya',
+            icon: <Clapperboard className="w-[18px] h-[18px]" />,
+            badge: 'VIDEO',
           },
         ]
       : []),
@@ -2551,6 +2576,22 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
               currentUser={currentUser}
               userRole={currentUser.role}
               isStudent={currentUser.role === 'SISWA'}
+            />
+          </div>
+        )}
+
+        {/* ----------------------------------------------------------------- */}
+        {/* TAB: KARYA SISWA & GURU (BUKU/PDF + EMBED VIDEO)                   */}
+        {/* ----------------------------------------------------------------- */}
+        {activeTab === 'karya' && karyaAktif && (
+          <div key="tab-karya" className="catalog-enter-from-right">
+            <KaryaSiswaGuruGallery
+              settings={settings}
+              mode="member"
+              currentUser={currentUser}
+              memberDefaultName={currentMember.nama}
+              memberDefaultRole={currentUser.role === 'GURU' ? 'GURU' : 'SISWA'}
+              memberDefaultDetail={currentMember.kelas || roleLabel}
             />
           </div>
         )}

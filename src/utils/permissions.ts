@@ -146,6 +146,7 @@ export type AdminNavTabKey =
   | 'chat-admin'
   | 'kunjungan'
   | 'ruang-baca'
+  | 'karya-siswa-guru'
   | 'request-buku'
   | 'stock-opname'
   | 'bebas-pustaka'
@@ -166,6 +167,7 @@ export const ADMIN_TAB_TITLES: Record<AdminNavTabKey, string> = {
   'chat-admin': 'Chat & Bantuan Pemustaka',
   kunjungan: 'Presensi Kunjungan Pemustaka',
   'ruang-baca': 'Ruang Baca Virtual',
+  'karya-siswa-guru': 'Karya Siswa & Guru',
   'request-buku': 'Request / Usulan Buku Pemustaka',
   'stock-opname': 'Stock Opname Barcode Koleksi',
   'bebas-pustaka': 'Surat Keterangan Bebas Pustaka',
@@ -212,6 +214,8 @@ export function canAccessAdminTab(
     case 'ruang-baca':
       // Admin & Petugas always retain access so Ruang Baca can be managed/re-enabled; Pimpinan follows visibility toggle.
       if (role === 'PIMPINAN' && options?.ruangBacaAktif === false) return false;
+      return hasPermission(role, 'view_catalog');
+    case 'karya-siswa-guru':
       return hasPermission(role, 'view_catalog');
     case 'request-buku':
       return hasPermission(role, 'view_catalog');

@@ -33,6 +33,7 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const KARYA_HTML_DIR = path.join(DATA_DIR, 'karya_html');
 const DB_FILE = path.join(DATA_DIR, 'database.json');
 const DB_TMP_FILE = path.join(DATA_DIR, 'database.tmp.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
@@ -995,6 +996,9 @@ if (!fs.existsSync(DATA_DIR)) {
 if (!fs.existsSync(BACKUP_DIR)) {
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
 }
+if (!fs.existsSync(KARYA_HTML_DIR)) {
+  fs.mkdirSync(KARYA_HTML_DIR, { recursive: true });
+}
 
 // -------------------------------------------------------------
 // REAL-TIME SERVER-SENT EVENTS (SSE) FOR MULTI-DEVICE SYNC
@@ -1064,6 +1068,13 @@ function buildPublicDatabaseSnapshot(parsed: any): any {
       stempelUrl: typeof p?.stempelUrl === 'string' && p.stempelUrl.startsWith('data:image/') ? '' : p?.stempelUrl,
     }));
   }
+  // Karya Siswa & Guru hanya boleh dilihat oleh anggota terdaftar (jangan kirim isi ke payload publik)
+  rawSettings.karyaPublishedCount = Array.isArray(rawSettings.karyaSiswaGuru)
+    ? rawSettings.karyaSiswaGuru.filter((k: any) => k?.status === 'TERBIT').length
+    : 0;
+  rawSettings.karyaSiswaGuru = [];
+  rawSettings.karyaAllowDownloadUserIds = [];
+  rawSettings.karyaAllowSubmitUserIds = [];
 
   const compactAnggota = Array.isArray(parsed.anggota)
     ? parsed.anggota.map((a: any) => ({
@@ -1453,11 +1464,13 @@ app.post('/api/settings', (req, res) => {
     if (!incoming || typeof incoming !== 'object') {
       return res.status(400).json({ success: false, error: 'Format pengaturan tidak valid' });
     }
+    const sanitizedIncoming = { ...incoming };
+    delete sanitizedIncoming.karyaPublishedCount;
     const current = readSettings() || readDatabase()?.settings || {};
     const updated = {
       ...current,
-      ...incoming,
-      _settingsUpdatedAt: Math.max(Number(incoming._settingsUpdatedAt || 0), Date.now()),
+      ...sanitizedIncoming,
+      _settingsUpdatedAt: Math.max(Number(sanitizedIncoming._settingsUpdatedAt || 0), Date.now()),
     };
     writeSettings(updated);
 
@@ -1484,6 +1497,317 @@ app.post('/api/settings', (req, res) => {
     return res.json({ success: true, settings: updated, revision: updatedRevision, message: 'Pengaturan berhasil disimpan permanen' });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Gagal menyimpan pengaturan' });
+  }
+});
+
+// In-memory TTL cache + cooldown for /api/karya/meta (prevents repeated bursts & upstream 429)
+const karyaMetaCache = new Map<string, { ts: number; payload: any }>();
+const KARYA_META_TTL_MS = 6 * 60 * 60 * 1000;
+const KARYA_META_MAX_ENTRIES = 200;
+let karyaMetaCooldownUntil = 0;
+
+function saveKaryaMetaCache(url: string, payload: any) {
+  if (karyaMetaCache.size >= KARYA_META_MAX_ENTRIES) {
+    const oldestKey = karyaMetaCache.keys().next().value;
+    if (oldestKey) karyaMetaCache.delete(oldestKey);
+  }
+  karyaMetaCache.set(url, { ts: Date.now(), payload });
+}
+
+// -------------------------------------------------------------
+// KARYA SISWA & GURU: UPLOAD & SANDBOXED SERVE FOR HTML APPS
+// -------------------------------------------------------------
+const KARYA_HTML_MAX_BYTES = 5 * 1024 * 1024; // 5 MB
+const KARYA_HTML_ID_REGEX = /^[a-zA-Z0-9_-]{4,80}$/;
+
+function resolveSafeKaryaHtmlPath(id: string): string | null {
+  if (!KARYA_HTML_ID_REGEX.test(id)) return null;
+  const baseDir = path.resolve(KARYA_HTML_DIR);
+  const target = path.resolve(baseDir, `${id}.html`);
+  if (!target.startsWith(baseDir + path.sep)) return null;
+  return target;
+}
+
+// POST /api/karya/upload-html - Store a self-contained index.html/.html/.htm file safely
+app.post('/api/karya/upload-html', (req, res) => {
+  try {
+    const rawContent = req.body?.htmlContent;
+    const rawName = String(req.body?.fileName || 'index.html').trim();
+
+    if (typeof rawContent !== 'string' || rawContent.trim().length === 0) {
+      return res.status(400).json({ success: false, error: 'Isi file HTML tidak boleh kosong.' });
+    }
+
+    const baseName = path.basename(rawName).replace(/[\x00-\x1f\x7f<>:"/\\|?*]/g, '_').trim() || 'index.html';
+    if (!/\.(html|htm)$/i.test(baseName)) {
+      return res.status(400).json({ success: false, error: 'Hanya file .html atau .htm yang diperbolehkan.' });
+    }
+
+    const sizeBytes = Buffer.byteLength(rawContent, 'utf8');
+    if (sizeBytes > KARYA_HTML_MAX_BYTES) {
+      return res.status(413).json({ success: false, error: 'Ukuran file HTML melebihi batas maksimal 5 MB.' });
+    }
+
+    if (!fs.existsSync(KARYA_HTML_DIR)) {
+      fs.mkdirSync(KARYA_HTML_DIR, { recursive: true });
+    }
+
+    const id = `html_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+    const targetPath = resolveSafeKaryaHtmlPath(id);
+    if (!targetPath) {
+      return res.status(500).json({ success: false, error: 'Gagal menyiapkan lokasi file.' });
+    }
+
+    const tmpPath = `${targetPath}.tmp`;
+    fs.writeFileSync(tmpPath, rawContent, 'utf8');
+    fs.renameSync(tmpPath, targetPath);
+
+    return res.json({
+      success: true,
+      id,
+      url: `/api/karya/html/${id}`,
+      fileName: baseName,
+      sizeBytes,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Gagal mengunggah file HTML.' });
+  }
+});
+
+// GET /api/karya/html/:id - Serve uploaded HTML strictly isolated inside an opaque CSP sandbox
+app.get('/api/karya/html/:id', (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const targetPath = resolveSafeKaryaHtmlPath(id);
+    if (!targetPath) {
+      return res.status(400).type('text/plain').send('ID karya HTML tidak valid.');
+    }
+    if (!fs.existsSync(targetPath)) {
+      return res.status(404).type('text/plain').send('File HTML tidak ditemukan.');
+    }
+    const stat = fs.lstatSync(targetPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      return res.status(403).type('text/plain').send('Akses file ditolak.');
+    }
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader(
+      'Content-Security-Policy',
+      "sandbox allow-scripts allow-forms allow-popups; default-src 'self' https: http: data: blob: 'unsafe-inline' 'unsafe-eval';"
+    );
+    const htmlContent = fs.readFileSync(targetPath, 'utf8');
+    return res.send(htmlContent);
+  } catch (err: any) {
+    return res.status(500).type('text/plain').send('Gagal memuat file HTML.');
+  }
+});
+
+// DELETE /api/karya/html/:id - Clean up an uploaded HTML file when removed
+app.delete('/api/karya/html/:id', (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const targetPath = resolveSafeKaryaHtmlPath(id);
+    if (!targetPath) {
+      return res.status(400).json({ success: false, error: 'ID karya HTML tidak valid.' });
+    }
+    if (fs.existsSync(targetPath)) {
+      const stat = fs.lstatSync(targetPath);
+      if (stat.isFile() && !stat.isSymbolicLink()) {
+        fs.unlinkSync(targetPath);
+      }
+    }
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Gagal menghapus file HTML.' });
+  }
+});
+
+// GET /api/karya/meta - Safe metadata fetcher for auto cover thumbnail (Vimeo/YouTube oEmbed & web og:image) and video dimensions
+app.get('/api/karya/meta', async (req, res) => {
+  const rawUrl = String(req.query.url || '').trim();
+  if (!rawUrl) {
+    return res.status(400).json({ success: false, error: 'URL wajib diisi.' });
+  }
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    return res.status(400).json({ success: false, error: 'Format URL tidak valid.' });
+  }
+  if (!['https:', 'http:'].includes(parsedUrl.protocol)) {
+    return res.status(400).json({ success: false, error: 'Hanya URL http/https yang didukung.' });
+  }
+  const hostname = parsedUrl.hostname.toLowerCase();
+  // SSRF guard: reject localhost, loopback, link-local, and RFC1918 private IPs
+  if (
+    hostname === 'localhost' ||
+    hostname === '::1' ||
+    hostname.endsWith('.local') ||
+    /^(127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(hostname)
+  ) {
+    return res.status(403).json({ success: false, error: 'Host internal tidak diizinkan.' });
+  }
+
+  const cachedMeta = karyaMetaCache.get(rawUrl);
+  if (cachedMeta && Date.now() - cachedMeta.ts < KARYA_META_TTL_MS) {
+    return res.json(cachedMeta.payload);
+  }
+  if (Date.now() < karyaMetaCooldownUntil) {
+    return res.json({ success: false, rateLimited: true, error: 'Batas pengambilan metadata sementara aktif. Coba lagi sebentar.' });
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const cleanHost = hostname.replace(/^www\./, '');
+
+    // 1. YouTube oEmbed (returns real width/height + thumbnail_url)
+    if (
+      cleanHost === 'youtube.com' ||
+      cleanHost === 'm.youtube.com' ||
+      cleanHost === 'youtu.be' ||
+      cleanHost === 'youtube-nocookie.com'
+    ) {
+      const oembedRes = await fetch(
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(rawUrl)}&format=json`,
+        { signal: controller.signal, headers: { 'User-Agent': 'SIPERPUS-MetadataBot/1.0' } }
+      );
+      clearTimeout(timer);
+      if (oembedRes.ok) {
+        const meta: any = await oembedRes.json();
+        const payload = {
+          success: true,
+          thumbnailUrl: typeof meta.thumbnail_url === 'string' ? meta.thumbnail_url : undefined,
+          width: Number(meta.width) || undefined,
+          height: Number(meta.height) || undefined,
+          title: typeof meta.title === 'string' ? meta.title : undefined,
+          provider: 'YouTube',
+        };
+        saveKaryaMetaCache(rawUrl, payload);
+        return res.json(payload);
+      }
+      if (oembedRes.status === 429) karyaMetaCooldownUntil = Date.now() + 60_000;
+      const ytMiss = { success: false, error: 'Metadata YouTube tidak tersedia.' };
+      saveKaryaMetaCache(rawUrl, ytMiss);
+      return res.json(ytMiss);
+    }
+
+    // 2. Vimeo oEmbed (returns real thumbnail_url + width/height)
+    if (cleanHost === 'vimeo.com' || cleanHost === 'player.vimeo.com') {
+      const oembedRes = await fetch(
+        `https://vimeo.com/api/oembed.json?url=${encodeURIComponent(rawUrl)}`,
+        { signal: controller.signal, headers: { 'User-Agent': 'SIPERPUS-MetadataBot/1.0' } }
+      );
+      clearTimeout(timer);
+      if (oembedRes.ok) {
+        const meta: any = await oembedRes.json();
+        const payload = {
+          success: true,
+          thumbnailUrl: typeof meta.thumbnail_url === 'string' ? meta.thumbnail_url : undefined,
+          width: Number(meta.width) || undefined,
+          height: Number(meta.height) || undefined,
+          title: typeof meta.title === 'string' ? meta.title : undefined,
+          provider: 'Vimeo',
+        };
+        saveKaryaMetaCache(rawUrl, payload);
+        return res.json(payload);
+      }
+      if (oembedRes.status === 429) karyaMetaCooldownUntil = Date.now() + 60_000;
+      const vimeoMiss = { success: false, error: 'Metadata Vimeo tidak tersedia.' };
+      saveKaryaMetaCache(rawUrl, vimeoMiss);
+      return res.json(vimeoMiss);
+    }
+
+    // 3. TikTok oEmbed
+    if (cleanHost.endsWith('tiktok.com')) {
+      const oembedRes = await fetch(
+        `https://www.tiktok.com/oembed?url=${encodeURIComponent(rawUrl)}`,
+        { signal: controller.signal, headers: { 'User-Agent': 'SIPERPUS-MetadataBot/1.0' } }
+      );
+      clearTimeout(timer);
+      if (oembedRes.ok) {
+        const meta: any = await oembedRes.json();
+        const payload = {
+          success: true,
+          thumbnailUrl: typeof meta.thumbnail_url === 'string' ? meta.thumbnail_url : undefined,
+          width: Number(meta.thumbnail_width) || 1080,
+          height: Number(meta.thumbnail_height) || 1920,
+          title: typeof meta.title === 'string' ? meta.title : undefined,
+          provider: 'TikTok',
+        };
+        saveKaryaMetaCache(rawUrl, payload);
+        return res.json(payload);
+      }
+      if (oembedRes.status === 429) karyaMetaCooldownUntil = Date.now() + 60_000;
+      const tiktokMiss = { success: false, error: 'Metadata TikTok tidak tersedia.' };
+      saveKaryaMetaCache(rawUrl, tiktokMiss);
+      return res.json(tiktokMiss);
+    }
+
+    // 4. Generic web page OpenGraph og:image / og:video dimensions
+    const pageRes = await fetch(rawUrl, {
+      signal: controller.signal,
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; SIPERPUS-CoverPreview/1.0)',
+        Accept: 'text/html,application/xhtml+xml',
+      },
+    });
+    clearTimeout(timer);
+    if (pageRes.status === 429) {
+      karyaMetaCooldownUntil = Date.now() + 60_000;
+      return res.json({ success: false, rateLimited: true, error: 'Batas pengambilan metadata sementara aktif. Coba lagi sebentar.' });
+    }
+    if (!pageRes.ok) {
+      return res.json({ success: false, error: `Halaman merespons HTTP ${pageRes.status}.` });
+    }
+    const contentType = String(pageRes.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('text/html')) {
+      return res.json({ success: false, error: 'Tautan bukan halaman HTML.' });
+    }
+    const html = (await pageRes.text()).slice(0, 120000);
+    const pickMeta = (attr: string, key: string): string => {
+      const r1 = new RegExp(`<meta[^>]+${attr}=["']${key}["'][^>]+content=["']([^"']+)["']`, 'i');
+      const r2 = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+${attr}=["']${key}["']`, 'i');
+      const m = html.match(r1) || html.match(r2);
+      return m ? m[1].trim() : '';
+    };
+    let ogImage =
+      pickMeta('property', 'og:image') ||
+      pickMeta('property', 'og:image:secure_url') ||
+      pickMeta('name', 'twitter:image');
+    if (ogImage && !/^https?:\/\//i.test(ogImage)) {
+      try {
+        ogImage = new URL(ogImage, parsedUrl.origin).toString();
+      } catch {
+        ogImage = '';
+      }
+    }
+    const width = Number(pickMeta('property', 'og:video:width') || pickMeta('property', 'og:image:width')) || undefined;
+    const height = Number(pickMeta('property', 'og:video:height') || pickMeta('property', 'og:image:height')) || undefined;
+    if (!ogImage && !width && !height) {
+      const missPayload = { success: false, error: 'Tidak ditemukan cover / preview otomatis pada halaman tersebut.' };
+      saveKaryaMetaCache(rawUrl, missPayload);
+      return res.json(missPayload);
+    }
+    const okPayload = {
+      success: true,
+      thumbnailUrl: ogImage || undefined,
+      width,
+      height,
+      provider: cleanHost,
+    };
+    saveKaryaMetaCache(rawUrl, okPayload);
+    return res.json(okPayload);
+  } catch (err: any) {
+    return res.json({
+      success: false,
+      error: err?.name === 'AbortError' ? 'Waktu mengambil cover otomatis habis.' : 'Gagal mengambil metadata tautan.',
+    });
   }
 });
 

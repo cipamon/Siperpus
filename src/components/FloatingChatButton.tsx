@@ -35,36 +35,36 @@ export const FloatingChatButton: React.FC<FloatingChatButtonProps> = ({
 
   return (
     <>
-      {/* Floating Button: Diposisikan di atas Bottom Nav pada layar HP/Tablet */}
+      {/* Floating Button: Kecil & adaptif di atas Bottom Nav pada layar HP/Tablet */}
       <div
         id="floating-chat-button"
-        className="fixed bottom-[74px] lg:bottom-6 right-3.5 sm:right-6 z-40 flex items-center justify-center no-print"
+        className="fixed bottom-[calc(72px+env(safe-area-inset-bottom,0px))] lg:bottom-4 right-3 lg:right-4 z-40 flex items-center justify-center no-print"
       >
         <button
           type="button"
           onClick={() => setIsOpen(!isOpen)}
           aria-label="Chat Admin & AI"
           title="Chat Admin & AI"
-          className={`relative group flex items-center justify-center rounded-full shadow-xl transition-all duration-200 active:scale-95 cursor-pointer ${
+          className={`relative group flex items-center justify-center rounded-full shadow-lg transition-all duration-200 active:scale-95 cursor-pointer opacity-90 hover:opacity-100 ${
             isOpen
-              ? 'w-11 h-11 sm:w-12 sm:h-12 bg-slate-800 text-white hover:bg-slate-700'
-              : 'w-12 h-12 sm:w-14 sm:h-14 bg-gradient-to-tr from-blue-700 via-indigo-600 to-cyan-600 text-white hover:scale-105 hover:shadow-blue-500/40 ring-2 ring-white/40'
+              ? 'w-9 h-9 sm:w-10 sm:h-10 bg-slate-800 text-white hover:bg-slate-700 ring-1 ring-white/20'
+              : 'w-9 h-9 sm:w-10 sm:h-10 bg-gradient-to-tr from-blue-700 via-indigo-600 to-cyan-600 text-white hover:scale-105 hover:shadow-blue-500/40 ring-1 ring-white/40'
           }`}
         >
           {isOpen ? (
-            <X className="w-5 h-5 sm:w-6 sm:h-6" />
+            <X className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
           ) : (
             <div className="relative flex items-center justify-center">
-              <Bot className="w-6 h-6 sm:w-7 sm:h-7 text-white" />
-              <div className="absolute -bottom-1 -right-1 bg-amber-400 text-blue-900 rounded-full p-0.5 shadow-xs">
-                <MessageSquare className="w-3 h-3" />
+              <Bot className="w-[18px] h-[18px] sm:w-5 sm:h-5 text-white" />
+              <div className="absolute -bottom-1 -right-1 bg-amber-400 text-blue-900 rounded-full p-[2px] shadow-xs">
+                <MessageSquare className="w-2 h-2 sm:w-2.5 sm:h-2.5" />
               </div>
             </div>
           )}
 
           {/* Unread count badge */}
           {!isOpen && unreadCount > 0 && (
-            <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 bg-rose-600 text-white font-extrabold text-[10px] rounded-full shadow-md border-2 border-white flex items-center justify-center font-mono">
+            <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 bg-rose-600 text-white font-extrabold text-[9px] rounded-full shadow-sm border border-white flex items-center justify-center font-mono">
               {unreadCount}
             </span>
           )}
@@ -73,7 +73,7 @@ export const FloatingChatButton: React.FC<FloatingChatButtonProps> = ({
 
       {/* Floating Chat Modal (Bottom Sheet on phones, Floating Panel on sm+) */}
       {isOpen && (
-        <div className="fixed inset-0 sm:inset-auto sm:bottom-24 sm:right-6 z-50 flex items-end justify-center sm:block p-0 sm:p-0">
+        <div className="fixed inset-0 sm:inset-auto sm:bottom-[120px] lg:bottom-16 sm:right-3 lg:right-4 z-50 flex items-end justify-center sm:block p-0">
           {/* Backdrop for mobile */}
           <div
             className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs sm:hidden z-40"

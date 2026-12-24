@@ -44,6 +44,7 @@ const RequestBukuView = lazyNamed(() => import('./views/RequestBukuView'), 'Requ
 const BebasPustakaView = lazyNamed(() => import('./views/BebasPustakaView'), 'BebasPustakaView');
 const StockOpnameView = lazyNamed(() => import('./views/StockOpnameView'), 'StockOpnameView');
 const RuangBacaAdminView = lazyNamed(() => import('./views/RuangBacaAdminView'), 'RuangBacaAdminView');
+const KaryaSiswaGuruAdminView = lazyNamed(() => import('./views/KaryaSiswaGuruAdminView'), 'KaryaSiswaGuruAdminView');
 const ChatAdminView = lazyNamed(() => import('./views/ChatAdminView'), 'ChatAdminView');
 
 const PageLoaderFallback: React.FC<{ fullScreen?: boolean }> = ({ fullScreen = false }) => (
@@ -396,6 +397,8 @@ export default function App() {
             {currentTab === 'kunjungan' && <KunjunganView dbState={dbState} />}
 
             {currentTab === 'ruang-baca' && <RuangBacaAdminView dbState={dbState} />}
+
+            {currentTab === 'karya-siswa-guru' && <KaryaSiswaGuruAdminView dbState={dbState} />}
 
             {currentTab === 'request-buku' && (
               <RequestBukuView

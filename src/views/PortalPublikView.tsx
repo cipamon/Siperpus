@@ -47,6 +47,7 @@ import {
   Edit3,
   Home,
   Menu,
+  Clapperboard,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { Buku, JenisAnggota } from '../types';
@@ -84,6 +85,7 @@ const BukuTamuKiosk = lazyNamed(() => import('../components/BukuTamuKiosk'), 'Bu
 const BukuTamuEmbedPanel = lazyNamed(() => import('../components/BukuTamuEmbedPanel'), 'BukuTamuEmbedPanel');
 const DaftarMandiriModal = lazyNamed(() => import('../components/DaftarMandiriModal'), 'DaftarMandiriModal');
 const RuangBacaVirtualSibi = lazyNamed(() => import('../components/RuangBacaVirtualSibi'), 'RuangBacaVirtualSibi');
+const KaryaSiswaGuruGallery = lazyNamed(() => import('../components/KaryaSiswaGuruGallery'), 'KaryaSiswaGuruGallery');
 const JejaringPerpustakaanView = lazyNamed(() => import('../components/JejaringPerpustakaanView'), 'JejaringPerpustakaanView');
 const InformasiKontakEditorModal = lazyNamed(() => import('../components/KontakMedsosLinks'), 'InformasiKontakEditorModal');
 const FloatingChatButton = lazyNamed(() => import('../components/FloatingChatButton'), 'FloatingChatButton');
@@ -103,9 +105,9 @@ import pixarCekPinjamIcon from '../assets/images/pixar_cek_pinjam_1796269598425.
 import pixarRequestBukuIcon from '../assets/images/pixar_request_buku_1796269598752.jpg';
 import pixarInfoAturanIcon from '../assets/images/pixar_info_aturan_1796269599131.jpg';
 import pixarAnggotaAktifIcon from '../assets/images/pixar_anggota_aktif_1796299911071.jpg';
-import pixarHeroFasilitasIcon from '../assets/images/pixar_hero_fasilitas_1796276102760.jpg';
 import pixarLayananDigitalIcon from '../assets/images/pixar_layanan_digital_1796301481717.jpg';
 import pixarJejaringPerpusIcon from '../assets/images/pixar_jejaring_perpus_1796403419174.jpg';
+import pixarKaryaIcon from '../assets/images/pixar_karya_siswa_guru_1798150862870.jpg';
 import {
   resolveBookKategoriId,
   resolveBookKategoriName,
@@ -141,9 +143,71 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   } = dbState;
 
   // Active section in public portal
-  const [activeSection, setActiveSection] = useState<'beranda' | 'opac' | 'ruangbaca' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'jejaring' | 'info'>('beranda');
+  const [activeSection, setActiveSection] = useState<'beranda' | 'opac' | 'ruangbaca' | 'karya' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'jejaring' | 'info'>('beranda');
   const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
-  const prevSectionRef = useRef<'beranda' | 'opac' | 'ruangbaca' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'jejaring' | 'info'>('beranda');
+  const prevSectionRef = useRef<'beranda' | 'opac' | 'ruangbaca' | 'karya' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'jejaring' | 'info'>('beranda');
+
+  const menuVis = settings.portalMenuVisibility || {};
+  const heroCardVis = settings.portalHeroCardVisibility || {};
+
+  const isPortalMenuVisible = (
+    id: 'beranda' | 'opac' | 'ruangbaca' | 'karya' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'jejaring' | 'info'
+  ) => {
+    if (id === 'beranda') return true;
+    if (id === 'ruangbaca' && settings.ruangBacaAktif === false) return false;
+    if (id === 'karya' && settings.karyaAktif === false) return false;
+    return menuVis[id] !== false;
+  };
+
+  const isHeroCardVisible = (
+    id: 'opac' | 'ruangbaca' | 'anggota' | 'bukutamu' | 'jejaring' | 'karya'
+  ) => {
+    if (id === 'ruangbaca' && settings.ruangBacaAktif === false) return false;
+    if (id === 'karya' && settings.karyaAktif === false) return false;
+    return heroCardVis[id] !== false;
+  };
+
+  const visibleHeroCardIds = (
+    ['opac', 'ruangbaca', 'anggota', 'bukutamu', 'jejaring', 'karya'] as const
+  ).filter((id) => isHeroCardVisible(id));
+
+  const heroGridColsMap: Record<number, string> = {
+    1: 'grid-cols-1 max-w-md mx-auto',
+    2: 'grid-cols-1 sm:grid-cols-2',
+    3: 'grid-cols-2 md:grid-cols-3',
+    4: 'grid-cols-2 md:grid-cols-4',
+    5: 'grid-cols-2 md:grid-cols-3 xl:grid-cols-5',
+    6: 'grid-cols-2 md:grid-cols-3 xl:grid-cols-6',
+  };
+  const heroGridColsClass = heroGridColsMap[visibleHeroCardIds.length] || 'grid-cols-2 md:grid-cols-3 xl:grid-cols-6';
+
+  useEffect(() => {
+    if (activeSection === 'beranda') return;
+    const masterDisabled =
+      (activeSection === 'ruangbaca' && settings.ruangBacaAktif === false) ||
+      (activeSection === 'karya' && settings.karyaAktif === false);
+    if (masterDisabled) {
+      setActiveSection('beranda');
+      return;
+    }
+    const menuVisible = isPortalMenuVisible(activeSection);
+    const matchingHeroVisible =
+      (activeSection === 'opac' && isHeroCardVisible('opac')) ||
+      (activeSection === 'ruangbaca' && isHeroCardVisible('ruangbaca')) ||
+      (activeSection === 'bukutamu' && isHeroCardVisible('bukutamu')) ||
+      (activeSection === 'cekpinjam' && isHeroCardVisible('anggota')) ||
+      (activeSection === 'jejaring' && isHeroCardVisible('jejaring')) ||
+      (activeSection === 'karya' && isHeroCardVisible('karya'));
+    if (!menuVisible && !matchingHeroVisible) {
+      setActiveSection('beranda');
+    }
+  }, [
+    activeSection,
+    settings.ruangBacaAktif,
+    settings.karyaAktif,
+    settings.portalMenuVisibility,
+    settings.portalHeroCardVisibility,
+  ]);
   const [jejaringInitialMode, setJejaringInitialMode] = useState<ExternalPortalMode>('nasional');
   const [publicBukuTamuTab, setPublicBukuTamuTab] = useState<'bawaan' | 'embed'>('bawaan');
   const [isEmbedWarmed, setIsEmbedWarmed] = useState(false);
@@ -262,7 +326,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   );
 
   const sectionTransitionClass = useMemo(() => {
-    const order = ['beranda', 'opac', 'ruangbaca', 'bukutamu', 'cekpinjam', 'requestbuku', 'jejaring', 'info'] as const;
+    const order = ['beranda', 'opac', 'ruangbaca', 'karya', 'bukutamu', 'cekpinjam', 'requestbuku', 'jejaring', 'info'] as const;
     const prev = prevSectionRef.current;
     if (prev === activeSection) return 'catalog-enter-fade';
     const prevIdx = order.indexOf(prev);
@@ -1256,21 +1320,23 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             >
               Beranda
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSearchScope('buku');
-                setActiveSection('opac');
-              }}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeSection === 'opac'
-                  ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
-                  : 'text-blue-50/90 hover:text-white hover:bg-white/12'
-              }`}
-            >
-              Katalog OPAC
-            </button>
-            {settings.ruangBacaAktif !== false && (
+            {isPortalMenuVisible('opac') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchScope('buku');
+                  setActiveSection('opac');
+                }}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeSection === 'opac'
+                    ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                    : 'text-blue-50/90 hover:text-white hover:bg-white/12'
+                }`}
+              >
+                Katalog OPAC
+              </button>
+            )}
+            {isPortalMenuVisible('ruangbaca') && (
               <button
                 type="button"
                 onClick={() => {
@@ -1287,71 +1353,94 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 Ruang Baca
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setActiveSection('bukutamu')}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeSection === 'bukutamu'
-                  ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
-                  : 'text-blue-50/90 hover:text-white hover:bg-white/12'
-              }`}
-            >
-              Buku Tamu
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSearchScope('cekpinjam');
-                setActiveSection('cekpinjam');
-              }}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeSection === 'cekpinjam'
-                  ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
-                  : 'text-blue-50/90 hover:text-white hover:bg-white/12'
-              }`}
-            >
-              Cek Pinjam
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveSection('requestbuku');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeSection === 'requestbuku'
-                  ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
-                  : 'text-blue-50/90 hover:text-white hover:bg-white/12'
-              }`}
-            >
-              Request Buku
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setJejaringInitialMode('nasional');
-                setActiveSection('jejaring');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeSection === 'jejaring'
-                  ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
-                  : 'text-blue-50/90 hover:text-white hover:bg-white/12'
-              }`}
-            >
-              Jejaring Perpus
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveSection('info')}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeSection === 'info'
-                  ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
-                  : 'text-blue-50/90 hover:text-white hover:bg-white/12'
-              }`}
-            >
-              Informasi
-            </button>
+            {isPortalMenuVisible('karya') && (
+              <button
+                type="button"
+                onClick={() => setActiveSection('karya')}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeSection === 'karya'
+                    ? 'bg-[#DB2777] text-white font-bold shadow-sm shadow-pink-950/30'
+                    : 'text-blue-50/90 hover:text-white hover:bg-white/12'
+                }`}
+              >
+                Karya
+              </button>
+            )}
+            {isPortalMenuVisible('bukutamu') && (
+              <button
+                type="button"
+                onClick={() => setActiveSection('bukutamu')}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeSection === 'bukutamu'
+                    ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                    : 'text-blue-50/90 hover:text-white hover:bg-white/12'
+                }`}
+              >
+                Buku Tamu
+              </button>
+            )}
+            {isPortalMenuVisible('cekpinjam') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchScope('cekpinjam');
+                  setActiveSection('cekpinjam');
+                }}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeSection === 'cekpinjam'
+                    ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                    : 'text-blue-50/90 hover:text-white hover:bg-white/12'
+                }`}
+              >
+                Cek Pinjam
+              </button>
+            )}
+            {isPortalMenuVisible('requestbuku') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSection('requestbuku');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeSection === 'requestbuku'
+                    ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                    : 'text-blue-50/90 hover:text-white hover:bg-white/12'
+                }`}
+              >
+                Request Buku
+              </button>
+            )}
+            {isPortalMenuVisible('jejaring') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setJejaringInitialMode('nasional');
+                  setActiveSection('jejaring');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeSection === 'jejaring'
+                    ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                    : 'text-blue-50/90 hover:text-white hover:bg-white/12'
+                }`}
+              >
+                Jejaring Perpus
+              </button>
+            )}
+            {isPortalMenuVisible('info') && (
+              <button
+                type="button"
+                onClick={() => setActiveSection('info')}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeSection === 'info'
+                    ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                    : 'text-blue-50/90 hover:text-white hover:bg-white/12'
+                }`}
+              >
+                Informasi
+              </button>
+            )}
           </nav>
 
           {/* Zone 3: Search Icon Circle + Vibrant Royal Blue Pill CTA */}
@@ -1671,13 +1760,15 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             );
           })()}
 
-          {/* 5 OVERLAPPING FROSTED-GLASS FEATURE CARDS */}
+          {/* OVERLAPPING FROSTED-GLASS FEATURE CARDS */}
+          {visibleHeroCardIds.length > 0 && (
           <div className="w-full max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 -mt-11 sm:-mt-14 relative z-20">
             <div
               aria-label="Ringkasan Layanan dan Statistik Perpustakaan"
-              className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2.5 sm:gap-3.5"
+              className={`grid ${heroGridColsClass} gap-2.5 sm:gap-3.5`}
             >
               {/* Card 1: Katalog OPAC */}
+              {isHeroCardVisible('opac') && (
               <button
                 type="button"
                 onClick={() => {
@@ -1704,8 +1795,10 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 </div>
                 <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#2563EB] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-3.5 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
+              )}
 
               {/* Card 2: Ruang Baca Virtual */}
+              {isHeroCardVisible('ruangbaca') && (
               <button
                 type="button"
                 onClick={() => {
@@ -1733,8 +1826,10 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 </div>
                 <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#059669] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-3.5 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
+              )}
 
               {/* Card 3: Anggota & Sirkulasi */}
+              {isHeroCardVisible('anggota') && (
               <button
                 type="button"
                 onClick={() => setActiveSection('cekpinjam')}
@@ -1758,24 +1853,26 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 </div>
                 <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#D97706] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-3.5 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
+              )}
 
-              {/* Card 4: Kunjungan & Fasilitas */}
+              {/* Card 4: Buku Tamu */}
+              {isHeroCardVisible('bukutamu') && (
               <button
                 type="button"
                 onClick={() => setActiveSection('bukutamu')}
                 className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(124,58,237,0.24)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-3.5 text-left relative cursor-pointer group"
               >
-                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden bg-[#C4B5FD]/35 ring-2 ring-white shadow-md shadow-violet-600/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden bg-[#EDE9FE] ring-2 ring-white shadow-md shadow-violet-600/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
                   <img
-                    src={pixarHeroFasilitasIcon}
-                    alt="Ikon 3D Fasilitas dan Kunjungan"
+                    src={pixarBukuTamuIcon}
+                    alt="Ikon 3D Buku Tamu"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
                 </div>
                 <div className="min-w-0 pr-4">
                   <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 group-hover:text-[#6D28D9] transition-colors leading-snug">
-                    Fasilitas &amp; Kunjungan
+                    Buku Tamu
                   </div>
                   <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug tabular-nums">
                     {kunjungan.length.toLocaleString('id-ID')} kunjungan tercatat di ekosistem literasi.
@@ -1783,15 +1880,17 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 </div>
                 <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#7C3AED] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-3.5 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
+              )}
 
               {/* Card 5: Jejaring Perpus */}
+              {isHeroCardVisible('jejaring') && (
               <button
                 type="button"
                 onClick={() => {
                   setJejaringInitialMode('nasional');
                   setActiveSection('jejaring');
                 }}
-                className="col-span-2 md:col-span-1 bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(2,132,199,0.26)] hover:-translate-y-1 transition-all duration-200 flex flex-row items-center gap-3 sm:gap-3.5 text-left relative cursor-pointer group"
+                className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(2,132,199,0.26)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-3.5 text-left relative cursor-pointer group"
               >
                 <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden bg-[#E0F2FE] ring-2 ring-white shadow-md shadow-sky-500/15 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
                   <img
@@ -1812,24 +1911,75 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 </div>
                 <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#0284C7] absolute bottom-3 right-3 sm:bottom-3.5 sm:right-3.5 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
               </button>
+              )}
+
+              {/* Card 6: Karya Siswa & Guru */}
+              {isHeroCardVisible('karya') && (() => {
+                const isRegisteredForKarya = Boolean(
+                  dbState.currentUser && dbState.currentUser.role !== 'TAMU'
+                );
+                const publishedKaryaCount =
+                  typeof settings.karyaPublishedCount === 'number'
+                    ? settings.karyaPublishedCount
+                    : (settings.karyaSiswaGuru || []).filter((item) => item.status === 'TERBIT').length;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveSection('karya');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(15,42,86,0.28)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-3.5 text-left relative cursor-pointer group"
+                  >
+                    <div className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden bg-[#DFF2FE] ring-2 ring-white shadow-md shadow-blue-900/15 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
+                      <img
+                        src={pixarKaryaIcon}
+                        alt="Karya Siswa & Guru"
+                        className="w-full h-full object-cover"
+                      />
+                      {!isRegisteredForKarya && (
+                        <span
+                          className="absolute bottom-1 right-1 w-4 h-4 rounded-full bg-slate-950/75 text-white flex items-center justify-center"
+                          title="Khusus anggota terdaftar"
+                        >
+                          <Lock className="w-2.5 h-2.5" />
+                        </span>
+                      )}
+                    </div>
+                    <div className="min-w-0 pr-4">
+                      <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 group-hover:text-[#0F2A56] transition-colors leading-snug">
+                        Karya Siswa &amp; Guru
+                      </div>
+                      <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug tabular-nums">
+                        {publishedKaryaCount > 0
+                          ? `${publishedKaryaCount.toLocaleString('id-ID')} karya · khusus anggota terdaftar.`
+                          : 'Khusus anggota terdaftar · buku & video.'}
+                      </p>
+                    </div>
+                    <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-700 absolute bottom-3 right-3 sm:bottom-3.5 sm:right-3.5 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
+                  </button>
+                );
+              })()}
             </div>
           </div>
+          )}
         </section>
       )}
 
       {/* 3. TABLET SECTION TABS (Phones use thumb-zone bottom bar + sheet for cleaner screen) */}
       <div className="hidden sm:block lg:hidden mt-3.5 px-3.5 sm:px-6">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 snap-x overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden text-xs font-semibold text-slate-600">
-          {[
+          {([
             { id: 'beranda' as const, label: 'Beranda' },
             { id: 'opac' as const, label: 'Katalog OPAC' },
-            ...(settings.ruangBacaAktif !== false ? [{ id: 'ruangbaca' as const, label: 'Ruang Baca' }] : []),
+            { id: 'ruangbaca' as const, label: 'Ruang Baca' },
+            { id: 'karya' as const, label: 'Karya Siswa & Guru' },
             { id: 'bukutamu' as const, label: 'Buku Tamu' },
             { id: 'cekpinjam' as const, label: 'Cek Pinjam' },
             { id: 'requestbuku' as const, label: 'Request Buku' },
             { id: 'jejaring' as const, label: 'Jejaring Perpus' },
             { id: 'info' as const, label: 'Informasi' },
-          ].map((tab) => (
+          ] as const).filter((tab) => isPortalMenuVisible(tab.id)).map((tab) => (
             <button
               key={tab.id}
               type="button"
@@ -2979,6 +3129,74 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
         )}
 
         {/* ============================================================ */}
+        {/* SECTION: KARYA SISWA & GURU (BUKU/PDF + EMBED VIDEO)         */}
+        {/* ============================================================ */}
+        {activeSection === 'karya' && settings.karyaAktif !== false && (
+          dbState.currentUser && dbState.currentUser.role !== 'TAMU' ? (
+            <div id="karya-section">
+              <Suspense fallback={<SectionLoadingFallback />}>
+                <KaryaSiswaGuruGallery
+                  settings={settings}
+                  mode="member"
+                  currentUser={dbState.currentUser}
+                  memberDefaultName={dbState.currentUser.nama || ''}
+                  memberDefaultRole={dbState.currentUser.role === 'GURU' ? 'GURU' : 'SISWA'}
+                />
+              </Suspense>
+            </div>
+          ) : (
+            <div className="max-w-2xl mx-auto py-8">
+              <div className="bg-white rounded-3xl border border-slate-200 p-8 sm:p-10 shadow-lg text-center space-y-6 relative overflow-hidden">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-slate-900 via-[#0F2A56] to-blue-700 text-white flex items-center justify-center mx-auto shadow-lg shadow-blue-900/25">
+                  <Lock className="w-8 h-8" />
+                </div>
+
+                <div className="space-y-2">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-800 text-[11px] font-extrabold uppercase tracking-wider">
+                    <ShieldCheck className="w-3.5 h-3.5 text-blue-700" />
+                    <span>Khusus Anggota Terdaftar</span>
+                  </div>
+                  <h2 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+                    {settings.karyaJudul || 'Karya Siswa & Guru'}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
+                    {dbState.currentUser?.role === 'TAMU'
+                      ? 'Akun Tamu tidak memiliki akses ke isi Karya Siswa & Guru. Galeri ini hanya dapat dibuka oleh Anggota Perpustakaan terdaftar (Siswa, Guru, Tenaga Kependidikan, atau Admin).'
+                      : (
+                        <>
+                          Isi galeri buku digital dan video karya siswa &amp; guru hanya dapat dilihat oleh{' '}
+                          <strong>Anggota Perpustakaan terdaftar</strong>. Silakan masuk terlebih dahulu menggunakan akun Anda (input karya dikelola oleh Admin).
+                        </>
+                      )}
+                  </p>
+                </div>
+
+                {!dbState.currentUser && (
+                  <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={onGoToLogin}
+                      className="w-full sm:w-auto px-7 py-3.5 bg-gradient-to-r from-[#0F2A56] to-blue-700 hover:from-slate-900 hover:to-blue-800 text-white rounded-2xl text-xs sm:text-sm font-black shadow-lg shadow-blue-900/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <LogIn className="w-4 h-4" />
+                      <span>Masuk (Login) Anggota</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsDaftarModalOpen(true)}
+                      className="w-full sm:w-auto px-6 py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      <span>Daftar Anggota</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )
+        )}
+
+        {/* ============================================================ */}
         {/* SECTION: BUKU TAMU DIGITAL (BAWAAN WEB / SEMATAN EKSTERNAL)  */}
         {/* ============================================================ */}
         {activeSection === 'bukutamu' && settings.bukuTamuMode === 'keduanya' && (
@@ -3909,17 +4127,17 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             <div className="md:col-span-4 space-y-2.5">
               <div className="text-xs font-extrabold text-slate-900">Tautan Cepat</div>
               <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
-                {[
+                {([
                   { id: 'beranda' as const, label: 'Beranda' },
                   { id: 'opac' as const, label: 'Katalog OPAC' },
-                  ...(settings.ruangBacaAktif !== false
-                    ? [{ id: 'ruangbaca' as const, label: 'Ruang Baca Virtual' }]
-                    : []),
+                  { id: 'ruangbaca' as const, label: 'Ruang Baca Virtual' },
+                  { id: 'karya' as const, label: 'Karya Siswa & Guru' },
                   { id: 'bukutamu' as const, label: 'Buku Tamu' },
                   { id: 'cekpinjam' as const, label: 'Cek Pinjaman' },
                   { id: 'requestbuku' as const, label: 'Request Buku' },
+                  { id: 'jejaring' as const, label: 'Jejaring Perpus' },
                   { id: 'info' as const, label: 'Informasi Layanan' },
-                ].map((link) => (
+                ] as const).filter((link) => isPortalMenuVisible(link.id)).map((link) => (
                   <button
                     key={link.id}
                     type="button"
@@ -4017,40 +4235,67 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
 
             <div className="grid grid-cols-2 gap-2.5">
               {[
-                {
-                  label: 'Cek Pinjam',
-                  desc: 'Status pinjam & jatuh tempo',
-                  icon: BookCheck,
-                  tone: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-                  onClick: () => {
-                    setSearchScope('cekpinjam');
-                    setActiveSection('cekpinjam');
-                  },
-                },
-                {
-                  label: 'Request Buku',
-                  desc: 'Usulkan pengadaan buku',
-                  icon: MessageSquarePlus,
-                  tone: 'bg-rose-50 text-rose-700 border-rose-200',
-                  onClick: () => setActiveSection('requestbuku'),
-                },
-                {
-                  label: 'Jejaring Perpus',
-                  desc: 'Perpusnas & jurnal dunia',
-                  icon: Library,
-                  tone: 'bg-sky-50 text-sky-700 border-sky-200',
-                  onClick: () => {
-                    setJejaringInitialMode('nasional');
-                    setActiveSection('jejaring');
-                  },
-                },
-                {
-                  label: 'Informasi & Kontak',
-                  desc: 'Jam buka & tata tertib',
-                  icon: Info,
-                  tone: 'bg-amber-50 text-amber-800 border-amber-200',
-                  onClick: () => setActiveSection('info'),
-                },
+                ...(isPortalMenuVisible('karya')
+                  ? [
+                      {
+                        label: 'Karya Siswa & Guru',
+                        desc: 'Buku digital & video karya',
+                        icon: Clapperboard,
+                        tone: 'bg-pink-50 text-pink-700 border-pink-200',
+                        onClick: () => setActiveSection('karya'),
+                      },
+                    ]
+                  : []),
+                ...(isPortalMenuVisible('cekpinjam')
+                  ? [
+                      {
+                        label: 'Cek Pinjam',
+                        desc: 'Status pinjam & jatuh tempo',
+                        icon: BookCheck,
+                        tone: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                        onClick: () => {
+                          setSearchScope('cekpinjam');
+                          setActiveSection('cekpinjam');
+                        },
+                      },
+                    ]
+                  : []),
+                ...(isPortalMenuVisible('requestbuku')
+                  ? [
+                      {
+                        label: 'Request Buku',
+                        desc: 'Usulkan pengadaan buku',
+                        icon: MessageSquarePlus,
+                        tone: 'bg-rose-50 text-rose-700 border-rose-200',
+                        onClick: () => setActiveSection('requestbuku'),
+                      },
+                    ]
+                  : []),
+                ...(isPortalMenuVisible('jejaring')
+                  ? [
+                      {
+                        label: 'Jejaring Perpus',
+                        desc: 'Perpusnas & jurnal dunia',
+                        icon: Library,
+                        tone: 'bg-sky-50 text-sky-700 border-sky-200',
+                        onClick: () => {
+                          setJejaringInitialMode('nasional');
+                          setActiveSection('jejaring');
+                        },
+                      },
+                    ]
+                  : []),
+                ...(isPortalMenuVisible('info')
+                  ? [
+                      {
+                        label: 'Informasi & Kontak',
+                        desc: 'Jam buka & tata tertib',
+                        icon: Info,
+                        tone: 'bg-amber-50 text-amber-800 border-amber-200',
+                        onClick: () => setActiveSection('info'),
+                      },
+                    ]
+                  : []),
               ].map((entry) => {
                 const EntryIcon = entry.icon;
                 return (
@@ -4124,8 +4369,8 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
         aria-label="Navigasi Cepat Portal Publik"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-xl border-t border-slate-200/90 shadow-[0_-8px_24px_-12px_rgba(15,23,42,0.16)] pb-safe no-print"
       >
-        <div className="grid grid-cols-5 items-center h-[58px] px-1">
-          {[
+        {(() => {
+          const mobileNavItems = [
             {
               id: 'beranda' as const,
               label: 'Beranda',
@@ -4135,17 +4380,21 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               },
             },
-            {
-              id: 'opac' as const,
-              label: 'OPAC',
-              icon: Search,
-              onClick: () => {
-                setSearchScope('buku');
-                setActiveSection('opac');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              },
-            },
-            ...(settings.ruangBacaAktif !== false
+            ...(isPortalMenuVisible('opac')
+              ? [
+                  {
+                    id: 'opac' as const,
+                    label: 'OPAC',
+                    icon: Search,
+                    onClick: () => {
+                      setSearchScope('buku');
+                      setActiveSection('opac');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    },
+                  },
+                ]
+              : []),
+            ...(isPortalMenuVisible('ruangbaca')
               ? [
                   {
                     id: 'ruangbaca' as const,
@@ -4159,7 +4408,8 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     },
                   },
                 ]
-              : [
+              : isPortalMenuVisible('cekpinjam')
+              ? [
                   {
                     id: 'cekpinjam' as const,
                     label: 'Pinjam',
@@ -4170,17 +4420,32 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                       window.scrollTo({ top: 0, behavior: 'smooth' });
                     },
                   },
-                ]),
-            {
-              id: 'bukutamu' as const,
-              label: 'Tamu',
-              icon: UserCheck,
-              onClick: () => {
-                setActiveSection('bukutamu');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              },
-            },
-          ].map((item) => {
+                ]
+              : []),
+            ...(isPortalMenuVisible('bukutamu')
+              ? [
+                  {
+                    id: 'bukutamu' as const,
+                    label: 'Tamu',
+                    icon: UserCheck,
+                    onClick: () => {
+                      setActiveSection('bukutamu');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    },
+                  },
+                ]
+              : []),
+          ];
+          const mobileGridColsMap: Record<number, string> = {
+            2: 'grid-cols-2',
+            3: 'grid-cols-3',
+            4: 'grid-cols-4',
+            5: 'grid-cols-5',
+          };
+          const mobileGridClass = mobileGridColsMap[mobileNavItems.length + 1] || 'grid-cols-5';
+          return (
+        <div className={`grid ${mobileGridClass} items-center h-[58px] px-1`}>
+          {mobileNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
             return (
@@ -4213,14 +4478,14 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             type="button"
             onClick={() => setIsMobileMoreOpen((prev) => !prev)}
             className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl active:scale-95 transition-transform cursor-pointer ${
-              isMobileMoreOpen || ['cekpinjam', 'requestbuku', 'jejaring', 'info'].includes(activeSection)
+              isMobileMoreOpen || ['karya', 'cekpinjam', 'requestbuku', 'jejaring', 'info'].includes(activeSection)
                 ? 'text-[#2563EB]'
                 : 'text-slate-500'
             }`}
           >
             <span
               className={`w-9 h-7 rounded-lg flex items-center justify-center transition-colors ${
-                isMobileMoreOpen || ['cekpinjam', 'requestbuku', 'jejaring', 'info'].includes(activeSection)
+                isMobileMoreOpen || ['karya', 'cekpinjam', 'requestbuku', 'jejaring', 'info'].includes(activeSection)
                   ? 'bg-blue-50 text-[#2563EB]'
                   : ''
               }`}
@@ -4230,6 +4495,8 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             <span className="text-[10px] leading-none tracking-tight font-semibold">Lainnya</span>
           </button>
         </div>
+          );
+        })()}
       </nav>
 
       <Suspense fallback={null}>

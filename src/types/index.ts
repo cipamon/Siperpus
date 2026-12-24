@@ -663,9 +663,75 @@ export interface Settings {
   sirkulasiGasUrl?: string;
   sirkulasiGasToken?: string;
   sirkulasiGasAutoSync?: boolean;
+  // Pengaturan Galeri Karya Siswa & Guru (Buku/PDF + Embed Video)
+  karyaAktif?: boolean;
+  karyaJudul?: string;
+  karyaSubjudul?: string;
+  karyaAutoPublish?: boolean;
+  karyaAllowAllSubmit?: boolean;
+  karyaAllowSubmitUserIds?: string[];
+  karyaAllowDownloadUserIds?: string[];
+  karyaSiswaGuru?: KaryaSiswaGuru[];
+  karyaPublishedCount?: number;
+  // Visibilitas Menu Navigasi Atas & Kartu Layanan Beranda di Portal Publik (default: semua tayang)
+  portalMenuVisibility?: PortalMenuVisibility;
+  portalHeroCardVisibility?: PortalHeroCardVisibility;
   _settingsUpdatedAt?: number;
   _guruStaffPhotoSyncVersion?: number;
   _siswaDapodikSyncVersion?: number;
+}
+
+export interface PortalMenuVisibility {
+  beranda?: boolean;
+  opac?: boolean;
+  ruangbaca?: boolean;
+  karya?: boolean;
+  bukutamu?: boolean;
+  cekpinjam?: boolean;
+  requestbuku?: boolean;
+  jejaring?: boolean;
+  info?: boolean;
+}
+
+export interface PortalHeroCardVisibility {
+  opac?: boolean;
+  ruangbaca?: boolean;
+  anggota?: boolean;
+  bukutamu?: boolean;
+  jejaring?: boolean;
+  karya?: boolean;
+}
+
+export type KaryaMediaType = 'BUKU_PDF' | 'VIDEO_EMBED' | 'TAUTAN_KARYA';
+export type KaryaCreatorRole = 'SISWA' | 'GURU' | 'PPL_MAGANG' | 'LAINNYA';
+
+export interface KaryaSiswaGuru {
+  id: string;
+  judul: string;
+  penulis: string;
+  peranPenulis: KaryaCreatorRole;
+  peranPenulisLabel?: string;
+  kelasAtauMapel?: string;
+  kelas?: string;
+  mataPelajaran?: string;
+  instansi?: string;
+  namaPembimbing?: string;
+  tipeMedia: KaryaMediaType;
+  kategori: string;
+  mediaUrl: string;
+  coverUrl?: string;
+  aspectRatio?: string;
+  videoWidth?: number;
+  videoHeight?: number;
+  deskripsi?: string;
+  tahun?: string;
+  status: 'TERBIT' | 'MENUNGGU';
+  featured?: boolean;
+  views?: number;
+  createdAt: string;
+  updatedAt?: string;
+  createdBy?: string;
+  createdByUserId?: string;
 }
 
 export type VoicePersonaPreset =
