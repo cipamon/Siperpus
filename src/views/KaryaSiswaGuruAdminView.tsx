@@ -118,13 +118,84 @@ export const KaryaSiswaGuruAdminView: React.FC<KaryaSiswaGuruAdminViewProps> = (
     setAllowDownloadIds([]);
   };
 
+  const importFileRef = React.useRef<HTMLInputElement | null>(null);
+
+  const handleExportKaryaJson = () => {
+    const items = Array.isArray(settings?.karyaSiswaGuru) ? settings.karyaSiswaGuru : [];
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      version: 1,
+      karyaSiswaGuru: items,
+      karyaAllowSubmitUserIds: Array.isArray(settings?.karyaAllowSubmitUserIds)
+        ? settings.karyaAllowSubmitUserIds
+        : [],
+      karyaAllowDownloadUserIds: Array.isArray(settings?.karyaAllowDownloadUserIds)
+        ? settings.karyaAllowDownloadUserIds
+        : [],
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cadangan-karya-siswa-guru-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setSavedNotice(`Cadangan JSON berhasil diunduh (${items.length} karya).`);
+    setTimeout(() => setSavedNotice(''), 4000);
+  };
+
+  const handleImportKaryaJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const importedItems = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.karyaSiswaGuru)
+        ? parsed.karyaSiswaGuru
+        : null;
+      if (!importedItems) {
+        setSavedNotice('Format file JSON tidak sesuai.');
+        setTimeout(() => setSavedNotice(''), 4000);
+        return;
+      }
+      const existingItems = Array.isArray(settings?.karyaSiswaGuru) ? settings.karyaSiswaGuru : [];
+      const byId = new Map<string, any>();
+      for (const it of existingItems) if (it?.id) byId.set(it.id, it);
+      for (const it of importedItems) if (it?.id) byId.set(it.id, it);
+      const merged = Array.from(byId.values()).sort((a, b) =>
+        String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+      );
+      await db.updateSettings(
+        {
+          karyaSiswaGuru: merged,
+          ...(Array.isArray(parsed?.karyaAllowSubmitUserIds)
+            ? { karyaAllowSubmitUserIds: parsed.karyaAllowSubmitUserIds }
+            : {}),
+          ...(Array.isArray(parsed?.karyaAllowDownloadUserIds)
+            ? { karyaAllowDownloadUserIds: parsed.karyaAllowDownloadUserIds }
+            : {}),
+          _settingsUpdatedAt: Date.now(),
+        },
+        { explicitKaryaUpdate: true }
+      );
+      await db.pushToServer(true).catch(() => {});
+      setSavedNotice(`Berhasil memulihkan ${importedItems.length} karya (total sekarang: ${merged.length}).`);
+      setTimeout(() => setSavedNotice(''), 5000);
+    } catch {
+      setSavedNotice('Gagal membaca file cadangan JSON.');
+      setTimeout(() => setSavedNotice(''), 4000);
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdmin) return;
     setIsSaving(true);
     try {
-      db.updateSettings({
-        ...settings,
+      await db.updateSettings({
         karyaAktif,
         karyaAllowAllSubmit,
         karyaAutoPublish,
@@ -171,14 +242,41 @@ export const KaryaSiswaGuruAdminView: React.FC<KaryaSiswaGuruAdminViewProps> = (
           </div>
         </div>
         {isAdmin && (
-          <button
-            type="button"
-            onClick={() => setShowSettings((prev) => !prev)}
-            className="px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 flex items-center gap-1.5 cursor-pointer"
-          >
-            <SettingsIcon className="w-3.5 h-3.5" />
-            <span>{showSettings ? 'Tutup Pengaturan' : 'Pengaturan & Izin User'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={importFileRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleImportKaryaJson}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={handleExportKaryaJson}
+              className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-bold text-emerald-800 flex items-center gap-1.5 cursor-pointer"
+              title="Unduh file cadangan Karya Siswa & Guru (.json)"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Cadangkan JSON</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => importFileRef.current?.click()}
+              className="px-3 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-800 flex items-center gap-1.5 cursor-pointer"
+              title="Pulihkan karya dari file cadangan (.json)"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Impor JSON</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSettings((prev) => !prev)}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 flex items-center gap-1.5 cursor-pointer"
+            >
+              <SettingsIcon className="w-3.5 h-3.5" />
+              <span>{showSettings ? 'Tutup Pengaturan' : 'Pengaturan & Izin User'}</span>
+            </button>
+          </div>
         )}
       </div>
 

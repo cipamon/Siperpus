@@ -101,10 +101,8 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
     const unsubscribe = db.subscribe(() => {
       loadData();
     });
-    const interval = setInterval(loadData, 3000);
     return () => {
       unsubscribe();
-      clearInterval(interval);
     };
   }, []);
 
@@ -139,7 +137,9 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
   useEffect(() => {
     if (!isAutoReplyEnabled) return;
 
+    let rateLimitUntil = 0;
     const checkAndAutoReply = async () => {
+      if (document.visibilityState !== 'visible' || Date.now() < rateLimitUntil) return;
       const allSessions = db.getChatSessions();
       for (const sess of allSessions) {
         if (isAutoReplyInFlight.current[sess.sessionId]) continue;
@@ -169,6 +169,10 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
               }),
             });
 
+            if (res.status === 429) {
+              rateLimitUntil = Date.now() + 60_000;
+              break;
+            }
             if (res.ok) {
               const data = await res.json();
               if (data && data.reply) {
@@ -195,7 +199,7 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
       }
     };
 
-    const autoTimer = setInterval(checkAndAutoReply, 4000);
+    const autoTimer = setInterval(checkAndAutoReply, 15000);
     return () => clearInterval(autoTimer);
   }, [isAutoReplyEnabled, selectedSessionId, currentUser]);
 

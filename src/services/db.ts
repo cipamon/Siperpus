@@ -31,6 +31,7 @@ import {
   CustomEbookRuangBaca,
   ChatPesan,
   ChatSession,
+  KaryaSiswaGuru,
 } from '../types';
 import type { LibraryShardId } from './firebaseClient';
 import { voiceNotifier } from '../utils/voiceNotifier';
@@ -1234,6 +1235,7 @@ class DatabaseService {
   private idbSaveTimeout: any = null;
   private remotePersistTimeout: any = null;
   private lastServerEtag: string = '';
+  private lastServerPublicEtag: string = '';
   private pendingServerPushAgain: boolean = false;
 
   // --- UNLIMITED BROWSER INDEXED-DB BACKUP (Single cached connection + debounced writes) ---
@@ -2311,7 +2313,16 @@ class DatabaseService {
         const cloudSettingsTime = Number(incomingSettings._settingsUpdatedAt || 0);
         const effectiveCloudTime = Math.max(cloudSettingsTime, remoteUpdatedAtMs || 0);
 
-        // Apply Cloud settings whenever local has no timestamp yet OR Cloud is strictly newer (never stamp Date.now()!)
+        const localKarya = Array.isArray(this.state.settings?.karyaSiswaGuru)
+          ? this.state.settings.karyaSiswaGuru
+          : [];
+        const cloudKarya = Array.isArray(incomingSettings.karyaSiswaGuru)
+          ? incomingSettings.karyaSiswaGuru
+          : [];
+        const shouldRecoverCloudKarya = localKarya.length === 0 && cloudKarya.length > 0;
+
+        // Apply Cloud settings whenever local has no timestamp yet, Cloud is strictly newer,
+        // or Cloud holds karyaSiswaGuru items that are currently missing locally (never stamp Date.now()!)
         if (localSettingsTime === 0 || effectiveCloudTime > localSettingsTime) {
           const preservedMedia: Partial<Settings> = {};
           for (const key of DatabaseService.SETTINGS_MEDIA_KEYS) {
@@ -2329,6 +2340,9 @@ class DatabaseService {
             ...this.state.settings,
             ...incomingSettings,
             ...preservedMedia,
+            ...(cloudKarya.length === 0 && localKarya.length > 0
+              ? { karyaSiswaGuru: localKarya }
+              : {}),
             _settingsUpdatedAt: effectiveCloudTime || localSettingsTime,
             googleAppsScriptUrl:
               incomingSettings.googleAppsScriptUrl ||
@@ -2338,6 +2352,23 @@ class DatabaseService {
               incomingSettings.sirkulasiGasUrl ||
               this.state.settings.sirkulasiGasUrl ||
               DEFAULT_SETTINGS.sirkulasiGasUrl,
+          };
+          changed = true;
+        } else if (shouldRecoverCloudKarya) {
+          this.state.settings = {
+            ...DEFAULT_SETTINGS,
+            ...this.state.settings,
+            karyaSiswaGuru: cloudKarya,
+            ...(Array.isArray(incomingSettings.karyaAllowDownloadUserIds) &&
+            (!Array.isArray(this.state.settings?.karyaAllowDownloadUserIds) ||
+              this.state.settings.karyaAllowDownloadUserIds.length === 0)
+              ? { karyaAllowDownloadUserIds: incomingSettings.karyaAllowDownloadUserIds }
+              : {}),
+            ...(Array.isArray(incomingSettings.karyaAllowSubmitUserIds) &&
+            (!Array.isArray(this.state.settings?.karyaAllowSubmitUserIds) ||
+              this.state.settings.karyaAllowSubmitUserIds.length === 0)
+              ? { karyaAllowSubmitUserIds: incomingSettings.karyaAllowSubmitUserIds }
+              : {}),
           };
           changed = true;
         }
@@ -2366,10 +2397,83 @@ class DatabaseService {
           changed = true;
         }
       }
+    } else if (shardId === 'karya_data') {
+      const incomingKarya = Array.isArray(payload.karyaSiswaGuru)
+        ? (payload.karyaSiswaGuru as KaryaSiswaGuru[])
+        : [];
+      const localKarya = Array.isArray(this.state.settings?.karyaSiswaGuru)
+        ? this.state.settings.karyaSiswaGuru
+        : [];
+      if (incomingKarya.length > 0) {
+        const mergedKarya = this.mergeKaryaItems(localKarya, incomingKarya);
+        const nextAllowDl =
+          Array.isArray(payload.karyaAllowDownloadUserIds) &&
+          payload.karyaAllowDownloadUserIds.length > 0
+            ? Array.from(
+                new Set([
+                  ...(Array.isArray(this.state.settings?.karyaAllowDownloadUserIds)
+                    ? this.state.settings.karyaAllowDownloadUserIds
+                    : []),
+                  ...(payload.karyaAllowDownloadUserIds as string[]),
+                ])
+              )
+            : this.state.settings?.karyaAllowDownloadUserIds;
+        const nextAllowSub =
+          Array.isArray(payload.karyaAllowSubmitUserIds) &&
+          payload.karyaAllowSubmitUserIds.length > 0
+            ? Array.from(
+                new Set([
+                  ...(Array.isArray(this.state.settings?.karyaAllowSubmitUserIds)
+                    ? this.state.settings.karyaAllowSubmitUserIds
+                    : []),
+                  ...(payload.karyaAllowSubmitUserIds as string[]),
+                ])
+              )
+            : this.state.settings?.karyaAllowSubmitUserIds;
+        this.state.settings = {
+          ...DEFAULT_SETTINGS,
+          ...this.state.settings,
+          karyaSiswaGuru: mergedKarya,
+          ...(nextAllowDl ? { karyaAllowDownloadUserIds: nextAllowDl } : {}),
+          ...(nextAllowSub ? { karyaAllowSubmitUserIds: nextAllowSub } : {}),
+        };
+        changed = true;
+      }
     }
 
     this.lastSyncedShardFingerprints[shardId] = fp;
     return changed;
+  }
+
+  private mergeKaryaItems(
+    localItems: KaryaSiswaGuru[],
+    incomingItems: KaryaSiswaGuru[]
+  ): KaryaSiswaGuru[] {
+    const byId = new Map<string, KaryaSiswaGuru>();
+    for (const item of localItems || []) {
+      if (item && item.id) byId.set(item.id, item);
+    }
+    for (const item of incomingItems || []) {
+      if (!item || !item.id) continue;
+      const existing = byId.get(item.id);
+      if (!existing) {
+        byId.set(item.id, item);
+      } else {
+        const localTs = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+        const remoteTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+        if (remoteTs > localTs) {
+          byId.set(item.id, {
+            ...item,
+            coverUrl: item.coverUrl || existing.coverUrl,
+          });
+        } else if (!existing.coverUrl && item.coverUrl) {
+          byId.set(item.id, { ...existing, coverUrl: item.coverUrl });
+        }
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
   }
 
   private scheduleDeferredFirestorePull() {
@@ -2423,8 +2527,15 @@ class DatabaseService {
     });
   }
 
-  public async pushToFirestore(forceAll: boolean = false): Promise<boolean> {
+  public async pushToFirestore(
+    forceAll: boolean = false,
+    onlyShards?: LibraryShardId[]
+  ): Promise<boolean> {
     const fb = await this.loadFirebaseClient();
+    if (fb.isFirestoreQuotaExhausted) {
+      this.hasPendingCloudPush = true;
+      return false;
+    }
     if (!fb.auth.currentUser || !fb.auth.currentUser.emailVerified) {
       this.hasPendingCloudPush = true;
       return false;
@@ -2493,6 +2604,43 @@ class DatabaseService {
           }
         }
         compactSettings.ruangBacaCoverOverrides = safeOverrides;
+      }
+
+      // Keep karyaSiswaGuru in settings shard ultra-compact (strip huge base64 covers > 2KB)
+      // while storing the full list (with covers up to 750KB budget) in the dedicated karya_data shard!
+      const rawKaryaList: KaryaSiswaGuru[] = Array.isArray(rawSettings.karyaSiswaGuru)
+        ? rawSettings.karyaSiswaGuru
+        : [];
+      if (Array.isArray(compactSettings.karyaSiswaGuru)) {
+        compactSettings.karyaSiswaGuru = rawKaryaList.map((k) => ({
+          ...k,
+          coverUrl:
+            typeof k?.coverUrl === 'string' &&
+            k.coverUrl.startsWith('data:image/') &&
+            k.coverUrl.length > 2000
+              ? ''
+              : k?.coverUrl,
+        }));
+      }
+      const compactKaryaShardList: KaryaSiswaGuru[] = [];
+      let karyaShardBytes = 64;
+      const MAX_KARYA_SHARD_BYTES = 750_000;
+      for (const k of rawKaryaList) {
+        if (!k || !k.id) continue;
+        let entry: KaryaSiswaGuru = { ...k };
+        let entrySize = JSON.stringify(entry).length + 2;
+        if (
+          karyaShardBytes + entrySize > MAX_KARYA_SHARD_BYTES &&
+          typeof entry.coverUrl === 'string' &&
+          entry.coverUrl.startsWith('data:image/')
+        ) {
+          entry = { ...entry, coverUrl: '' };
+          entrySize = JSON.stringify(entry).length + 2;
+        }
+        if (karyaShardBytes + entrySize <= MAX_KARYA_SHARD_BYTES) {
+          compactKaryaShardList.push(entry);
+          karyaShardBytes += entrySize;
+        }
       }
 
       const dr = this.ensureDeletedRecords();
@@ -2608,11 +2756,29 @@ class DatabaseService {
             _settingsAssetsUpdatedAt: Number(this.state.settings?._settingsUpdatedAt || Date.now()),
           },
         },
+        {
+          id: 'karya_data',
+          count: compactKaryaShardList.length,
+          payload: {
+            karyaSiswaGuru: compactKaryaShardList,
+            karyaAllowDownloadUserIds: Array.isArray(rawSettings.karyaAllowDownloadUserIds)
+              ? rawSettings.karyaAllowDownloadUserIds
+              : [],
+            karyaAllowSubmitUserIds: Array.isArray(rawSettings.karyaAllowSubmitUserIds)
+              ? rawSettings.karyaAllowSubmitUserIds
+              : [],
+          },
+        },
       ];
 
       // Only write shards whose payload fingerprint actually changed (cuts Firestore quota usage drastically!)
+      const shardFilter = onlyShards && onlyShards.length > 0 ? new Set(onlyShards) : null;
       const shardsToWrite = shardPayloads.filter((s) => {
+        if (shardFilter && !shardFilter.has(s.id)) return false;
         if (s.id === 'settings_assets' && Object.keys(cloudSettingsAssets).length === 0 && !forceAll) {
+          return false;
+        }
+        if (s.id === 'karya_data' && compactKaryaShardList.length === 0 && !forceAll) {
           return false;
         }
         if (forceAll) return true;
@@ -2730,6 +2896,7 @@ class DatabaseService {
         visits,
         settingsShard,
         settingsAssetsShard,
+        karyaDataShard,
       ] = await Promise.all([
         fb.loadLibraryShardFromFirestore('catalog'),
         fb.loadLibraryShardFromFirestore('exemplars'),
@@ -2739,6 +2906,7 @@ class DatabaseService {
         fb.loadLibraryShardFromFirestore('visits'),
         fb.loadLibraryShardFromFirestore('settings'),
         fb.loadLibraryShardFromFirestore('settings_assets'),
+        fb.loadLibraryShardFromFirestore('karya_data'),
       ]);
 
       let updated = false;
@@ -2750,6 +2918,7 @@ class DatabaseService {
       if (visits?.payload) updated = this.mergeRemoteShardPayload('visits', visits.payload, visits.updatedAtMs) || updated;
       if (settingsShard?.payload) updated = this.mergeRemoteShardPayload('settings', settingsShard.payload, settingsShard.updatedAtMs) || updated;
       if (settingsAssetsShard?.payload) updated = this.mergeRemoteShardPayload('settings_assets', settingsAssetsShard.payload, settingsAssetsShard.updatedAtMs) || updated;
+      if (karyaDataShard?.payload) updated = this.mergeRemoteShardPayload('karya_data', karyaDataShard.payload, karyaDataShard.updatedAtMs) || updated;
 
       if (updated) {
         this.persistRemoteStateLocally();
@@ -2794,8 +2963,34 @@ class DatabaseService {
           serverCounts = json.counts;
           const currentLoggedIn = this.state.currentUser;
           const mergedDeleted = this.mergeTombstoneMaps(this.state.deletedRecords, json.data.deletedRecords);
+          const localSett = this.state.settings || DEFAULT_SETTINGS;
+          const srvSett = (json.data.settings || {}) as Partial<Settings>;
+          const localSettTime = Number(localSett._settingsUpdatedAt || 0);
+          const srvSettTime = Number(srvSett._settingsUpdatedAt || 0);
+          const localKarya = Array.isArray(localSett.karyaSiswaGuru) ? localSett.karyaSiswaGuru : [];
+          const srvKarya = Array.isArray(srvSett.karyaSiswaGuru) ? srvSett.karyaSiswaGuru : [];
+          const mergedSettings: Settings = {
+            ...DEFAULT_SETTINGS,
+            ...(localSettTime >= srvSettTime ? { ...srvSett, ...localSett } : { ...localSett, ...srvSett }),
+            ...(localKarya.length > 0 && srvKarya.length === 0 ? { karyaSiswaGuru: localKarya } : {}),
+            ...(srvKarya.length > 0 && localKarya.length === 0 ? { karyaSiswaGuru: srvKarya } : {}),
+            ...(Array.isArray(localSett.karyaAllowDownloadUserIds) &&
+            localSett.karyaAllowDownloadUserIds.length > 0 &&
+            (!Array.isArray(srvSett.karyaAllowDownloadUserIds) ||
+              srvSett.karyaAllowDownloadUserIds.length === 0)
+              ? { karyaAllowDownloadUserIds: localSett.karyaAllowDownloadUserIds }
+              : {}),
+            ...(Array.isArray(localSett.karyaAllowSubmitUserIds) &&
+            localSett.karyaAllowSubmitUserIds.length > 0 &&
+            (!Array.isArray(srvSett.karyaAllowSubmitUserIds) ||
+              srvSett.karyaAllowSubmitUserIds.length === 0)
+              ? { karyaAllowSubmitUserIds: localSett.karyaAllowSubmitUserIds }
+              : {}),
+            _settingsUpdatedAt: Math.max(localSettTime, srvSettTime),
+          };
           this.state = this.sanitizeState({
             ...json.data,
+            settings: mergedSettings,
             deletedRecords: mergedDeleted,
             buku: this.mergeBooksCollection(this.state.buku, json.data.buku || [], mergedDeleted.buku, false),
             eksemplar: this.mergeExemplarsCollection(this.state.eksemplar, json.data.eksemplar || [], mergedDeleted.eksemplar, false),
@@ -2975,9 +3170,41 @@ class DatabaseService {
           preferServerOnTie
         );
 
+        const localSettingsTime = Number(this.state.settings?._settingsUpdatedAt || 0);
+        const serverSettingsTime = Number(json.data.settings?._settingsUpdatedAt || 0);
+        const localKarya = Array.isArray(this.state.settings?.karyaSiswaGuru)
+          ? this.state.settings.karyaSiswaGuru
+          : [];
+        const serverKarya = Array.isArray(json.data.settings?.karyaSiswaGuru)
+          ? json.data.settings.karyaSiswaGuru
+          : [];
+        const mergedKaryaFallback =
+          localKarya.length > 0 && serverKarya.length === 0 ? { karyaSiswaGuru: localKarya } : {};
+        const localAllowDl = Array.isArray(this.state.settings?.karyaAllowDownloadUserIds)
+          ? this.state.settings.karyaAllowDownloadUserIds
+          : [];
+        const serverAllowDl = Array.isArray(json.data.settings?.karyaAllowDownloadUserIds)
+          ? json.data.settings.karyaAllowDownloadUserIds
+          : [];
+        const localAllowSub = Array.isArray(this.state.settings?.karyaAllowSubmitUserIds)
+          ? this.state.settings.karyaAllowSubmitUserIds
+          : [];
+        const serverAllowSub = Array.isArray(json.data.settings?.karyaAllowSubmitUserIds)
+          ? json.data.settings.karyaAllowSubmitUserIds
+          : [];
+
         const resolvedSettings: Settings = {
           ...DEFAULT_SETTINGS,
-          ...(json.data.settings || {}),
+          ...(localSettingsTime > serverSettingsTime
+            ? { ...(json.data.settings || {}), ...(this.state.settings || {}) }
+            : { ...(this.state.settings || {}), ...(json.data.settings || {}) }),
+          ...mergedKaryaFallback,
+          ...(localAllowDl.length > 0 && serverAllowDl.length === 0
+            ? { karyaAllowDownloadUserIds: localAllowDl }
+            : {}),
+          ...(localAllowSub.length > 0 && serverAllowSub.length === 0
+            ? { karyaAllowSubmitUserIds: localAllowSub }
+            : {}),
           ...(wasPartialPublic && this.state.settings?.ruangBacaReadStats
             ? {
                 ruangBacaReadStats: {
@@ -2996,10 +3223,7 @@ class DatabaseService {
                 ).slice(0, 150),
               }
             : {}),
-          _settingsUpdatedAt: Math.max(
-            Number(this.state.settings?._settingsUpdatedAt || 0),
-            Number(json.data.settings?._settingsUpdatedAt || 0)
-          ),
+          _settingsUpdatedAt: Math.max(localSettingsTime, serverSettingsTime),
         };
 
         const fullCandidate: any = {
@@ -3087,6 +3311,19 @@ class DatabaseService {
               ...DEFAULT_SETTINGS,
               ...this.state.settings,
               ...(json.data.settings || {}),
+              // Never let redacted public placeholders wipe cached local karya data before login
+              ...(Array.isArray(this.state.settings?.karyaSiswaGuru) &&
+              this.state.settings.karyaSiswaGuru.length > 0
+                ? { karyaSiswaGuru: this.state.settings.karyaSiswaGuru }
+                : {}),
+              ...(Array.isArray(this.state.settings?.karyaAllowDownloadUserIds) &&
+              this.state.settings.karyaAllowDownloadUserIds.length > 0
+                ? { karyaAllowDownloadUserIds: this.state.settings.karyaAllowDownloadUserIds }
+                : {}),
+              ...(Array.isArray(this.state.settings?.karyaAllowSubmitUserIds) &&
+              this.state.settings.karyaAllowSubmitUserIds.length > 0
+                ? { karyaAllowSubmitUserIds: this.state.settings.karyaAllowSubmitUserIds }
+                : {}),
             };
             const partialState: any = this.sanitizeState({
               ...this.state,
@@ -3286,12 +3523,12 @@ class DatabaseService {
         connectSse();
       }
 
-      // Lightweight ETag-backed periodic sync (304 Not Modified when unchanged) so ALL users stay synced even behind proxies
+      // Lightweight ETag-backed periodic sync (304 Not Modified when unchanged); SSE already handles real-time updates
       setInterval(() => {
         if (document.visibilityState === 'visible' && navigator.onLine !== false) {
           this.pullFromServer().catch(() => {});
         }
-      }, 60000);
+      }, 180000);
     }
   }
 
@@ -3369,8 +3606,9 @@ class DatabaseService {
     try {
       const stayLightweightPublic = !this.isFullDatabaseLoaded && !this.state.currentUser;
       const headers: Record<string, string> = {};
-      if (!forceBypassEtag && !stayLightweightPublic && this.lastServerEtag) {
-        headers['If-None-Match'] = this.lastServerEtag;
+      if (!forceBypassEtag) {
+        const activeEtag = stayLightweightPublic ? this.lastServerPublicEtag : this.lastServerEtag;
+        if (activeEtag) headers['If-None-Match'] = activeEtag;
       }
       const pullUrl = stayLightweightPublic
         ? `/api/db?mode=public&rev=${forceBypassEtag ? 0 : this.stateRevision}`
@@ -3382,7 +3620,10 @@ class DatabaseService {
       }
       if (res.ok) {
         const etag = res.headers.get('ETag');
-        if (!stayLightweightPublic && etag) this.lastServerEtag = etag;
+        if (etag) {
+          if (stayLightweightPublic) this.lastServerPublicEtag = etag;
+          else this.lastServerEtag = etag;
+        }
         const json = await res.json();
         if (json.success && json.data) {
           if (stayLightweightPublic && json.data._partialPublicMode) {
@@ -3390,7 +3631,23 @@ class DatabaseService {
             const partialState: any = this.sanitizeState({
               ...this.state,
               ...json.data,
-              settings: { ...DEFAULT_SETTINGS, ...this.state.settings, ...(json.data.settings || {}) },
+              settings: {
+                ...DEFAULT_SETTINGS,
+                ...this.state.settings,
+                ...(json.data.settings || {}),
+                ...(Array.isArray(this.state.settings?.karyaSiswaGuru) &&
+                this.state.settings.karyaSiswaGuru.length > 0
+                  ? { karyaSiswaGuru: this.state.settings.karyaSiswaGuru }
+                  : {}),
+                ...(Array.isArray(this.state.settings?.karyaAllowDownloadUserIds) &&
+                this.state.settings.karyaAllowDownloadUserIds.length > 0
+                  ? { karyaAllowDownloadUserIds: this.state.settings.karyaAllowDownloadUserIds }
+                  : {}),
+                ...(Array.isArray(this.state.settings?.karyaAllowSubmitUserIds) &&
+                this.state.settings.karyaAllowSubmitUserIds.length > 0
+                  ? { karyaAllowSubmitUserIds: this.state.settings.karyaAllowSubmitUserIds }
+                  : {}),
+              },
               users: this.state.users,
               currentUser: this.state.currentUser,
             });
@@ -7882,7 +8139,10 @@ class DatabaseService {
     return this.state.settings;
   }
 
-  public async updateSettings(newSettings: Partial<Settings>): Promise<Settings> {
+  public async updateSettings(
+    newSettings: Partial<Settings>,
+    options?: { explicitKaryaUpdate?: boolean }
+  ): Promise<Settings> {
     if (this.settingsSyncTimer) {
       clearTimeout(this.settingsSyncTimer);
       this.settingsSyncTimer = null;
@@ -7901,26 +8161,43 @@ class DatabaseService {
     } catch {}
     this.log('UPDATE_PENGATURAN', 'PENGATURAN', 'Memperbarui profil dan konfigurasi perpustakaan oleh Admin');
     this.saveToStorage(true);
+    // Cancel redundant queued full DB & Firestore pushes — updateSettings sends targeted /api/settings + targeted Firestore shards directly
+    if (this.syncTimeout) {
+      clearTimeout(this.syncTimeout);
+      this.syncTimeout = null;
+    }
+    if (this.firestoreTimeout) {
+      clearTimeout(this.firestoreTimeout);
+      this.firestoreTimeout = null;
+    }
     this.lastAutoSettingsPushMs = Date.now();
     try {
+      const payload = options?.explicitKaryaUpdate
+        ? { ...this.state.settings, _explicitKaryaUpdate: true }
+        : this.state.settings;
       const res = await fetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(this.state.settings),
+        body: JSON.stringify(payload),
       });
       if (res.ok) {
         const json = await res.json().catch(() => null);
         if (json?.revision && Number(json.revision) >= this.stateRevision) {
           this.stateRevision = Number(json.revision);
           this.lastServerEtag = `W/"siperpus-rev-${this.stateRevision}"`;
+          this.lastServerPublicEtag = `W/"siperpus-pub-rev-${this.stateRevision}"`;
         }
         this.isServerConnected = true;
         this.lastServerSync = new Date().toISOString();
         this.hasPendingPush = false;
       }
     } catch {}
-    if (this.firebaseClientMod?.auth?.currentUser && this.firebaseClientMod.auth.currentUser.emailVerified) {
-      await this.pushToFirestore();
+    const fb = await this.loadFirebaseClient().catch(() => null);
+    if (fb?.auth?.currentUser && fb.auth.currentUser.emailVerified && !fb.isFirestoreQuotaExhausted) {
+      const targetShards: LibraryShardId[] = options?.explicitKaryaUpdate
+        ? ['karya_data', 'settings']
+        : ['settings', 'settings_assets'];
+      await this.pushToFirestore(Boolean(options?.explicitKaryaUpdate), targetShards);
     }
     return this.state.settings;
   }

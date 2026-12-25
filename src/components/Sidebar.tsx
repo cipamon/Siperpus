@@ -26,6 +26,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Clapperboard,
+  ExternalLink,
 } from 'lucide-react';
 import { UserRole, Settings } from '../types';
 import { LogoSmasaKudus } from './KopSurat';
@@ -54,6 +55,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isMobileOpen,
   onCloseMobile,
   onLogout,
+  onGoToPublic,
   settings,
   theme = DASHBOARD_THEMES[0],
 }) => {
@@ -86,8 +88,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       setUnreadAdminChat(db.getUnreadChatCountForAdmin());
     };
     updateUnread();
-    const interval = setInterval(updateUnread, 3000);
-    return () => clearInterval(interval);
+    const unsubscribe = db.subscribe(updateUnread);
+    return () => unsubscribe();
   }, []);
 
   const isAllowed = (itemKey: NavItemKey): boolean =>
@@ -248,7 +250,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           borderColor: theme.sidebarBorder,
           color: theme.sidebarText,
         }}
-        className={`fixed lg:sticky top-0 left-0 z-50 h-[100dvh] max-h-[100dvh] self-start shrink-0 overflow-hidden backdrop-blur-xl flex flex-col transition-all duration-300 ease-in-out no-print border-r shadow-xl lg:shadow-none ${
+        className={`fixed lg:sticky top-0 left-0 z-50 h-[100dvh] max-h-[100dvh] self-start shrink-0 overflow-hidden backdrop-blur-xl flex flex-col transition-all duration-300 ease-in-out no-print border-r shadow-xl lg:shadow-none pl-safe ${
           isDesktopCollapsed ? 'w-[276px] lg:w-[76px]' : 'w-[276px]'
         } ${
           isMobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
@@ -447,6 +449,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
             isDesktopCollapsed ? 'lg:px-2' : ''
           }`}
         >
+          {onGoToPublic && (
+            <button
+              type="button"
+              onClick={() => {
+                onCloseMobile();
+                onGoToPublic();
+              }}
+              style={{
+                background: theme.primarySoftBg,
+                color: theme.primarySoftText,
+                borderColor: theme.primaryBorder,
+              }}
+              className={`w-full min-h-[38px] px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer hover:opacity-90 ${
+                isDesktopCollapsed ? 'lg:px-0' : ''
+              }`}
+              title="Buka tampilan Portal Publik Pemustaka"
+            >
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+              <span className={isDesktopCollapsed ? 'lg:hidden' : ''}>Portal Publik</span>
+            </button>
+          )}
+
           <div className={`flex items-center gap-2 ${isDesktopCollapsed ? 'lg:justify-center' : ''}`}>
             <div
               style={{

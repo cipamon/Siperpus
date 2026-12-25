@@ -219,7 +219,7 @@ export default function App() {
           }}
         />
         <Suspense fallback={null}>
-          <VoiceNotificationCenter />
+          <VoiceNotificationCenter hasWideBottomNav={true} />
         </Suspense>
       </>
     );
@@ -359,7 +359,7 @@ export default function App() {
             />
           </Suspense>
 
-          <main className="flex-1 p-3 sm:p-6 lg:p-7 pb-24 lg:pb-7 w-full min-w-0 overflow-x-clip">
+          <main className="flex-1 p-3 sm:p-6 lg:p-7 pb-24 lg:pb-7 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] lg:px-7 mobile-nav-bottom-pad w-full min-w-0 overflow-x-clip">
             <div key={currentTab} className={`${tabTransitionClass} w-full max-w-[1600px] mx-auto`}>
             <ViewErrorBoundary key={currentTab}>
             <Suspense fallback={<PageLoaderFallback />}>
@@ -447,9 +447,9 @@ export default function App() {
           background: activeTheme.topbarBg,
           borderColor: activeTheme.topbarBorder,
         }}
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 backdrop-blur-xl border-t shadow-[0_-8px_24px_-12px_rgba(15,23,42,0.22)] pb-safe no-print"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 backdrop-blur-xl border-t shadow-[0_-8px_24px_-12px_rgba(15,23,42,0.22)] pb-safe px-safe no-print"
       >
-        <div className="grid grid-cols-5 items-center h-[58px] px-1">
+        <div className="mobile-bottom-nav-inner grid grid-cols-5 items-center h-[58px] px-1">
           {[
             { key: 'dashboard' as NavItemKey, label: 'Beranda', icon: LayoutDashboard },
             { key: 'sirkulasi' as NavItemKey, label: 'Sirkulasi', icon: ArrowLeftRight },

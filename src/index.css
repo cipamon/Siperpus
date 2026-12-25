@@ -34,12 +34,83 @@
 .pt-safe {
   padding-top: env(safe-area-inset-top, 0px);
 }
+.px-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+.pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
 .touch-scroll-x {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-x: contain;
 }
 .overflow-x-auto {
   -webkit-overflow-scrolling: touch;
+}
+
+/* Adaptive positioning for floating controls across portrait/landscape phones & tablets */
+.floating-action-bottom,
+.floating-action-bottom-portal {
+  bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+}
+.floating-toast-bottom,
+.floating-toast-bottom-portal {
+  bottom: calc(116px + env(safe-area-inset-bottom, 0px));
+}
+@media (min-width: 1024px) {
+  .floating-action-bottom {
+    bottom: 1rem;
+  }
+  .floating-toast-bottom {
+    bottom: 4rem;
+  }
+}
+@media (min-width: 1280px) {
+  .floating-action-bottom-portal {
+    bottom: 1rem;
+  }
+  .floating-toast-bottom-portal {
+    bottom: 4rem;
+  }
+}
+
+/* Short-height landscape phones (e.g. 667x375, 844x390, 915x412) */
+@media (max-height: 520px) and (orientation: landscape) {
+  .mobile-bottom-nav-inner {
+    height: 46px !important;
+  }
+  .mobile-bottom-nav-inner > button {
+    min-height: 40px !important;
+    gap: 1px !important;
+  }
+  .mobile-bottom-nav-inner > button > span:first-child {
+    height: 22px !important;
+  }
+  .mobile-nav-bottom-pad {
+    padding-bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px)) !important;
+  }
+  .floating-action-bottom {
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+  .floating-toast-bottom {
+    bottom: calc(98px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+  .floating-chat-panel-pos {
+    bottom: 8px !important;
+    top: auto !important;
+  }
+  .floating-chat-card-modal {
+    height: calc(100dvh - 16px) !important;
+    max-height: calc(100dvh - 16px) !important;
+  }
+  .portal-hero-inner {
+    padding-top: 1.125rem !important;
+    padding-bottom: 3.25rem !important;
+  }
+  .portal-header-bar {
+    height: 48px !important;
+  }
 }
 
 @media screen and (max-width: 639px) {

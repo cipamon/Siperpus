@@ -11,7 +11,9 @@ import {
 } from 'lucide-react';
 import { voiceNotifier, VoiceNotificationPayload } from '../utils/voiceNotifier';
 
-export const VoiceNotificationCenter: React.FC = () => {
+export const VoiceNotificationCenter: React.FC<{ hasWideBottomNav?: boolean }> = ({
+  hasWideBottomNav = false,
+}) => {
   const [notifications, setNotifications] = useState<VoiceNotificationPayload[]>([]);
   const [audioEnabled, setAudioEnabled] = useState<boolean>(voiceNotifier.getAudioEnabled());
   const [hasChatButton, setHasChatButton] = useState<boolean>(false);
@@ -39,12 +41,16 @@ export const VoiceNotificationCenter: React.FC = () => {
       }
     };
     checkChat();
-    const interval = setInterval(checkChat, 800);
+    const observer =
+      typeof MutationObserver !== 'undefined' && document.body
+        ? new MutationObserver(checkChat)
+        : null;
+    observer?.observe(document.body, { childList: true, subtree: true });
 
     return () => {
       isMounted = false;
       timeouts.forEach(clearTimeout);
-      clearInterval(interval);
+      observer?.disconnect();
       unsubscribe();
     };
   }, []);
@@ -66,7 +72,7 @@ export const VoiceNotificationCenter: React.FC = () => {
     <>
       {/* Toast Notification Popups (Floats cleanly above the bottom action buttons) */}
       {notifications.length > 0 && (
-        <div className="fixed bottom-[calc(116px+env(safe-area-inset-bottom,0px))] lg:bottom-16 right-3 lg:right-4 z-50 flex flex-col items-end gap-2.5 max-w-md w-full pointer-events-none px-4 sm:px-0 no-print">
+        <div className={`${hasWideBottomNav ? 'floating-toast-bottom-portal' : 'floating-toast-bottom'} fixed right-[max(0.75rem,env(safe-area-inset-right))] lg:right-4 z-50 flex flex-col items-end gap-2.5 max-w-md w-[min(100%-1.5rem,28rem)] pointer-events-none no-print`}>
           {notifications.map((notif) => {
             let styleBox =
               'bg-slate-900/95 border-blue-500/50 text-white shadow-2xl ring-1 ring-blue-400/30';
@@ -141,10 +147,10 @@ export const VoiceNotificationCenter: React.FC = () => {
 
       {/* Floating Audio Toggle Button: Kecil & sejajar adaptif dengan tombol chat */}
       <div
-        className={`fixed bottom-[calc(72px+env(safe-area-inset-bottom,0px))] lg:bottom-4 ${
+        className={`${hasWideBottomNav ? 'floating-action-bottom-portal' : 'floating-action-bottom'} fixed ${
           hasChatButton
-            ? 'right-[56px] sm:right-[60px] lg:right-[64px]'
-            : 'right-3 lg:right-4'
+            ? 'right-[max(56px,calc(44px+env(safe-area-inset-right)))] sm:right-[max(60px,calc(48px+env(safe-area-inset-right)))] lg:right-[64px]'
+            : 'right-[max(0.75rem,env(safe-area-inset-right))] lg:right-4'
         } z-40 no-print transition-all duration-300`}
       >
         <button

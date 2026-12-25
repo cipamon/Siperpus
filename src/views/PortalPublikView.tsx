@@ -1268,7 +1268,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
     <div className="min-h-[100dvh] w-full overflow-x-clip bg-[#F5F9FF] text-slate-900 flex flex-col font-sans">
       {/* 1. ROYAL-BLUE FROSTED FLOATING TOP NAVIGATION BAR */}
       <header className="sticky top-0 z-40 w-full bg-[#09327D]/92 backdrop-blur-xl text-white border-b border-white/15 shadow-[0_6px_24px_-10px_rgba(7,35,95,0.45)] pt-safe">
-        <div className="w-full max-w-[1600px] mx-auto px-3 sm:px-6 lg:px-8 h-[54px] sm:h-16 flex items-center justify-between gap-2 sm:gap-5">
+        <div className="portal-header-bar w-full max-w-[1600px] mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] lg:px-8 h-[54px] sm:h-16 flex items-center justify-between gap-2 sm:gap-4 lg:gap-5">
           {/* Zone 1: Circular School Crest + Brand Title */}
           <button
             type="button"
@@ -1276,10 +1276,10 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               setActiveSection('beranda');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="flex items-center gap-2.5 sm:gap-3 min-w-0 shrink cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 rounded-full pr-1"
+            className="flex items-center gap-2 sm:gap-3 min-w-0 shrink cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 rounded-full pr-1"
           >
             {settings.webLogoUrl ? (
-              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white p-1 shadow-md ring-2 ring-white/25 flex items-center justify-center shrink-0 overflow-hidden">
+              <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white p-1 shadow-md ring-2 ring-white/25 flex items-center justify-center shrink-0 overflow-hidden">
                 <img
                   src={settings.webLogoUrl}
                   alt="Logo Perpustakaan"
@@ -1287,15 +1287,15 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 />
               </div>
             ) : (
-              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white p-1 shadow-md ring-2 ring-white/25 flex items-center justify-center shrink-0 overflow-hidden">
+              <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white p-1 shadow-md ring-2 ring-white/25 flex items-center justify-center shrink-0 overflow-hidden">
                 <LogoPerpustakaanSmasa size="sm" variant="light" className="shrink-0" />
               </div>
             )}
             <div className="min-w-0 leading-tight">
-              <span className="block font-extrabold text-[13px] sm:text-[15px] tracking-tight text-white truncate max-w-[175px] sm:max-w-none">
+              <span className="block font-extrabold text-[13px] sm:text-[15px] tracking-tight text-white truncate max-w-[125px] min-[400px]:max-w-[175px] sm:max-w-[260px] lg:max-w-[230px] xl:max-w-none">
                 {settings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}
               </span>
-              <span className="hidden sm:block text-[11px] font-medium text-blue-200/90 whitespace-nowrap">
+              <span className="hidden sm:block text-[11px] font-medium text-blue-200/90 whitespace-nowrap truncate max-w-[260px] lg:max-w-[230px] xl:max-w-none">
                 {settings.tagline || 'Bersinergi · Berinovasi · Berprestasi'}
               </span>
             </div>
@@ -1304,7 +1304,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
           {/* Zone 2: Translucent Frosted Pill Navigation */}
           <nav
             aria-label="Navigasi Utama Portal"
-            className="hidden lg:flex items-center gap-0.5 p-1 rounded-full bg-white/12 backdrop-blur-md border border-white/20 shadow-inner"
+            className="hidden lg:flex items-center gap-0.5 p-1 rounded-full bg-white/12 backdrop-blur-md border border-white/20 shadow-inner min-w-0 max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             <button
               type="button"
@@ -1312,7 +1312,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 setActiveSection('beranda');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-2.5 xl:px-3.5 py-1.5 rounded-full text-[11px] xl:text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 activeSection === 'beranda'
                   ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
                   : 'text-blue-50/90 hover:text-white hover:bg-white/12'
@@ -1327,7 +1327,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   setSearchScope('buku');
                   setActiveSection('opac');
                 }}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-2.5 xl:px-3.5 py-1.5 rounded-full text-[11px] xl:text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   activeSection === 'opac'
                     ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
                     : 'text-blue-50/90 hover:text-white hover:bg-white/12'
@@ -1344,7 +1344,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   setRuangBacaInitialSource('ALL');
                   setActiveSection('ruangbaca');
                 }}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-2.5 xl:px-3.5 py-1.5 rounded-full text-[11px] xl:text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   activeSection === 'ruangbaca'
                     ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
                     : 'text-blue-50/90 hover:text-white hover:bg-white/12'
@@ -1357,7 +1357,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveSection('karya')}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-2.5 xl:px-3.5 py-1.5 rounded-full text-[11px] xl:text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   activeSection === 'karya'
                     ? 'bg-[#DB2777] text-white font-bold shadow-sm shadow-pink-950/30'
                     : 'text-blue-50/90 hover:text-white hover:bg-white/12'
@@ -1370,7 +1370,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveSection('bukutamu')}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-2.5 xl:px-3.5 py-1.5 rounded-full text-[11px] xl:text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   activeSection === 'bukutamu'
                     ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
                     : 'text-blue-50/90 hover:text-white hover:bg-white/12'
@@ -1386,7 +1386,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   setSearchScope('cekpinjam');
                   setActiveSection('cekpinjam');
                 }}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-2.5 xl:px-3.5 py-1.5 rounded-full text-[11px] xl:text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   activeSection === 'cekpinjam'
                     ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
                     : 'text-blue-50/90 hover:text-white hover:bg-white/12'
@@ -1402,7 +1402,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   setActiveSection('requestbuku');
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-2.5 xl:px-3.5 py-1.5 rounded-full text-[11px] xl:text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   activeSection === 'requestbuku'
                     ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
                     : 'text-blue-50/90 hover:text-white hover:bg-white/12'
@@ -1419,7 +1419,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   setActiveSection('jejaring');
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-2.5 xl:px-3.5 py-1.5 rounded-full text-[11px] xl:text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   activeSection === 'jejaring'
                     ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
                     : 'text-blue-50/90 hover:text-white hover:bg-white/12'
@@ -1432,7 +1432,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveSection('info')}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-2.5 xl:px-3.5 py-1.5 rounded-full text-[11px] xl:text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   activeSection === 'info'
                     ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
                     : 'text-blue-50/90 hover:text-white hover:bg-white/12'
@@ -1460,21 +1460,21 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 <button
                   type="button"
                   onClick={onGoToAdmin}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#3B82F6] hover:to-[#2563EB] text-white rounded-full text-xs font-bold shadow-md shadow-blue-950/30 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1 sm:gap-1.5 px-3 sm:px-4 py-2 bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#3B82F6] hover:to-[#2563EB] text-white rounded-full text-[11px] sm:text-xs font-bold shadow-md shadow-blue-950/30 transition-all whitespace-nowrap shrink-0 cursor-pointer"
                   title="Buka Dashboard / Layanan Mandiri"
                 >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span className="truncate max-w-[115px]">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate max-w-[78px] sm:max-w-[115px]">
                     {['SISWA', 'GURU', 'TENDIK', 'TAMU'].includes(dbState.currentUser.role)
                       ? dbState.currentUser.nama.split(' ')[0]
                       : 'Dashboard'}
                   </span>
-                  <ArrowRight className="w-3.5 h-3.5" />
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                 </button>
                 <button
                   type="button"
                   onClick={() => db.logout()}
-                  className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-blue-100 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-blue-100 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
                   title="Keluar"
                   aria-label="Keluar"
                 >
@@ -1485,7 +1485,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               <button
                 type="button"
                 onClick={onGoToLogin}
-                className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-2 bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#3B82F6] hover:to-[#2563EB] text-white rounded-full text-xs font-bold shadow-md shadow-blue-950/30 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 sm:px-5 py-2 bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#3B82F6] hover:to-[#2563EB] text-white rounded-full text-xs font-bold shadow-md shadow-blue-950/30 transition-all whitespace-nowrap shrink-0 cursor-pointer"
                 title="Masuk ke Akun Perpustakaan"
               >
                 <span>Masuk</span>
@@ -1570,7 +1570,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               : [];
 
             return (
-          <div className="relative w-full min-h-[clamp(350px,50dvh,455px)] overflow-hidden bg-[#092C74]">
+          <div className="relative w-full min-h-[clamp(260px,50dvh,455px)] overflow-hidden bg-[#092C74]">
             {/* Right-anchored Customizable Hero Photography */}
             {resolvedHeroBgSrc && (
               <img
@@ -1607,7 +1607,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             />
 
             {/* Hero Foreground Container */}
-            <div className="relative z-10 w-full max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-6 sm:pt-8 lg:pt-10 pb-20 sm:pb-24">
+            <div className="portal-hero-inner relative z-10 w-full max-w-[1600px] mx-auto pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] lg:px-8 pt-6 sm:pt-8 lg:pt-10 pb-20 sm:pb-24">
               <div className="max-w-xl lg:max-w-[560px] space-y-3.5 sm:space-y-4">
                 {/* Frosted Welcome Pill */}
                 <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/12 backdrop-blur-md border border-white/20 text-[11px] sm:text-xs font-semibold text-blue-50 shadow-xs max-w-full">
@@ -1967,7 +1967,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       )}
 
       {/* 3. TABLET SECTION TABS (Phones use thumb-zone bottom bar + sheet for cleaner screen) */}
-      <div className="hidden sm:block lg:hidden mt-3.5 px-3.5 sm:px-6">
+      <div className="hidden sm:block xl:hidden mt-3.5 pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 snap-x overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden text-xs font-semibold text-slate-600">
           {([
             { id: 'beranda' as const, label: 'Beranda' },
@@ -1997,7 +1997,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       </div>
 
       {/* 4. MAIN CONTENT AREA */}
-      <main id="main-portal-content" className="w-full max-w-[1600px] mx-auto px-3 sm:px-6 lg:px-8 pt-4 sm:pt-7 pb-24 lg:pb-12 flex-1 min-w-0 overflow-x-clip">
+      <main id="main-portal-content" className="mobile-nav-bottom-pad w-full max-w-[1600px] mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] lg:px-8 pt-4 sm:pt-7 pb-24 xl:pb-12 flex-1 min-w-0 overflow-x-clip">
         <div key={activeSection} className={sectionTransitionClass}>
         {/* ============================================================ */}
         {/* SECTION: BERANDA (HALAMAN UTAMA)                             */}
@@ -4211,17 +4211,17 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
 
       {/* Mobile Bottom Sheet Menu ("Lainnya") for Secondary Portal Services */}
       {isMobileMoreOpen && (
-        <div className="lg:hidden fixed inset-0 z-50 flex items-end justify-center no-print">
+        <div className="xl:hidden fixed inset-0 z-50 flex items-end justify-center no-print">
           <div
             className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
             onClick={() => setIsMobileMoreOpen(false)}
           />
-          <div className="relative z-10 w-full bg-white rounded-t-3xl shadow-2xl border-t border-slate-200 px-4 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] space-y-3 animate-in fade-in duration-150">
+          <div className="relative z-10 w-full max-w-3xl mx-auto max-h-[85dvh] overflow-y-auto bg-white rounded-t-3xl shadow-2xl border-t border-slate-200 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] space-y-3 animate-in fade-in duration-150">
             <div className="w-10 h-1.5 rounded-full bg-slate-300 mx-auto" />
             <div className="flex items-center justify-between px-1">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900">Menu Layanan Portal</h3>
-                <p className="text-[11px] text-slate-500">Pilih layanan perpustakaan lainnya</p>
+                <p className="text-[11px] text-slate-500">Semua layanan perpustakaan dalam satu tempat</p>
               </div>
               <button
                 type="button"
@@ -4233,24 +4233,77 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               {[
+                {
+                  id: 'beranda' as const,
+                  label: 'Beranda',
+                  desc: 'Halaman utama portal',
+                  icon: Home,
+                  tone: 'bg-blue-50 text-blue-700 border-blue-200',
+                  onClick: () => setActiveSection('beranda'),
+                },
+                ...(isPortalMenuVisible('opac')
+                  ? [
+                      {
+                        id: 'opac' as const,
+                        label: 'Katalog OPAC',
+                        desc: 'Cari buku & rak cetak',
+                        icon: Search,
+                        tone: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+                        onClick: () => {
+                          setSearchScope('buku');
+                          setActiveSection('opac');
+                        },
+                      },
+                    ]
+                  : []),
+                ...(isPortalMenuVisible('ruangbaca')
+                  ? [
+                      {
+                        id: 'ruangbaca' as const,
+                        label: 'Ruang Baca',
+                        desc: 'Koleksi e-book digital',
+                        icon: BookOpen,
+                        tone: 'bg-teal-50 text-teal-700 border-teal-200',
+                        onClick: () => {
+                          setSearchScope('ebook');
+                          setRuangBacaInitialSource('ALL');
+                          setActiveSection('ruangbaca');
+                        },
+                      },
+                    ]
+                  : []),
                 ...(isPortalMenuVisible('karya')
                   ? [
                       {
+                        id: 'karya' as const,
                         label: 'Karya Siswa & Guru',
-                        desc: 'Buku digital & video karya',
+                        desc: 'Buku digital, video & HTML',
                         icon: Clapperboard,
-                        tone: 'bg-pink-50 text-pink-700 border-pink-200',
+                        tone: 'bg-slate-100 text-[#0F2A56] border-slate-300',
                         onClick: () => setActiveSection('karya'),
+                      },
+                    ]
+                  : []),
+                ...(isPortalMenuVisible('bukutamu')
+                  ? [
+                      {
+                        id: 'bukutamu' as const,
+                        label: 'Buku Tamu',
+                        desc: 'Presensi kunjungan',
+                        icon: UserCheck,
+                        tone: 'bg-violet-50 text-violet-700 border-violet-200',
+                        onClick: () => setActiveSection('bukutamu'),
                       },
                     ]
                   : []),
                 ...(isPortalMenuVisible('cekpinjam')
                   ? [
                       {
+                        id: 'cekpinjam' as const,
                         label: 'Cek Pinjam',
-                        desc: 'Status pinjam & jatuh tempo',
+                        desc: 'Status pinjam & tempo',
                         icon: BookCheck,
                         tone: 'bg-emerald-50 text-emerald-700 border-emerald-200',
                         onClick: () => {
@@ -4263,6 +4316,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 ...(isPortalMenuVisible('requestbuku')
                   ? [
                       {
+                        id: 'requestbuku' as const,
                         label: 'Request Buku',
                         desc: 'Usulkan pengadaan buku',
                         icon: MessageSquarePlus,
@@ -4274,6 +4328,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 ...(isPortalMenuVisible('jejaring')
                   ? [
                       {
+                        id: 'jejaring' as const,
                         label: 'Jejaring Perpus',
                         desc: 'Perpusnas & jurnal dunia',
                         icon: Library,
@@ -4288,6 +4343,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 ...(isPortalMenuVisible('info')
                   ? [
                       {
+                        id: 'info' as const,
                         label: 'Informasi & Kontak',
                         desc: 'Jam buka & tata tertib',
                         icon: Info,
@@ -4298,22 +4354,29 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   : []),
               ].map((entry) => {
                 const EntryIcon = entry.icon;
+                const isActive = activeSection === entry.id;
                 return (
                   <button
-                    key={entry.label}
+                    key={entry.id}
                     type="button"
                     onClick={() => {
                       entry.onClick();
                       setIsMobileMoreOpen(false);
                       window.scrollTo({ top: 0, behavior: 'smooth' });
                     }}
-                    className="min-h-[68px] p-3 rounded-2xl bg-slate-50 hover:bg-blue-50/70 border border-slate-200/80 text-left flex items-start gap-2.5 active:scale-[0.98] transition-all cursor-pointer"
+                    className={`min-h-[64px] p-3 rounded-2xl border text-left flex items-start gap-2.5 active:scale-[0.98] transition-all cursor-pointer ${
+                      isActive
+                        ? 'bg-blue-50/90 border-blue-400 ring-1 ring-blue-300 shadow-xs'
+                        : 'bg-slate-50 hover:bg-blue-50/70 border-slate-200/80'
+                    }`}
                   >
                     <span className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${entry.tone}`}>
                       <EntryIcon className="w-4 h-4" />
                     </span>
                     <div className="min-w-0">
-                      <div className="text-xs font-extrabold text-slate-900 leading-snug">{entry.label}</div>
+                      <div className={`text-xs font-extrabold leading-snug ${isActive ? 'text-blue-900' : 'text-slate-900'}`}>
+                        {entry.label}
+                      </div>
                       <div className="text-[10px] text-slate-500 leading-snug mt-0.5">{entry.desc}</div>
                     </div>
                   </button>
@@ -4364,10 +4427,10 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
         </div>
       )}
 
-      {/* Mobile & Tablet Thumb-Zone Bottom Navigation Bar (< lg) */}
+      {/* Mobile & Tablet Thumb-Zone Bottom Navigation Bar (< xl) */}
       <nav
         aria-label="Navigasi Cepat Portal Publik"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-xl border-t border-slate-200/90 shadow-[0_-8px_24px_-12px_rgba(15,23,42,0.16)] pb-safe no-print"
+        className="xl:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-xl border-t border-slate-200/90 shadow-[0_-8px_24px_-12px_rgba(15,23,42,0.16)] pb-safe px-safe no-print"
       >
         {(() => {
           const mobileNavItems = [
@@ -4444,7 +4507,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
           };
           const mobileGridClass = mobileGridColsMap[mobileNavItems.length + 1] || 'grid-cols-5';
           return (
-        <div className={`grid ${mobileGridClass} items-center h-[58px] px-1`}>
+        <div className={`mobile-bottom-nav-inner grid ${mobileGridClass} items-center h-[58px] px-1 max-w-2xl mx-auto`}>
           {mobileNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;

@@ -29,8 +29,8 @@ export const FloatingChatButton: React.FC<FloatingChatButtonProps> = ({
     };
 
     checkUnread();
-    const interval = setInterval(checkUnread, 3000);
-    return () => clearInterval(interval);
+    const unsubscribe = db.subscribe(checkUnread);
+    return () => unsubscribe();
   }, [sessionId]);
 
   return (
@@ -38,7 +38,7 @@ export const FloatingChatButton: React.FC<FloatingChatButtonProps> = ({
       {/* Floating Button: Kecil & adaptif di atas Bottom Nav pada layar HP/Tablet */}
       <div
         id="floating-chat-button"
-        className="fixed bottom-[calc(72px+env(safe-area-inset-bottom,0px))] lg:bottom-4 right-3 lg:right-4 z-40 flex items-center justify-center no-print"
+        className={`${isPublic ? 'floating-action-bottom-portal' : 'floating-action-bottom'} fixed right-[max(0.75rem,env(safe-area-inset-right))] lg:right-4 z-40 flex items-center justify-center no-print`}
       >
         <button
           type="button"
@@ -73,7 +73,7 @@ export const FloatingChatButton: React.FC<FloatingChatButtonProps> = ({
 
       {/* Floating Chat Modal (Bottom Sheet on phones, Floating Panel on sm+) */}
       {isOpen && (
-        <div className="fixed inset-0 sm:inset-auto sm:bottom-[120px] lg:bottom-16 sm:right-3 lg:right-4 z-50 flex items-end justify-center sm:block p-0">
+        <div className={`floating-chat-panel-pos fixed inset-0 sm:inset-auto sm:bottom-[120px] ${isPublic ? 'xl:bottom-16' : 'lg:bottom-16'} sm:right-[max(0.75rem,env(safe-area-inset-right))] lg:right-4 z-50 flex items-end justify-center sm:block p-0`}>
           {/* Backdrop for mobile */}
           <div
             className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs sm:hidden z-40"

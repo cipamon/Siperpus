@@ -75,6 +75,7 @@ const SERVER_FIRESTORE_SHARDS = [
   'visits',
   'settings',
   'settings_assets',
+  'karya_data',
 ] as const;
 
 const SERVER_SETTINGS_MEDIA_KEYS = [
@@ -568,6 +569,11 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
     const localSettingsTime = Number(currentDb.settings?._settingsUpdatedAt || 0);
     const cloudSettingsTime = Number(sett?._settingsUpdatedAt || 0);
     const effectiveCloudTime = Math.max(cloudSettingsTime, settDocUpdatedAtMs || 0);
+    const localKarya = Array.isArray(currentDb.settings?.karyaSiswaGuru)
+      ? currentDb.settings.karyaSiswaGuru
+      : [];
+    const cloudKarya = Array.isArray(sett?.karyaSiswaGuru) ? sett.karyaSiswaGuru : [];
+    const shouldRecoverCloudKarya = localKarya.length === 0 && cloudKarya.length > 0;
     if (
       sett &&
       Object.keys(sett).length > 0 &&
@@ -589,11 +595,29 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
         ...(currentDb.settings || {}),
         ...sett,
         ...preservedMedia,
+        ...(cloudKarya.length === 0 && localKarya.length > 0
+          ? { karyaSiswaGuru: localKarya }
+          : {}),
         _settingsUpdatedAt: effectiveCloudTime || localSettingsTime,
         googleAppsScriptUrl:
           sett?.googleAppsScriptUrl ||
           currentDb.settings?.googleAppsScriptUrl ||
           DEFAULT_GOOGLE_APPS_SCRIPT_URL,
+      };
+    } else if (shouldRecoverCloudKarya) {
+      currentDb.settings = {
+        ...(currentDb.settings || {}),
+        karyaSiswaGuru: cloudKarya,
+        ...(Array.isArray(sett?.karyaAllowDownloadUserIds) &&
+        (!Array.isArray(currentDb.settings?.karyaAllowDownloadUserIds) ||
+          currentDb.settings.karyaAllowDownloadUserIds.length === 0)
+          ? { karyaAllowDownloadUserIds: sett.karyaAllowDownloadUserIds }
+          : {}),
+        ...(Array.isArray(sett?.karyaAllowSubmitUserIds) &&
+        (!Array.isArray(currentDb.settings?.karyaAllowSubmitUserIds) ||
+          currentDb.settings.karyaAllowSubmitUserIds.length === 0)
+          ? { karyaAllowSubmitUserIds: sett.karyaAllowSubmitUserIds }
+          : {}),
       };
     }
 
@@ -613,6 +637,53 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
             currentDb.settings[mediaKey] = assetVal;
           }
         }
+      }
+    }
+
+    // Merge dedicated karya_data Firestore shard (union by id, prefer newer updatedAt)
+    const karyaShardPayload = (fullShardMap.karya_data?.exists ? fullShardMap.karya_data.data?.payload : {}) || {};
+    const remoteKaryaList = Array.isArray(karyaShardPayload.karyaSiswaGuru)
+      ? karyaShardPayload.karyaSiswaGuru
+      : [];
+    if (remoteKaryaList.length > 0) {
+      currentDb.settings = currentDb.settings || {};
+      const byId = new Map<string, any>();
+      for (const item of Array.isArray(currentDb.settings.karyaSiswaGuru) ? currentDb.settings.karyaSiswaGuru : []) {
+        if (item && item.id) byId.set(item.id, item);
+      }
+      for (const item of remoteKaryaList) {
+        if (!item || !item.id) continue;
+        const prev = byId.get(item.id);
+        if (!prev) {
+          byId.set(item.id, item);
+        } else {
+          const prevTs = Date.parse(prev.updatedAt || prev.createdAt || '') || 0;
+          const nextTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+          if (nextTs > prevTs) {
+            byId.set(item.id, { ...item, coverUrl: item.coverUrl || prev.coverUrl });
+          } else if (!prev.coverUrl && item.coverUrl) {
+            byId.set(item.id, { ...prev, coverUrl: item.coverUrl });
+          }
+        }
+      }
+      currentDb.settings.karyaSiswaGuru = Array.from(byId.values()).sort((a, b) =>
+        String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+      );
+      if (Array.isArray(karyaShardPayload.karyaAllowDownloadUserIds) && karyaShardPayload.karyaAllowDownloadUserIds.length > 0) {
+        currentDb.settings.karyaAllowDownloadUserIds = Array.from(
+          new Set([
+            ...(Array.isArray(currentDb.settings.karyaAllowDownloadUserIds) ? currentDb.settings.karyaAllowDownloadUserIds : []),
+            ...karyaShardPayload.karyaAllowDownloadUserIds,
+          ])
+        );
+      }
+      if (Array.isArray(karyaShardPayload.karyaAllowSubmitUserIds) && karyaShardPayload.karyaAllowSubmitUserIds.length > 0) {
+        currentDb.settings.karyaAllowSubmitUserIds = Array.from(
+          new Set([
+            ...(Array.isArray(currentDb.settings.karyaAllowSubmitUserIds) ? currentDb.settings.karyaAllowSubmitUserIds : []),
+            ...karyaShardPayload.karyaAllowSubmitUserIds,
+          ])
+        );
       }
     }
 
@@ -1465,8 +1536,18 @@ app.post('/api/settings', (req, res) => {
       return res.status(400).json({ success: false, error: 'Format pengaturan tidak valid' });
     }
     const sanitizedIncoming = { ...incoming };
+    const isExplicitKaryaUpdate = Boolean(sanitizedIncoming._explicitKaryaUpdate);
     delete sanitizedIncoming.karyaPublishedCount;
+    delete sanitizedIncoming._explicitKaryaUpdate;
     const current = readSettings() || readDatabase()?.settings || {};
+    if (
+      !isExplicitKaryaUpdate &&
+      Array.isArray(current.karyaSiswaGuru) &&
+      current.karyaSiswaGuru.length > 0 &&
+      (!Array.isArray(sanitizedIncoming.karyaSiswaGuru) || sanitizedIncoming.karyaSiswaGuru.length === 0)
+    ) {
+      sanitizedIncoming.karyaSiswaGuru = current.karyaSiswaGuru;
+    }
     const updated = {
       ...current,
       ...sanitizedIncoming,
@@ -1502,8 +1583,8 @@ app.post('/api/settings', (req, res) => {
 
 // In-memory TTL cache + cooldown for /api/karya/meta (prevents repeated bursts & upstream 429)
 const karyaMetaCache = new Map<string, { ts: number; payload: any }>();
-const KARYA_META_TTL_MS = 6 * 60 * 60 * 1000;
-const KARYA_META_MAX_ENTRIES = 200;
+const KARYA_META_TTL_MS = 60 * 60 * 1000;
+const KARYA_META_MAX_ENTRIES = 60;
 let karyaMetaCooldownUntil = 0;
 
 function saveKaryaMetaCache(url: string, payload: any) {
@@ -1513,6 +1594,47 @@ function saveKaryaMetaCache(url: string, payload: any) {
   }
   karyaMetaCache.set(url, { ts: Date.now(), payload });
 }
+
+// POST /api/system/clear-cache - Flush heavy in-memory RAM caches & transient cooldowns (never touches DB files)
+app.post('/api/system/clear-cache', (_req, res) => {
+  try {
+    const cleared = {
+      karyaMeta: karyaMetaCache.size,
+      imageProxy: imageProxyCache.size,
+      imageProxyNegative: imageProxyNegativeCache.size,
+      imageRaw: imageRawCache.size,
+      imageRawNegative: imageRawNegCache.size,
+      imageRawBytes: imageRawTotalBytes,
+      embedVisits: embedVisitsCache.size,
+      hadDbJsonCache: Boolean(cachedDbResponseJson || cachedPublicDbResponseJson),
+    };
+    karyaMetaCache.clear();
+    karyaMetaCooldownUntil = 0;
+    imageProxyCache.clear();
+    imageProxyNegativeCache.clear();
+    imageProxyUpstreamRateLimitedUntil = 0;
+    imageRawCache.clear();
+    imageRawNegCache.clear();
+    imageRawTotalBytes = 0;
+    imageRawRateLimitedUntil = 0;
+    embedVisitsCache.clear();
+    firestoreServerQuotaCooldownUntil = 0;
+    cachedDbResponseJson = null;
+    cachedDbResponseGzip = null;
+    cachedPublicDbResponseJson = null;
+    cachedPublicDbResponseGzip = null;
+    return res.json({
+      success: true,
+      cleared,
+      message: 'Cache memori server berhasil dibersihkan. Seluruh data perpustakaan & karya tetap aman.',
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Gagal membersihkan cache server.',
+    });
+  }
+});
 
 // -------------------------------------------------------------
 // KARYA SISWA & GURU: UPLOAD & SANDBOXED SERVE FOR HTML APPS
@@ -1575,12 +1697,31 @@ app.post('/api/karya/upload-html', (req, res) => {
 });
 
 // GET /api/karya/html/:id - Serve uploaded HTML strictly isolated inside an opaque CSP sandbox
-app.get('/api/karya/html/:id', (req, res) => {
+app.get('/api/karya/html/:id', async (req, res) => {
   try {
     const id = String(req.params.id || '').trim();
     const targetPath = resolveSafeKaryaHtmlPath(id);
     if (!targetPath) {
       return res.status(400).type('text/plain').send('ID karya HTML tidak valid.');
+    }
+    if (!fs.existsSync(targetPath)) {
+      // Transparently restore uploaded HTML from Cloud Firestore backup shard if container disk was reset
+      try {
+        const cfg = getServerFirebaseConfig();
+        if (cfg) {
+          const shardId = `karya_html_${id}`.slice(0, 64);
+          const backup = await fetchFirestoreShardViaRest(cfg, shardId, false);
+          const backedUpHtml = backup?.exists ? backup.data?.payload?.htmlContent : '';
+          if (typeof backedUpHtml === 'string' && backedUpHtml.trim().length > 0) {
+            if (!fs.existsSync(KARYA_HTML_DIR)) {
+              fs.mkdirSync(KARYA_HTML_DIR, { recursive: true });
+            }
+            const tmpPath = `${targetPath}.tmp`;
+            fs.writeFileSync(tmpPath, backedUpHtml, 'utf8');
+            fs.renameSync(tmpPath, targetPath);
+          }
+        }
+      } catch {}
     }
     if (!fs.existsSync(targetPath)) {
       return res.status(404).type('text/plain').send('File HTML tidak ditemukan.');
@@ -2189,11 +2330,20 @@ app.post('/api/db', (req, res) => {
         const existingSettingsTime = Number(existingSettings._settingsUpdatedAt || 0);
         const incomingSettingsTime = Number(payload.settings._settingsUpdatedAt || 0);
 
+        const preservedKarya =
+          Array.isArray(existingSettings.karyaSiswaGuru) &&
+          existingSettings.karyaSiswaGuru.length > 0 &&
+          (!Array.isArray(payload.settings.karyaSiswaGuru) ||
+            payload.settings.karyaSiswaGuru.length === 0)
+            ? { karyaSiswaGuru: existingSettings.karyaSiswaGuru }
+            : {};
+
         if (isExplicitAdminSettingsSave) {
           // Disimpan secara eksplisit oleh Admin di halaman pengaturan
           payload.settings = {
             ...existingSettings,
             ...payload.settings,
+            ...preservedKarya,
             _settingsUpdatedAt: Math.max(existingSettingsTime, incomingSettingsTime, Date.now()),
           };
         } else if (isCloudSyncOverride && incomingSettingsTime >= existingSettingsTime) {
@@ -2201,6 +2351,7 @@ app.post('/api/db', (req, res) => {
           payload.settings = {
             ...existingSettings,
             ...payload.settings,
+            ...preservedKarya,
             _settingsUpdatedAt: incomingSettingsTime || existingSettingsTime,
           };
         } else if (incomingSettingsTime > existingSettingsTime) {
@@ -2208,6 +2359,7 @@ app.post('/api/db', (req, res) => {
           payload.settings = {
             ...existingSettings,
             ...payload.settings,
+            ...preservedKarya,
             _settingsUpdatedAt: incomingSettingsTime,
           };
         } else {
@@ -5782,9 +5934,10 @@ app.post('/api/upload-photo', (req, res) => {
 const imageProxyCache = new Map<string, { dataUrl: string; expiresAt: number }>();
 const imageProxyNegativeCache = new Map<string, { status: number; expiresAt: number }>();
 const imageProxyInFlight = new Map<string, Promise<{ ok: boolean; status: number; dataUrl?: string }>>();
-const IMAGE_PROXY_MAX_CACHE = 500;
-const IMAGE_PROXY_TTL_MS = 6 * 60 * 60 * 1000;
-const IMAGE_PROXY_NEG_TTL_MS = 3 * 60 * 1000;
+const IMAGE_PROXY_MAX_CACHE = 60;
+const IMAGE_PROXY_MAX_DATAURL_CHARS = 350_000;
+const IMAGE_PROXY_TTL_MS = 60 * 60 * 1000;
+const IMAGE_PROXY_NEG_TTL_MS = 2 * 60 * 1000;
 const IMAGE_PROXY_MAX_CONCURRENT = 4;
 let imageProxyActiveCount = 0;
 let imageProxyUpstreamRateLimitedUntil = 0;
@@ -5906,12 +6059,14 @@ app.get('/api/image-proxy', async (req, res) => {
             if (arrayBuffer.byteLength === 0) continue;
             const base64 = Buffer.from(arrayBuffer).toString('base64');
             const dataUrl = `data:${contentType.split(';')[0]};base64,${base64}`;
-            setBoundedMap(
-              imageProxyCache,
-              cacheKey,
-              { dataUrl, expiresAt: Date.now() + IMAGE_PROXY_TTL_MS },
-              IMAGE_PROXY_MAX_CACHE
-            );
+            if (dataUrl.length <= IMAGE_PROXY_MAX_DATAURL_CHARS) {
+              setBoundedMap(
+                imageProxyCache,
+                cacheKey,
+                { dataUrl, expiresAt: Date.now() + IMAGE_PROXY_TTL_MS },
+                IMAGE_PROXY_MAX_CACHE
+              );
+            }
             return { ok: true, status: 200, dataUrl };
           } catch {
             continue;
@@ -5922,7 +6077,7 @@ app.get('/api/image-proxy', async (req, res) => {
           imageProxyNegativeCache,
           cacheKey,
           { status: finalStatus, expiresAt: Date.now() + IMAGE_PROXY_NEG_TTL_MS },
-          IMAGE_PROXY_MAX_CACHE
+          80
         );
         return { ok: false, status: finalStatus };
       }).finally(() => {
@@ -7479,14 +7634,16 @@ async function fetchAllSibiBooks(): Promise<SibiBookItem[]> {
   ];
 }
 
-// In-memory LRU cover cache for /api/sibi/image-raw (instant repeated cover loads + dedup + concurrency limit + 429 cooldown)
-const IMAGE_RAW_CACHE_MAX = 400;
-const IMAGE_RAW_CACHE_MAX_BYTES = 1.5 * 1024 * 1024; // cache covers up to 1.5MB in RAM
-const IMAGE_RAW_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-const IMAGE_RAW_NEG_TTL_MS = 3 * 60 * 1000;
+// In-memory LRU cover cache for /api/sibi/image-raw (bounded count + strict 16MB RAM cap + dedup + concurrency limit + 429 cooldown)
+const IMAGE_RAW_CACHE_MAX = 60;
+const IMAGE_RAW_CACHE_MAX_BYTES = 350 * 1024; // max 350KB per cover in RAM
+const IMAGE_RAW_CACHE_TOTAL_MAX_BYTES = 16 * 1024 * 1024; // hard 16MB total RAM ceiling
+const IMAGE_RAW_CACHE_TTL_MS = 60 * 60 * 1000;
+const IMAGE_RAW_NEG_TTL_MS = 2 * 60 * 1000;
 const IMAGE_RAW_MAX_CONCURRENT = 4;
 const imageRawCache = new Map<string, { buf: Buffer; contentType: string; ts: number }>();
 const imageRawNegCache = new Map<string, { status: number; ts: number }>();
+let imageRawTotalBytes = 0;
 const imageRawInFlight = new Map<
   string,
   Promise<{ ok: boolean; status: number; buf?: Buffer; contentType?: string; redirectUrl?: string }>
@@ -7539,6 +7696,7 @@ function getCachedImageRaw(key: string) {
   if (!entry) return null;
   if (Date.now() - entry.ts > IMAGE_RAW_CACHE_TTL_MS) {
     imageRawCache.delete(key);
+    imageRawTotalBytes = Math.max(0, imageRawTotalBytes - entry.buf.length);
     return null;
   }
   // Refresh LRU recency
@@ -7549,15 +7707,29 @@ function getCachedImageRaw(key: string) {
 
 function setCachedImageRaw(key: string, buf: Buffer, contentType: string) {
   if (buf.length > IMAGE_RAW_CACHE_MAX_BYTES) return;
-  if (imageRawCache.size >= IMAGE_RAW_CACHE_MAX) {
+  const existing = imageRawCache.get(key);
+  if (existing) {
+    imageRawCache.delete(key);
+    imageRawTotalBytes = Math.max(0, imageRawTotalBytes - existing.buf.length);
+  }
+  while (
+    imageRawCache.size >= IMAGE_RAW_CACHE_MAX ||
+    imageRawTotalBytes + buf.length > IMAGE_RAW_CACHE_TOTAL_MAX_BYTES
+  ) {
     const oldestKey = imageRawCache.keys().next().value;
-    if (oldestKey) imageRawCache.delete(oldestKey);
+    if (!oldestKey) break;
+    const oldestVal = imageRawCache.get(oldestKey);
+    imageRawCache.delete(oldestKey);
+    if (oldestVal) {
+      imageRawTotalBytes = Math.max(0, imageRawTotalBytes - oldestVal.buf.length);
+    }
   }
   imageRawCache.set(key, { buf, contentType, ts: Date.now() });
+  imageRawTotalBytes += buf.length;
 }
 
 function setNegCachedImageRaw(key: string, status: number) {
-  if (imageRawNegCache.size >= 500) {
+  if (imageRawNegCache.size >= 80) {
     const oldestKey = imageRawNegCache.keys().next().value;
     if (oldestKey) imageRawNegCache.delete(oldestKey);
   }
@@ -9949,7 +10121,7 @@ app.get('/api/buku-tamu-embed-visits', async (req, res) => {
     const { text, contentType, finalHost } = await fetchExternalTextSafely(normalizedUrl);
     const items = parseExternalGuestbookPayload(text, contentType);
 
-    if (embedVisitsCache.size >= 30) {
+    if (embedVisitsCache.size >= 10) {
       const oldestKey = embedVisitsCache.keys().next().value;
       if (oldestKey) embedVisitsCache.delete(oldestKey);
     }
@@ -13182,7 +13354,7 @@ self.addEventListener('activate', (event) => {
     }
     embedDbSyncTimer = setInterval(() => {
       syncEmbedVisitsIntoServerDatabase({ force: false }).catch(() => {});
-    }, 120_000);
+    }, 300_000);
   });
 
   server.on('error', (err: any) => {

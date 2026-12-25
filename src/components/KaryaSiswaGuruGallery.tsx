@@ -37,6 +37,7 @@ import {
   Upload,
   FileCode,
   Minimize2,
+  RefreshCw,
 } from 'lucide-react';
 import {
   KaryaCreatorRole,
@@ -665,6 +666,43 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
 
   // Inline feedback banner
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isRecoveringCloud, setIsRecoveringCloud] = useState(false);
+
+  const handleRecoverFromCloud = async () => {
+    setIsRecoveringCloud(true);
+    setFeedback(null);
+    try {
+      const result = await db.syncFromPublishedApp();
+      const recovered = Array.isArray(db.getState().settings?.karyaSiswaGuru)
+        ? db.getState().settings.karyaSiswaGuru!.length
+        : 0;
+      if (recovered > 0) {
+        await db.updateSettings(
+          { karyaSiswaGuru: db.getState().settings.karyaSiswaGuru },
+          { explicitKaryaUpdate: true }
+        );
+        setFeedback({
+          type: 'success',
+          text: `Berhasil memulihkan ${recovered} karya dari Cloud Firestore dan menyimpannya kembali ke server.`,
+        });
+      } else {
+        setFeedback({
+          type: result.success ? 'error' : 'error',
+          text:
+            result.success
+              ? 'Tidak ditemukan cadangan karya di Cloud Firestore saat ini. Jika karya pernah dibuat di perangkat/browser lain, buka dari perangkat tersebut agar otomatis tersinkron kembali.'
+              : result.message || 'Gagal memeriksa cadangan Cloud Firestore.',
+        });
+      }
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || 'Gagal memulihkan data karya dari Cloud.',
+      });
+    } finally {
+      setIsRecoveringCloud(false);
+    }
+  };
 
   const kelasOptions = useMemo(() => {
     const classSet = new Set<string>();
@@ -762,15 +800,22 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
   const persistList = async (nextList: KaryaSiswaGuru[], message: string) => {
     setIsSaving(true);
     try {
-      db.updateSettings({
-        ...settings,
-        karyaSiswaGuru: nextList,
-        _settingsUpdatedAt: Date.now(),
-      });
+      await db.updateSettings(
+        {
+          karyaSiswaGuru: nextList,
+          _settingsUpdatedAt: Date.now(),
+        },
+        { explicitKaryaUpdate: true }
+      );
       await db.pushToServer(true).catch(() => {});
-      setFeedback({ type: 'success', text: message });
-      onAfterSave?.(message);
-      setTimeout(() => setFeedback(null), 5000);
+      const cloudStatus = db.getFirestoreSyncStatus();
+      const cloudNote = cloudStatus.isConnected && !cloudStatus.error
+        ? ' (Tersimpan di Server & Cloud Firestore)'
+        : ' (Tersimpan di Server lokal — hubungkan akun Google di pojok atas agar ikut dicadangkan ke Cloud)';
+      const finalMsg = `${message}${cloudNote}`;
+      setFeedback({ type: 'success', text: finalMsg });
+      onAfterSave?.(finalMsg);
+      setTimeout(() => setFeedback(null), 6500);
     } catch (err: any) {
       setFeedback({
         type: 'error',
@@ -1130,9 +1175,25 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
       setFormMediaUrl(json.url);
       setHtmlUploadedFileName(json.fileName || file.name);
       setHtmlUploadedSizeKb(Math.max(1, Math.round((json.sizeBytes || file.size) / 1024)));
+      let cloudBackedUp = false;
+      if (json.id && (json.sizeBytes || file.size) <= 700_000) {
+        try {
+          const fb = await import('../services/firebaseClient');
+          if (fb.auth.currentUser && fb.auth.currentUser.emailVerified) {
+            const backupRes = await fb.saveKaryaHtmlBackupToFirestore(
+              String(json.id),
+              json.fileName || file.name,
+              htmlContent
+            );
+            cloudBackedUp = backupRes.success;
+          }
+        } catch {}
+      }
       setHtmlUploadNotice({
         type: 'success',
-        text: `File "${json.fileName || file.name}" berhasil diunggah dan siap dijalankan.`,
+        text: cloudBackedUp
+          ? `File "${json.fileName || file.name}" berhasil diunggah & dicadangkan ke Cloud Firestore.`
+          : `File "${json.fileName || file.name}" berhasil diunggah dan siap dijalankan.`,
       });
 
       // Auto-fill title from <title> tag if empty
@@ -1212,6 +1273,27 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
       } else if (resolved.kind === 'pdf') {
         coverFinal = (await getPdfFirstPageCover(resolved.directUrl).catch(() => null)) || '';
       }
+    }
+    // Compress large base64 covers so localStorage, server, and Cloud Firestore never hit size limits
+    if (coverFinal.startsWith('data:image/') && coverFinal.length > 45_000) {
+      try {
+        coverFinal = await new Promise<string>((resolve) => {
+          const img = new Image();
+          img.onload = () => {
+            const maxW = 540;
+            const scale = img.width > maxW ? maxW / img.width : 1;
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(img.width * scale));
+            canvas.height = Math.max(1, Math.round(img.height * scale));
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return resolve(coverFinal);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL('image/jpeg', 0.72));
+          };
+          img.onerror = () => resolve(coverFinal);
+          img.src = coverFinal;
+        });
+      } catch {}
     }
 
     const finalAspect =
@@ -1598,15 +1680,34 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
                 : 'Belum ada karya yang dipublikasikan oleh Admin perpustakaan saat ini.'
               : 'Tidak ada karya yang cocok dengan pencarian atau filter Anda saat ini.'}
           </p>
-          {canSubmit && (
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0F2A56] hover:bg-blue-800 text-white rounded-xl text-xs font-bold cursor-pointer shadow-xs"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Tambahkan Karya Pertama</span>
-            </button>
+          {(canSubmit || (isAdmin && allItems.length === 0)) && (
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              {canSubmit && (
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0F2A56] hover:bg-blue-800 text-white rounded-xl text-xs font-bold cursor-pointer shadow-xs"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Tambahkan Karya Pertama</span>
+                </button>
+              )}
+              {isAdmin && allItems.length === 0 && (
+                <button
+                  type="button"
+                  onClick={handleRecoverFromCloud}
+                  disabled={isRecoveringCloud}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 rounded-xl text-xs font-bold cursor-pointer shadow-xs disabled:opacity-60"
+                >
+                  {isRecoveringCloud ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-4 h-4" />
+                  )}
+                  <span>{isRecoveringCloud ? 'Memeriksa Cloud...' : 'Pulihkan dari Cloud'}</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
       ) : (
@@ -1649,8 +1750,8 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
                   type="button"
                   onClick={() => handleOpenItem(item)}
                   title={`Klik untuk ${isVideo ? 'menonton video' : 'membaca / membuka karya'}: ${item.judul}`}
-                  className={`relative w-full text-left overflow-hidden cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-600 ${
-                    isVideo ? 'aspect-video bg-slate-950' : 'aspect-[4/3] bg-slate-100'
+                  className={`relative w-full aspect-video text-left overflow-hidden cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                    isVideo ? 'bg-slate-950' : 'bg-slate-100'
                   }`}
                 >
                   <KaryaAutoCover
@@ -1943,9 +2044,9 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
         const isHtmlFull = activeMedia.kind === 'html_app' && isHtmlFullscreen;
         if (isHtmlFull) {
           return (
-            <div className="fixed inset-0 z-[90] w-screen h-[100dvh] bg-white flex flex-col overflow-hidden">
+            <div className="fixed inset-0 z-[90] w-screen h-[100dvh] bg-white flex flex-col overflow-hidden pb-safe">
               {/* Slim Fullsize Web Header Bar */}
-              <div className="px-3 sm:px-4 py-2 bg-slate-900 text-white border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+              <div className="pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:pl-[max(1rem,env(safe-area-inset-left))] sm:pr-[max(1rem,env(safe-area-inset-right))] bg-slate-900 text-white border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-600 text-white text-[10px] font-black uppercase shrink-0">
                     <FileCode className="w-3 h-3" />

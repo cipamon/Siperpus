@@ -370,7 +370,8 @@ export type LibraryShardId =
   | 'circulation'
   | 'visits'
   | 'settings'
-  | 'settings_assets';
+  | 'settings_assets'
+  | 'karya_data';
 
 export const ALL_LIBRARY_SHARD_IDS: LibraryShardId[] = [
   'catalog',
@@ -381,6 +382,7 @@ export const ALL_LIBRARY_SHARD_IDS: LibraryShardId[] = [
   'visits',
   'settings',
   'settings_assets',
+  'karya_data',
 ];
 
 const MAX_FIRESTORE_SHARD_BYTES = 920_000;
@@ -453,6 +455,28 @@ export async function saveLibraryShardToFirestore(
     handleFirestoreError(error, OperationType.WRITE, path);
     return { success: false, error: error?.message || 'Gagal menyimpan data ke Firestore' };
   }
+}
+
+/**
+ * Backs up an uploaded HTML karya file (<= 700 KB) to Cloud Firestore so it survives container restarts.
+ */
+export async function saveKaryaHtmlBackupToFirestore(
+  htmlId: string,
+  fileName: string,
+  htmlContent: string
+): Promise<{ success: boolean; error?: string }> {
+  const cleanId = sanitizeId(htmlId, 48);
+  if (!cleanId) return { success: false, error: 'ID file HTML tidak valid.' };
+  const byteSize = new Blob([htmlContent]).size;
+  if (byteSize > 700_000) {
+    return { success: false, error: 'File HTML di atas 700 KB hanya disimpan di server lokal.' };
+  }
+  const shardId = sanitizeId(`karya_html_${cleanId}`, 64) as LibraryShardId;
+  return saveLibraryShardToFirestore(shardId, 1, {
+    htmlId: cleanId,
+    fileName: String(fileName || 'index.html').slice(0, 120),
+    htmlContent,
+  });
 }
 
 /**
@@ -609,6 +633,7 @@ export async function inspectFirestoreShards(): Promise<FirestoreShardInspection
     { id: 'visits', label: 'Presensi Kunjungan & Log Aktivitas' },
     { id: 'settings', label: 'Pengaturan Sistem & Portal Publik' },
     { id: 'settings_assets', label: 'Aset Logo, Stempel & Gambar Pengaturan' },
+    { id: 'karya_data', label: 'Galeri Karya Siswa & Guru' },
   ];
 
   return Promise.all(

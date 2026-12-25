@@ -103,10 +103,8 @@ export const ChatPustakaHub: React.FC<ChatPustakaHubProps> = ({
 
   useEffect(() => {
     refreshAdminMessages();
-    const timer = setInterval(() => {
-      refreshAdminMessages();
-    }, 4000);
-    return () => clearInterval(timer);
+    const unsubscribe = db.subscribe(refreshAdminMessages);
+    return () => unsubscribe();
   }, [sessionId]);
 
   useEffect(() => {
@@ -260,7 +258,7 @@ export const ChatPustakaHub: React.FC<ChatPustakaHubProps> = ({
     <div
       className={`flex flex-col bg-white shadow-2xl border border-slate-200 overflow-hidden ${
         isModal
-          ? 'w-full sm:max-w-xl h-[82dvh] sm:h-[620px] max-h-[88dvh] rounded-t-3xl sm:rounded-2xl pb-safe'
+          ? 'floating-chat-card-modal w-full sm:max-w-xl h-[82dvh] sm:h-[620px] max-h-[88dvh] rounded-t-3xl sm:rounded-2xl pb-safe'
           : 'w-full h-[650px] rounded-2xl'
       }`}
     >
