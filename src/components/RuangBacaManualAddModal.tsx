@@ -17,6 +17,7 @@ import {
 import { CustomEbookRuangBaca } from '../types';
 import { DDC_MAIN_CLASSES } from '../utils/ddcHelper';
 import { formatDriveCoverUrl } from '../services/pdfThumbnailService';
+import { isFlipbookUrl, normalizeFlipbookEmbedUrl } from '../utils/karyaEmbedHelper';
 
 interface RuangBacaManualAddModalProps {
   isOpen: boolean;
@@ -172,10 +173,14 @@ export const RuangBacaManualAddModal: React.FC<RuangBacaManualAddModalProps> = (
     }
 
     let finalAttachment = attachment.trim();
-    // Convert Google Drive view/edit link to clean direct preview if needed
-    const driveMatch = finalAttachment.match(/drive\.google\.com\/file\/d\/([^/?#]+)/i);
-    if (driveMatch && driveMatch[1]) {
-      finalAttachment = `https://drive.google.com/file/d/${driveMatch[1]}/preview`;
+    if (isFlipbookUrl(finalAttachment)) {
+      finalAttachment = normalizeFlipbookEmbedUrl(finalAttachment);
+    } else {
+      // Convert Google Drive view/edit link to clean direct preview if needed
+      const driveMatch = finalAttachment.match(/drive\.google\.com\/file\/d\/([^/?#]+)/i);
+      if (driveMatch && driveMatch[1]) {
+        finalAttachment = `https://drive.google.com/file/d/${driveMatch[1]}/preview`;
+      }
     }
 
     const savedBook: CustomEbookRuangBaca = {
@@ -413,13 +418,13 @@ export const RuangBacaManualAddModal: React.FC<RuangBacaManualAddModalProps> = (
           <div className="space-y-3">
             <span className="text-[11px] font-black uppercase tracking-wider text-blue-900 flex items-center gap-1.5 border-b border-slate-200 pb-1.5">
               <LinkIcon className="w-4 h-4 text-blue-600" />
-              <span>3. File Buku Digital (PDF) &amp; Sampul</span>
+              <span>3. File Buku Digital (PDF / Flipbook) &amp; Sampul</span>
             </span>
 
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label className="font-bold text-slate-800">
-                  Tautan File PDF / Google Drive / URL Web <span className="text-rose-500">*</span>
+                  Tautan PDF / Google Drive / Flipbook / Embed &lt;iframe&gt; <span className="text-rose-500">*</span>
                 </label>
                 <label className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[10px] font-bold cursor-pointer transition-colors">
                   <Upload className="w-3 h-3 text-slate-600" />
@@ -438,11 +443,11 @@ export const RuangBacaManualAddModal: React.FC<RuangBacaManualAddModalProps> = (
                 required
                 value={attachment}
                 onChange={(e) => setAttachment(e.target.value)}
-                placeholder="Contoh: https://drive.google.com/file/d/1aBcD.../view atau https://buku.kemdikbud.go.id/...pdf"
+                placeholder="Contoh: https://online.fliphtml5.com/... atau https://drive.google.com/file/d/.../view atau link .pdf"
                 className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-mono text-slate-900 focus:outline-blue-500 shadow-2xs"
               />
               <span className="text-[10px] text-slate-500 mt-1 block">
-                Mendukung link Google Drive, tautan web PDF langsung, atau file PDF lokal yang di-upload.
+                Mendukung Flipbook (FlipHTML5, AnyFlip, Heyzine, PubHTML5, Flipsnack, Issuu, Calaméo, Yumpu, Canva, kode &lt;iframe&gt;), Google Drive, tautan PDF langsung, atau file PDF lokal.
               </span>
             </div>
 

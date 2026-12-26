@@ -7,6 +7,7 @@ import {
   DashboardThemePreset,
 } from '../utils/dashboardTheme';
 import { getRoleShortLabel } from '../utils/permissions';
+import { SyncStatusBadge } from './SyncStatusBadge';
 
 interface TopbarProps {
   onToggleMobile: () => void;
@@ -36,6 +37,7 @@ export const Topbar: React.FC<TopbarProps> = ({
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
   const [firestoreStatus, setFirestoreStatus] = useState(() => db.getFirestoreSyncStatus());
   const [isManualSyncing, setIsManualSyncing] = useState(false);
+  const [isConnectingGoogle, setIsConnectingGoogle] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
 
   useEffect(() => {
@@ -61,10 +63,17 @@ export const Topbar: React.FC<TopbarProps> = ({
   };
 
   const handleConnectGoogle = async () => {
+    if (isConnectingGoogle) return;
+    setIsConnectingGoogle(true);
     try {
       await db.loginWithGoogle();
+      setSyncFeedback('Cloud Google berhasil terhubung!');
+      setTimeout(() => setSyncFeedback(null), 3500);
     } catch (err: any) {
-      console.warn('Google connect:', err);
+      setSyncFeedback(err?.message || 'Gagal menghubungkan akun Google');
+      setTimeout(() => setSyncFeedback(null), 4000);
+    } finally {
+      setIsConnectingGoogle(false);
     }
   };
 
@@ -204,6 +213,9 @@ export const Topbar: React.FC<TopbarProps> = ({
           )}
         </div>
 
+        {/* Live Portal Content Sync Status (when active) */}
+        <SyncStatusBadge compact hideWhenIdle className="hidden lg:inline-flex" />
+
         {/* Real-time Firestore Autosave Controls */}
         <div className="hidden xl:flex items-center gap-1.5">
           {firestoreStatus.isConnected ? (
@@ -237,16 +249,17 @@ export const Topbar: React.FC<TopbarProps> = ({
             <button
               type="button"
               onClick={handleConnectGoogle}
+              disabled={isConnectingGoogle}
               style={{
                 background: theme.primarySoftBg,
                 color: theme.primarySoftText,
                 borderColor: theme.primaryBorder,
               }}
-              className="flex items-center gap-1.5 border rounded-xl px-2.5 py-1.5 text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1.5 border rounded-xl px-2.5 py-1.5 text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap disabled:opacity-60 disabled:cursor-wait"
               title="Hubungkan akun Google agar data otomatis tersimpan ke Cloud Firestore"
             >
-              <Cloud className="w-3.5 h-3.5" />
-              <span>Hubungkan Cloud</span>
+              <Cloud className={`w-3.5 h-3.5 ${isConnectingGoogle ? 'animate-pulse' : ''}`} />
+              <span>{isConnectingGoogle ? 'Menghubungkan...' : 'Hubungkan Cloud'}</span>
             </button>
           )}
         </div>

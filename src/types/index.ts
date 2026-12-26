@@ -594,6 +594,7 @@ export interface Settings {
   publikPengumumanRunning?: string;
   publikTampilkanRunningText?: boolean;
   publikHeroBadge?: string;
+  publikTampilkanHeroBadge?: boolean;
   publikHeroJudul?: string;
   publikHeroSubjudul?: string;
   publikHeroDeskripsi?: string;
@@ -676,9 +677,47 @@ export interface Settings {
   // Visibilitas Menu Navigasi Atas & Kartu Layanan Beranda di Portal Publik (default: semua tayang)
   portalMenuVisibility?: PortalMenuVisibility;
   portalHeroCardVisibility?: PortalHeroCardVisibility;
+  // Sinkronisasi Dua Arah Draft (Editor) <-> Public (Single Source of Truth)
+  publikHeroFormat?: PortalTextFormat;
+  publikAboutEyebrow?: string;
+  publikAboutJudul?: string;
+  publikAboutSubjudul?: string;
+  publikAboutDeskripsi?: string;
+  publikIsPublished?: boolean;
+  publikContentRevision?: number;
+  publikContentUpdatedAt?: number;
+  publikContentUpdatedBy?: string;
+  portalContentEditorUserIds?: string[];
+  publikPublishedSnapshot?: Record<string, any>;
   _settingsUpdatedAt?: number;
   _guruStaffPhotoSyncVersion?: number;
   _siswaDapodikSyncVersion?: number;
+}
+
+export interface PortalTextFormat {
+  align?: 'left' | 'center' | 'right';
+  heroTitleSize?: 'normal' | 'large' | 'xlarge';
+  heroTitleBold?: boolean;
+  heroTitleItalic?: boolean;
+  aboutAlign?: 'left' | 'center';
+  announcementTheme?: 'blue' | 'amber' | 'emerald' | 'rose';
+}
+
+export type PortalContentSyncState =
+  | 'idle'
+  | 'saving'
+  | 'saved'
+  | 'synced'
+  | 'conflict'
+  | 'error';
+
+export interface PortalContentSyncStatus {
+  state: PortalContentSyncState;
+  message: string;
+  revision: number;
+  updatedAt: number | null;
+  updatedBy: string | null;
+  cloudSynced: boolean;
 }
 
 export interface PortalMenuVisibility {
@@ -700,6 +739,9 @@ export interface PortalHeroCardVisibility {
   bukutamu?: boolean;
   jejaring?: boolean;
   karya?: boolean;
+  cekpinjam?: boolean;
+  requestbuku?: boolean;
+  info?: boolean;
 }
 
 export type KaryaMediaType = 'BUKU_PDF' | 'VIDEO_EMBED' | 'TAUTAN_KARYA';

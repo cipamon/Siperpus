@@ -9,6 +9,7 @@ import zlib from 'zlib';
 import { Readable } from 'stream';
 import { GoogleGenAI } from '@google/genai';
 import * as XLSX from 'xlsx';
+import JSZip from 'jszip';
 import { CURATED_NON_DRIVE_COVERS } from './src/data/curatedBookCovers.ts';
 
 const app = express();
@@ -34,6 +35,7 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const KARYA_HTML_DIR = path.join(DATA_DIR, 'karya_html');
+const EBOOK_COVERS_DIR = path.join(DATA_DIR, 'ebook_covers');
 const DB_FILE = path.join(DATA_DIR, 'database.json');
 const DB_TMP_FILE = path.join(DATA_DIR, 'database.tmp.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
@@ -76,6 +78,7 @@ const SERVER_FIRESTORE_SHARDS = [
   'settings',
   'settings_assets',
   'karya_data',
+  'portal_content',
 ] as const;
 
 const SERVER_SETTINGS_MEDIA_KEYS = [
@@ -640,25 +643,45 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
       }
     }
 
-    // Merge dedicated karya_data Firestore shard (union by id, prefer newer updatedAt)
+    // Merge dedicated karya_data Firestore shard (respecting deletedKarya tombstones, prefer newer updatedAt)
     const karyaShardPayload = (fullShardMap.karya_data?.exists ? fullShardMap.karya_data.data?.payload : {}) || {};
+    currentDb.deletedRecords = currentDb.deletedRecords || {};
+    if (karyaShardPayload.deletedKarya && typeof karyaShardPayload.deletedKarya === 'object') {
+      const mergedKaryaTomb = { ...(currentDb.deletedRecords.karya || {}) };
+      for (const [kId, kTs] of Object.entries(karyaShardPayload.deletedKarya)) {
+        const tsNum = Number(kTs || 0);
+        if (kId && Number.isFinite(tsNum) && tsNum > Number(mergedKaryaTomb[kId] || 0)) {
+          mergedKaryaTomb[kId] = tsNum;
+        }
+      }
+      if (Object.keys(mergedKaryaTomb).length > 0) {
+        currentDb.deletedRecords.karya = mergedKaryaTomb;
+      }
+    }
+    const deletedKaryaMap: Record<string, number> = currentDb.deletedRecords?.karya || {};
     const remoteKaryaList = Array.isArray(karyaShardPayload.karyaSiswaGuru)
       ? karyaShardPayload.karyaSiswaGuru
       : [];
-    if (remoteKaryaList.length > 0) {
+    if (remoteKaryaList.length > 0 || Object.keys(deletedKaryaMap).length > 0) {
       currentDb.settings = currentDb.settings || {};
       const byId = new Map<string, any>();
       for (const item of Array.isArray(currentDb.settings.karyaSiswaGuru) ? currentDb.settings.karyaSiswaGuru : []) {
-        if (item && item.id) byId.set(item.id, item);
+        if (!item || !item.id) continue;
+        const delTs = Number(deletedKaryaMap[item.id] || 0);
+        const itemTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+        if (delTs > 0 && delTs >= itemTs) continue;
+        byId.set(item.id, item);
       }
       for (const item of remoteKaryaList) {
         if (!item || !item.id) continue;
+        const delTs = Number(deletedKaryaMap[item.id] || 0);
+        const nextTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+        if (delTs > 0 && delTs >= nextTs) continue;
         const prev = byId.get(item.id);
         if (!prev) {
           byId.set(item.id, item);
         } else {
           const prevTs = Date.parse(prev.updatedAt || prev.createdAt || '') || 0;
-          const nextTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
           if (nextTs > prevTs) {
             byId.set(item.id, { ...item, coverUrl: item.coverUrl || prev.coverUrl });
           } else if (!prev.coverUrl && item.coverUrl) {
@@ -669,6 +692,9 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
       currentDb.settings.karyaSiswaGuru = Array.from(byId.values()).sort((a, b) =>
         String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
       );
+      currentDb.settings.karyaPublishedCount = currentDb.settings.karyaSiswaGuru.filter(
+        (k: any) => k?.status === 'TERBIT'
+      ).length;
       if (Array.isArray(karyaShardPayload.karyaAllowDownloadUserIds) && karyaShardPayload.karyaAllowDownloadUserIds.length > 0) {
         currentDb.settings.karyaAllowDownloadUserIds = Array.from(
           new Set([
@@ -684,6 +710,35 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
             ...karyaShardPayload.karyaAllowSubmitUserIds,
           ])
         );
+      }
+    }
+
+    // Merge dedicated portal_content Firestore shard (newest timestamp wins)
+    const portalShardPayload = (fullShardMap.portal_content?.exists ? fullShardMap.portal_content.data?.payload : {}) || {};
+    const remotePortalContent = portalShardPayload.content && typeof portalShardPayload.content === 'object'
+      ? portalShardPayload.content
+      : null;
+    if (remotePortalContent) {
+      currentDb.settings = currentDb.settings || {};
+      const localPortalTs = Number(currentDb.settings.publikContentUpdatedAt || 0);
+      const remotePortalTs = Math.max(
+        Number(remotePortalContent.publikContentUpdatedAt || 0),
+        Number(fullShardMap.portal_content?.updatedAtMs || 0)
+      );
+      if (localPortalTs === 0 || remotePortalTs > localPortalTs) {
+        for (const key of PORTAL_CONTENT_KEYS) {
+          if (Object.prototype.hasOwnProperty.call(remotePortalContent, key)) {
+            currentDb.settings[key] = remotePortalContent[key];
+          }
+        }
+        currentDb.settings.publikContentUpdatedAt = remotePortalTs || Date.now();
+        currentDb.settings.publikContentRevision = Math.max(
+          Number(currentDb.settings.publikContentRevision || 0),
+          Number(remotePortalContent.publikContentRevision || 0)
+        );
+        if (currentDb.settings.publikIsPublished !== false) {
+          currentDb.settings.publikPublishedSnapshot = buildPublishedPortalSnapshot(currentDb.settings);
+        }
       }
     }
 
@@ -1076,13 +1131,19 @@ if (!fs.existsSync(KARYA_HTML_DIR)) {
 // -------------------------------------------------------------
 const sseClients = new Set<any>();
 
-function broadcastDatabaseUpdate(source = 'server', summary = 'DB_UPDATED', revision?: number) {
+function broadcastDatabaseUpdate(
+  source = 'server',
+  summary = 'DB_UPDATED',
+  revision?: number,
+  extra?: Record<string, any>
+) {
   const payload = JSON.stringify({
     type: 'DB_UPDATED',
     source,
     summary,
     revision: revision ?? Number(inMemoryDb?._revision || 0),
     timestamp: new Date().toISOString(),
+    ...(extra || {}),
   });
   for (const client of sseClients) {
     try {
@@ -1091,6 +1152,60 @@ function broadcastDatabaseUpdate(source = 'server', summary = 'DB_UPDATED', revi
       sseClients.delete(client);
     }
   }
+}
+
+const PORTAL_CONTENT_KEYS = [
+  'namaPerpustakaan',
+  'tagline',
+  'webLogoUrl',
+  'publikPengumumanRunning',
+  'publikTampilkanRunningText',
+  'publikHeroBadge',
+  'publikTampilkanHeroBadge',
+  'publikHeroJudul',
+  'publikHeroSubjudul',
+  'publikHeroDeskripsi',
+  'publikHeroCaption',
+  'publikHeroBgUrl',
+  'publikHeroBgPosition',
+  'publikHeroOverlay',
+  'publikHeroShowSearch',
+  'publikHeroCtaUtamaLabel',
+  'publikHeroCtaKeduaLabel',
+  'publikHeroFormat',
+  'publikAboutImgUrl',
+  'publikAboutEyebrow',
+  'publikAboutJudul',
+  'publikAboutSubjudul',
+  'publikAboutDeskripsi',
+  'publikJamLayanan',
+  'publikJamLayananDetail',
+  'publikSambutan',
+  'publikWhatsappHelpdesk',
+  'publikTelepon',
+  'publikInstagram',
+  'portalMenuVisibility',
+  'portalHeroCardVisibility',
+  'publikIsPublished',
+  'portalContentEditorUserIds',
+] as const;
+
+function extractPortalContentFields(settings: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {};
+  if (!settings || typeof settings !== 'object') return out;
+  for (const key of PORTAL_CONTENT_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(settings, key)) {
+      out[key] = settings[key];
+    }
+  }
+  return out;
+}
+
+function buildPublishedPortalSnapshot(settings: Record<string, any>): Record<string, any> {
+  const snap = extractPortalContentFields(settings);
+  delete snap.portalContentEditorUserIds;
+  delete snap.publikIsPublished;
+  return snap;
 }
 
 // -------------------------------------------------------------
@@ -1139,6 +1254,17 @@ function buildPublicDatabaseSnapshot(parsed: any): any {
       stempelUrl: typeof p?.stempelUrl === 'string' && p.stempelUrl.startsWith('data:image/') ? '' : p?.stempelUrl,
     }));
   }
+  // Publik hanya boleh melihat konten berstatus dipublikasikan (jika Draft privat sedang aktif)
+  if (
+    rawSettings.publikIsPublished === false &&
+    rawSettings.publikPublishedSnapshot &&
+    typeof rawSettings.publikPublishedSnapshot === 'object'
+  ) {
+    Object.assign(rawSettings, rawSettings.publikPublishedSnapshot);
+  }
+  delete rawSettings.publikPublishedSnapshot;
+  delete rawSettings.portalContentEditorUserIds;
+
   // Karya Siswa & Guru hanya boleh dilihat oleh anggota terdaftar (jangan kirim isi ke payload publik)
   rawSettings.karyaPublishedCount = Array.isArray(rawSettings.karyaSiswaGuru)
     ? rawSettings.karyaSiswaGuru.filter((k: any) => k?.status === 'TERBIT').length
@@ -1292,10 +1418,18 @@ function readSettings() {
   return null;
 }
 
+let cachedSettingsResponse: {
+  key: string;
+  etag: string;
+  json: string;
+  gzip: Buffer;
+} | null = null;
+
 // Helper: Atomic write dedicated settings safely (non-blocking)
 function writeSettings(settings: any) {
   if (!settings || typeof settings !== 'object') return;
   inMemorySettings = settings;
+  cachedSettingsResponse = null;
   try {
     pendingSettingsJson = JSON.stringify(settings);
     flushSettingsWriteQueue();
@@ -1515,14 +1649,36 @@ app.get('/api/events', (req, res) => {
 // CENTRAL DATABASE API ENDPOINTS (FULL-STACK REST API)
 // -------------------------------------------------------------
 
-// GET /api/settings - Read authoritative dedicated settings directly
+// GET /api/settings - Read authoritative dedicated settings directly (cached gzip + ETag)
 app.get('/api/settings', (req, res) => {
   try {
     const settings = readSettings() || readDatabase()?.settings;
     if (!settings) {
       return res.status(404).json({ success: false, error: 'Pengaturan belum tersedia' });
     }
-    return res.json({ success: true, settings });
+    const cacheKey = `${Number(settings._settingsUpdatedAt || 0)}:${Number(settings.publikContentRevision || 0)}:${Array.isArray(settings.karyaSiswaGuru) ? settings.karyaSiswaGuru.length : 0}`;
+    if (!cachedSettingsResponse || cachedSettingsResponse.key !== cacheKey) {
+      const json = JSON.stringify({ success: true, settings });
+      const hash = crypto.createHash('md5').update(cacheKey).digest('hex').slice(0, 12);
+      cachedSettingsResponse = {
+        key: cacheKey,
+        etag: `W/"settings-${hash}-${json.length}"`,
+        json,
+        gzip: zlib.gzipSync(Buffer.from(json, 'utf-8'), { level: 5 }),
+      };
+    }
+    res.setHeader('ETag', cachedSettingsResponse.etag);
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (req.headers['if-none-match'] === cachedSettingsResponse.etag) {
+      return res.status(304).end();
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (String(req.headers['accept-encoding'] || '').includes('gzip')) {
+      res.setHeader('Content-Encoding', 'gzip');
+      return res.status(200).send(cachedSettingsResponse.gzip);
+    }
+    return res.status(200).send(cachedSettingsResponse.json);
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Gagal membaca pengaturan' });
   }
@@ -1540,19 +1696,78 @@ app.post('/api/settings', (req, res) => {
     delete sanitizedIncoming.karyaPublishedCount;
     delete sanitizedIncoming._explicitKaryaUpdate;
     const current = readSettings() || readDatabase()?.settings || {};
-    if (
-      !isExplicitKaryaUpdate &&
-      Array.isArray(current.karyaSiswaGuru) &&
-      current.karyaSiswaGuru.length > 0 &&
-      (!Array.isArray(sanitizedIncoming.karyaSiswaGuru) || sanitizedIncoming.karyaSiswaGuru.length === 0)
-    ) {
-      sanitizedIncoming.karyaSiswaGuru = current.karyaSiswaGuru;
+    const dbForTombstones = readDatabase();
+    const deletedKaryaMap: Record<string, number> = {
+      ...(dbForTombstones?.deletedRecords?.karya || {}),
+    };
+    const nowTs = Math.max(Number(sanitizedIncoming._settingsUpdatedAt || 0), Date.now());
+    let karyaTombstonesChanged = false;
+
+    if (isExplicitKaryaUpdate && Array.isArray(sanitizedIncoming.karyaSiswaGuru)) {
+      const incomingIds = new Set<string>(
+        sanitizedIncoming.karyaSiswaGuru.filter((it: any) => it && it.id).map((it: any) => String(it.id))
+      );
+      const existingKarya = Array.isArray(current.karyaSiswaGuru) ? current.karyaSiswaGuru : [];
+      for (const prevItem of existingKarya) {
+        if (prevItem?.id && !incomingIds.has(String(prevItem.id))) {
+          deletedKaryaMap[String(prevItem.id)] = nowTs;
+          karyaTombstonesChanged = true;
+        }
+      }
+      // Clear tombstone if an ID was explicitly re-added
+      for (const id of incomingIds) {
+        if (deletedKaryaMap[id]) {
+          delete deletedKaryaMap[id];
+          karyaTombstonesChanged = true;
+        }
+      }
+    } else if (!isExplicitKaryaUpdate) {
+      const existingKarya = Array.isArray(current.karyaSiswaGuru) ? current.karyaSiswaGuru : [];
+      const incomingKarya = Array.isArray(sanitizedIncoming.karyaSiswaGuru) ? sanitizedIncoming.karyaSiswaGuru : [];
+      if (existingKarya.length > 0 || incomingKarya.length > 0) {
+        const byId = new Map<string, any>();
+        for (const item of existingKarya) {
+          if (!item || !item.id) continue;
+          const delTs = Number(deletedKaryaMap[item.id] || 0);
+          const itemTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+          if (delTs > 0 && delTs >= itemTs) continue;
+          byId.set(item.id, item);
+        }
+        for (const item of incomingKarya) {
+          if (!item || !item.id) continue;
+          const delTs = Number(deletedKaryaMap[item.id] || 0);
+          const nextTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+          if (delTs > 0 && delTs >= nextTs) continue;
+          const prev = byId.get(item.id);
+          if (!prev) {
+            byId.set(item.id, item);
+          } else {
+            const prevTs = Date.parse(prev.updatedAt || prev.createdAt || '') || 0;
+            if (nextTs >= prevTs) {
+              byId.set(item.id, { ...prev, ...item, coverUrl: item.coverUrl || prev.coverUrl });
+            }
+          }
+        }
+        sanitizedIncoming.karyaSiswaGuru = Array.from(byId.values()).sort((a, b) =>
+          String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+        );
+      }
     }
-    const updated = {
+    const updated: Record<string, any> = {
       ...current,
       ...sanitizedIncoming,
-      _settingsUpdatedAt: Math.max(Number(sanitizedIncoming._settingsUpdatedAt || 0), Date.now()),
+      _settingsUpdatedAt: nowTs,
+      publikContentRevision: Math.max(Number(current.publikContentRevision || 0), Number(sanitizedIncoming.publikContentRevision || 0)) + 1,
+      publikContentUpdatedAt: nowTs,
     };
+    updated.karyaPublishedCount = Array.isArray(updated.karyaSiswaGuru)
+      ? updated.karyaSiswaGuru.filter((k: any) => k?.status === 'TERBIT').length
+      : 0;
+    if (updated.publikIsPublished !== false) {
+      updated.publikPublishedSnapshot = buildPublishedPortalSnapshot(updated);
+    } else if (current.publikPublishedSnapshot) {
+      updated.publikPublishedSnapshot = current.publikPublishedSnapshot;
+    }
     writeSettings(updated);
 
     // Also mirror to database.json
@@ -1560,15 +1775,25 @@ app.post('/api/settings', (req, res) => {
     const nextEmbedUrl = String(updated?.bukuTamuEmbedDataUrl || '').trim();
     const embedUrlChanged = Boolean(nextEmbedUrl && nextEmbedUrl !== prevEmbedUrl);
 
-    const db = readDatabase();
-    let updatedRevision = Date.now();
+    const db = dbForTombstones || readDatabase();
+    let updatedRevision = nowTs;
     if (db) {
       db.settings = updated;
-      updatedRevision = Math.max(Number(db._revision || 0) + 1, Date.now());
+      if (karyaTombstonesChanged) {
+        db.deletedRecords = db.deletedRecords || {};
+        db.deletedRecords.karya = deletedKaryaMap;
+      }
+      updatedRevision = Math.max(Number(db._revision || 0) + 1, nowTs);
       db._revision = updatedRevision;
       writeDatabase(db, false);
     }
     broadcastDatabaseUpdate('settings-update', 'SETTINGS_UPDATED', updatedRevision);
+    broadcastDatabaseUpdate('portal-content', 'PORTAL_CONTENT_UPDATED', updatedRevision, {
+      contentRevision: updated.publikContentRevision,
+      updatedAt: updated.publikContentUpdatedAt,
+      updatedBy: updated.publikContentUpdatedBy || 'Admin',
+      hasLargeMedia: true,
+    });
     if (embedUrlChanged) {
       syncEmbedVisitsIntoServerDatabase({
         customUrl: nextEmbedUrl,
@@ -1578,6 +1803,182 @@ app.post('/api/settings', (req, res) => {
     return res.json({ success: true, settings: updated, revision: updatedRevision, message: 'Pengaturan berhasil disimpan permanen' });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Gagal menyimpan pengaturan' });
+  }
+});
+
+// GET /api/portal-content - Single source of truth for Draft (editor) & Public Portal content
+app.get('/api/portal-content', (req, res) => {
+  try {
+    const db = readDatabase();
+    const settings = readSettings() || db?.settings || {};
+    const requestUserId = String(req.query.userId || '').trim();
+    const users = Array.isArray(db?.users) ? db.users : [];
+    const matchedUser = requestUserId ? users.find((u: any) => u?.id === requestUserId) : null;
+    const allowlist: string[] = Array.isArray(settings.portalContentEditorUserIds)
+      ? settings.portalContentEditorUserIds
+      : [];
+    const canEdit = Boolean(
+      matchedUser && (matchedUser.role === 'ADMIN' || allowlist.includes(matchedUser.id))
+    );
+
+    const content =
+      !canEdit &&
+      settings.publikIsPublished === false &&
+      settings.publikPublishedSnapshot &&
+      typeof settings.publikPublishedSnapshot === 'object'
+        ? { ...extractPortalContentFields(settings), ...settings.publikPublishedSnapshot }
+        : extractPortalContentFields(settings);
+
+    if (!canEdit) {
+      delete content.portalContentEditorUserIds;
+    }
+
+    return res.json({
+      success: true,
+      content,
+      revision: Number(settings.publikContentRevision || 0),
+      updatedAt: Number(settings.publikContentUpdatedAt || settings._settingsUpdatedAt || 0),
+      updatedBy: settings.publikContentUpdatedBy || null,
+      isPublished: settings.publikIsPublished !== false,
+      canEdit,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Gagal membaca konten portal.',
+    });
+  }
+});
+
+// POST /api/portal-content - Two-way synchronized save between Draft (Editor) and Public Page with RBAC & conflict merge
+app.post('/api/portal-content', (req, res) => {
+  try {
+    const body = req.body || {};
+    const patch = body.patch;
+    if (!patch || typeof patch !== 'object') {
+      return res.status(400).json({ success: false, error: 'Perubahan konten tidak valid.' });
+    }
+
+    const db = readDatabase();
+    const current = readSettings() || db?.settings || {};
+    const users = Array.isArray(db?.users) ? db.users : [];
+    const editorUserId = String(body.editorUserId || '').trim();
+    const matchedUser = editorUserId ? users.find((u: any) => u?.id === editorUserId) : null;
+    const allowlist: string[] = Array.isArray(current.portalContentEditorUserIds)
+      ? current.portalContentEditorUserIds
+      : [];
+
+    // Strict RBAC: Only ADMIN or explicitly allowlisted users may edit Draft or Public content
+    const isAdminUser = matchedUser?.role === 'ADMIN';
+    const isAllowlisted = Boolean(matchedUser && allowlist.includes(matchedUser.id));
+    if (!isAdminUser && !isAllowlisted) {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_EDITOR',
+        error: 'Akses ditolak. Hanya Admin atau editor berizin yang dapat mengubah konten portal.',
+      });
+    }
+
+    // Filter strictly to allowlisted portal content keys (non-admins cannot change editor allowlist)
+    const cleanPatch: Record<string, any> = {};
+    for (const key of PORTAL_CONTENT_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(patch, key)) {
+        if (key === 'portalContentEditorUserIds' && !isAdminUser) continue;
+        cleanPatch[key] = patch[key];
+      }
+    }
+
+    if (Object.keys(cleanPatch).length === 0) {
+      return res.status(400).json({ success: false, error: 'Tidak ada field konten yang valid untuk disimpan.' });
+    }
+
+    // Guard image sizes to keep single-source-of-truth compact & fast
+    for (const imgKey of ['webLogoUrl', 'publikHeroBgUrl', 'publikAboutImgUrl'] as const) {
+      if (typeof cleanPatch[imgKey] === 'string' && cleanPatch[imgKey].length > 900_000) {
+        return res.status(413).json({
+          success: false,
+          error: `Ukuran gambar ${imgKey} terlalu besar. Gunakan gambar terkompresi di bawah 650 KB.`,
+        });
+      }
+    }
+
+    const baseRevision = Number(body.baseRevision || 0);
+    const currentContentRev = Number(current.publikContentRevision || 0);
+    const conflictMerged = Boolean(baseRevision > 0 && currentContentRev > baseRevision);
+    const now = Date.now();
+    const nextContentRev = Math.max(currentContentRev + 1, 1);
+    const editorLabel = matchedUser?.nama || String(body.editorName || 'Admin');
+    const clientId = String(body.clientId || '').slice(0, 64);
+
+    // Ensure published snapshot exists before switching into Draft mode
+    const existingPublishedSnapshot =
+      current.publikPublishedSnapshot && typeof current.publikPublishedSnapshot === 'object'
+        ? current.publikPublishedSnapshot
+        : buildPublishedPortalSnapshot(current);
+
+    const updated: Record<string, any> = {
+      ...current,
+      ...cleanPatch,
+      publikContentRevision: nextContentRev,
+      publikContentUpdatedAt: now,
+      publikContentUpdatedBy: editorLabel,
+      _settingsUpdatedAt: now,
+    };
+
+    if (updated.publikIsPublished !== false) {
+      updated.publikPublishedSnapshot = buildPublishedPortalSnapshot(updated);
+    } else {
+      updated.publikPublishedSnapshot = existingPublishedSnapshot;
+    }
+
+    writeSettings(updated);
+
+    let dbRevision = now;
+    if (db) {
+      db.settings = updated;
+      dbRevision = Math.max(Number(db._revision || 0) + 1, now);
+      db._revision = dbRevision;
+      writeDatabase(db, false);
+    }
+
+    // Keep SSE delta payload lightweight (avoid sending massive base64 image payloads inline)
+    const ssePatch: Record<string, any> = {};
+    let ssePatchHasLargeMedia = false;
+    for (const [k, v] of Object.entries(cleanPatch)) {
+      if (typeof v === 'string' && v.length > 60_000) {
+        ssePatchHasLargeMedia = true;
+      } else {
+        ssePatch[k] = v;
+      }
+    }
+
+    broadcastDatabaseUpdate('portal-content', 'PORTAL_CONTENT_UPDATED', dbRevision, {
+      clientId,
+      contentRevision: nextContentRev,
+      updatedAt: now,
+      updatedBy: editorLabel,
+      hasLargeMedia: ssePatchHasLargeMedia,
+      portalContentPatch: ssePatch,
+    });
+
+    return res.json({
+      success: true,
+      conflictMerged,
+      revision: dbRevision,
+      contentRevision: nextContentRev,
+      updatedAt: now,
+      updatedBy: editorLabel,
+      isPublished: updated.publikIsPublished !== false,
+      content: extractPortalContentFields(updated),
+      message: conflictMerged
+        ? 'Perubahan Anda digabung otomatis dengan pembaruan terbaru dari editor lain.'
+        : 'Konten berhasil disimpan dan disinkronkan dua arah.',
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Gagal menyimpan perubahan konten portal.',
+    });
   }
 });
 
@@ -1735,13 +2136,24 @@ app.get('/api/karya/html/:id', async (req, res) => {
     res.setHeader('Content-Disposition', 'inline');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('Cache-Control', 'private, no-cache');
     res.setHeader(
       'Content-Security-Policy',
       "sandbox allow-scripts allow-forms allow-popups; default-src 'self' https: http: data: blob: 'unsafe-inline' 'unsafe-eval';"
     );
-    const htmlContent = fs.readFileSync(targetPath, 'utf8');
-    return res.send(htmlContent);
+    const rawHtml = fs.readFileSync(targetPath, 'utf8');
+    if (req.query.raw === '1') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(rawHtml);
+    }
+    // Provide an isolated in-memory localStorage/sessionStorage shim so uploaded interactive HTML apps
+    // never crash with SecurityError inside the opaque sandbox (without enabling allow-same-origin).
+    const storageShim = `<script>(function(){function mk(){var m=Object.create(null);return{getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(m,k)?m[k]:null;},setItem:function(k,v){m[String(k)]=String(v);},removeItem:function(k){delete m[String(k)];},clear:function(){m=Object.create(null);},key:function(i){var ks=Object.keys(m);return i>=0&&i<ks.length?ks[i]:null;},get length(){return Object.keys(m).length;}};}['localStorage','sessionStorage'].forEach(function(n){try{var t=window[n];t.getItem('__t');}catch(e){try{Object.defineProperty(window,n,{configurable:true,value:mk()});}catch(_){}}});})();</script>`;
+    const injectedHtml = /<head(\s[^>]*)?>/i.test(rawHtml)
+      ? rawHtml.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${storageShim}`)
+      : `${storageShim}${rawHtml}`;
+    return res.send(injectedHtml);
   } catch (err: any) {
     return res.status(500).type('text/plain').send('Gagal memuat file HTML.');
   }
@@ -6128,7 +6540,7 @@ interface SibiBookItem {
   category: string;
   book_type: string;
   sibiUrl: string;
-  source?: 'SIBI' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'ROWLAND' | 'SMADA' | 'UIMEDAN' | 'SEKOLAH';
+  source?: 'SIBI' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'DRIVE_EBOOK' | 'DRIVE_EBOOK_INTL' | 'ROWLAND' | 'SMADA' | 'UIMEDAN' | 'SEKOLAH';
 }
 
 let sibiCache: {
@@ -6142,6 +6554,16 @@ let dbukuIsparmoCache: {
 } | null = null;
 
 let sejarahDriveCache: {
+  timestamp: number;
+  books: SibiBookItem[];
+} | null = null;
+
+let kumpulanEbookDriveCache: {
+  timestamp: number;
+  books: SibiBookItem[];
+} | null = null;
+
+let ebookPhp3Cache: {
   timestamp: number;
   books: SibiBookItem[];
 } | null = null;
@@ -6183,10 +6605,20 @@ function decodeHtmlEntitiesServer(str: string): string {
     .replace(/&#8220;/g, '"')
     .replace(/&#8221;/g, '"')
     .replace(/&#038;/g, '&')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)));
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+    });
 }
 
 // Strip complex formatting (script, style, SVG, HTML comments, Gutenberg comments, HTML tags, control chars)
@@ -7466,17 +7898,222 @@ async function fetchSejarahDriveBooks(): Promise<SibiBookItem[]> {
   }
 }
 
+const KUMPULAN_EBOOK_DRIVE_FOLDER_ID = '1ZS-DCvwtD2SIG9g4jmKZRRagjRxu-y0Y';
+const KUMPULAN_EBOOK_CACHE_FILE = path.join(DATA_DIR, 'drive_ebook_novel_cache.json');
+
+function classifyDriveEbookSubject(title: string, writer: string): string {
+  const txt = `${title} ${writer}`.toLowerCase();
+  if (/\b(novel|cerpen|puisi|antologi|cerkak|dongeng|roman|kisah cinta|tere liye|pramoedya|andrea hirata|fiersa besari|dee lestari|boychandra|boy chandra|habiburrahman|sapardi|nh\.? dini|eka kurniawan|agatha christie|sherlock|harry potter|dilan|raditya dika|pidi baiq)\b/i.test(txt)) {
+    return 'Novel & Sastra';
+  }
+  if (/\b(islam|rasulullah|nabi|allah|quran|al-qur|hadis|hadits|fiqih|fiqh|tafsir|shalat|sholat|puasa|ramadhan|hijrah|tauhid|tasawuf|zuhud|akhlak|dakwah|muslim|muslimah|syariah|doa|dzikir|sunnah|pesantren|kyai|ustadz|buya hamka|quraish shihab|ibnu)\b/i.test(txt)) {
+    return 'Agama & Spiritualitas';
+  }
+  if (/\b(bisnis|saham|investasi|keuangan|finansial|marketing|pemasaran|penjualan|wirausaha|entrepreneur|startup|omzet|rupiah|uang|kaya|manajemen|kepemimpinan|leadership|strategi|akuntansi|pajak|e-spt|trading|crypto|properti|negosiasi)\b/i.test(txt)) {
+    return 'Bisnis & Keuangan';
+  }
+  if (/\b(hukum|pidana|perdata|undang|uu |notaris|akta|perjanjian|korupsi|advokat|pengacara|pengadilan|hak asasi|ham|konstitusi|kebijakan|pemerintah|politik|demokrasi|negara|pancasila)\b/i.test(txt)) {
+    return 'Hukum & Politik';
+  }
+  if (/\b(kesehatan|penyakit|kanker|diabetes|jantung|diet|nutrisi|medis|dokter|dr\.|kehamilan|bayi|parenting|keluarga|pernikahan|psikologi|mental|depresi|kecemasan|terapi|hypnotherapy|hipnotis|otak|memori|migrain|hiv|aids|parkinson|infertilitas)\b/i.test(txt)) {
+    return 'Kesehatan & Psikologi';
+  }
+  if (/\b(komputer|pemrograman|coding|python|javascript|php|java|html|css|excel|word|photoshop|wordpress|facebook|youtube|seo|website|internet|media sosial|aplikasi|android|teknologi|informatika|database|jaringan|ai|digital)\b/i.test(txt)) {
+    return 'Teknologi & Komputer';
+  }
+  if (/\b(sejarah|kerajaan|nusantara|hindia belanda|kolonial|kemerdekaan|soekarno|hatta|biografi|memoar|tokoh|peradaban|filsafat|filosofi|sosiologi|budaya|antropologi|geografi|indonesia|dunia|perang|revolusi)\b/i.test(txt)) {
+    return 'Sejarah & Humaniora';
+  }
+  if (/\b(matematika|fisika|kimia|biologi|sains|penelitian|metode penelitian|skripsi|tesis|disertasi|statistik|spss|pembelajaran|pendidikan|guru|kurikulum|bahasa inggris|toefl|ielts|kamus|tata bahasa|gramatika|catur|olahraga)\b/i.test(txt)) {
+    return 'Pendidikan & Sains';
+  }
+  if (/\b(sukses|motivasi|pengembangan diri|produktivitas|kebiasaan|mindset|percaya diri|komunikasi|public speaking|presentasi|karir|karier|bahagia|bijak|inspirasi|inspiring|life|hidup|mempengaruhi|memengaruhi|membaca wajah|dale carnegie)\b/i.test(txt)) {
+    return 'Pengembangan Diri';
+  }
+  return 'Literasi & Umum';
+}
+
+function loadKumpulanEbookDiskCache(): SibiBookItem[] {
+  try {
+    if (!fs.existsSync(KUMPULAN_EBOOK_CACHE_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(KUMPULAN_EBOOK_CACHE_FILE, 'utf-8'));
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed;
+    }
+  } catch {}
+  return [];
+}
+
+function saveKumpulanEbookDiskCache(books: SibiBookItem[]): void {
+  try {
+    if (books.length === 0) return;
+    const tmpFile = `${KUMPULAN_EBOOK_CACHE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(books), 'utf-8');
+    fs.renameSync(tmpFile, KUMPULAN_EBOOK_CACHE_FILE);
+  } catch {}
+}
+
+let kumpulanEbookInFlight: Promise<SibiBookItem[]> | null = null;
+
+async function fetchKumpulanEbookDriveBooks(): Promise<SibiBookItem[]> {
+  if (
+    kumpulanEbookDriveCache &&
+    Date.now() - kumpulanEbookDriveCache.timestamp < SIBI_CACHE_TTL_MS &&
+    kumpulanEbookDriveCache.books.length > 0
+  ) {
+    return kumpulanEbookDriveCache.books;
+  }
+  if (kumpulanEbookInFlight) {
+    return kumpulanEbookInFlight;
+  }
+
+  kumpulanEbookInFlight = (async () => {
+    const folderUrl = `https://drive.google.com/embeddedfolderview?id=${KUMPULAN_EBOOK_DRIVE_FOLDER_ID}#list`;
+    try {
+      const res = await fetch(folderUrl, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        },
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!res.ok) {
+        const fallback = kumpulanEbookDriveCache?.books || loadKumpulanEbookDiskCache();
+        if (fallback.length > 0) {
+          kumpulanEbookDriveCache = { timestamp: Date.now() - SIBI_CACHE_TTL_MS + 5 * 60 * 1000, books: fallback };
+        }
+        return fallback;
+      }
+      const html = await res.text();
+      const entries = Array.from(
+        html.matchAll(
+          /<div class="flip-entry" id="entry-([^"]+)"[\s\S]*?<a href="([^"]+)"[\s\S]*?<div class="flip-entry-title">([^<]+)<\/div>/g
+        )
+      );
+      const seenIds = new Set<string>();
+      const books: SibiBookItem[] = [];
+      for (const m of entries) {
+        const fileId = (m[1] || '').trim();
+        const href = (m[2] || '').trim();
+        if (!fileId || seenIds.has(fileId) || !href.includes('/file/')) continue;
+        seenIds.add(fileId);
+
+        const decodedName = decodeHtmlEntitiesServer(m[3] || '')
+          .replace(/\.pdf$/i, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!decodedName) continue;
+
+        let title = decodedName;
+        let writer = 'Koleksi E-Book & Novel';
+        const lastDashIdx = decodedName.lastIndexOf(' - ');
+        if (lastDashIdx > 0) {
+          const left = decodedName.slice(0, lastDashIdx).trim();
+          const right = decodedName.slice(lastDashIdx + 3).trim();
+          if (left) title = left;
+          if (right) writer = right;
+        }
+
+        const subject = classifyDriveEbookSubject(title, writer);
+        books.push({
+          id: `DRIVE-${fileId}`,
+          title,
+          slug: `drive-${fileId}`,
+          image: `https://drive.google.com/thumbnail?id=${fileId}&sz=w600`,
+          attachment: `https://drive.google.com/uc?id=${fileId}&export=download`,
+          description: `E-Book PDF "${title}" karya ${writer} (${subject}). Tersedia untuk dibaca langsung maupun diunduh.`,
+          published_year: '',
+          class: 'Umum',
+          level: 'Umum',
+          writer,
+          reviewer: '',
+          ilustrator: '',
+          editor: '',
+          publisher: 'Kumpulan Ebook dan Novel (Google Drive)',
+          subject,
+          isbn: '-',
+          curriculum: 'Umum',
+          type: 'pdf',
+          category: 'Kumpulan Ebook dan Novel',
+          book_type: 'umum',
+          sibiUrl: `https://drive.google.com/file/d/${fileId}/view`,
+          source: 'DRIVE_EBOOK',
+        });
+      }
+
+      if (books.length > 0) {
+        kumpulanEbookDriveCache = { timestamp: Date.now(), books };
+        saveKumpulanEbookDiskCache(books);
+        return books;
+      }
+      return kumpulanEbookDriveCache?.books || loadKumpulanEbookDiskCache();
+    } catch {
+      const fallback = kumpulanEbookDriveCache?.books || loadKumpulanEbookDiskCache();
+      if (fallback.length > 0) {
+        kumpulanEbookDriveCache = { timestamp: Date.now() - SIBI_CACHE_TTL_MS + 5 * 60 * 1000, books: fallback };
+      }
+      return fallback;
+    } finally {
+      kumpulanEbookInFlight = null;
+    }
+  })();
+
+  return kumpulanEbookInFlight;
+}
+
+const EBOOKPHP3_CACHE_FILE = path.join(DATA_DIR, 'ebookphp3_drive_cache.json');
+
+function applyEbookCoverProxyUrls(books: SibiBookItem[]): SibiBookItem[] {
+  return books.map((b) => {
+    const ext = String(b.type || '').toLowerCase();
+    if (!b.image && (ext === 'epub' || ext === 'mobi') && b.attachment) {
+      return {
+        ...b,
+        image: `/api/sibi/ebook-cover?url=${encodeURIComponent(b.attachment)}&ext=${encodeURIComponent(ext)}`,
+      };
+    }
+    return b;
+  });
+}
+
+function loadEbookPhp3DiskCache(): SibiBookItem[] {
+  try {
+    if (!fs.existsSync(EBOOKPHP3_CACHE_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(EBOOKPHP3_CACHE_FILE, 'utf-8'));
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return applyEbookCoverProxyUrls(parsed);
+    }
+  } catch {}
+  return [];
+}
+
+async function fetchEbookPhp3DriveBooks(): Promise<SibiBookItem[]> {
+  if (ebookPhp3Cache && ebookPhp3Cache.books.length > 0 && Date.now() - ebookPhp3Cache.timestamp < SIBI_CACHE_TTL_MS) {
+    return ebookPhp3Cache.books;
+  }
+  const diskBooks = loadEbookPhp3DiskCache();
+  if (diskBooks.length > 0) {
+    ebookPhp3Cache = { timestamp: Date.now(), books: diskBooks };
+    return diskBooks;
+  }
+  return ebookPhp3Cache?.books || [];
+}
+
 async function fetchAllSibiBooks(): Promise<SibiBookItem[]> {
   if (sibiCache && Date.now() - sibiCache.timestamp < SIBI_CACHE_TTL_MS && sibiCache.books.length > 0) {
-    const [dbukuIsparmoBooks, sejarahDriveBooks, rowlandBooks, smadaBooks, uiMedanBooks] = await Promise.all([
+    const [dbukuIsparmoBooks, sejarahDriveBooks, kumpulanEbookBooks, ebookPhp3Books, rowlandBooks, smadaBooks, uiMedanBooks] = await Promise.all([
       fetchDbukuIsparmoBooks(),
       fetchSejarahDriveBooks(),
+      fetchKumpulanEbookDriveBooks(),
+      fetchEbookPhp3DriveBooks(),
       fetchRowlandPasaribuBooks(),
       fetchSmadaPpuBooks(),
       fetchUiMedanBooks(),
     ]);
     return [
       ...sejarahDriveBooks,
+      ...kumpulanEbookBooks,
+      ...ebookPhp3Books,
       ...dbukuIsparmoBooks,
       ...sibiCache.books,
       ...smadaBooks,
@@ -7488,33 +8125,54 @@ async function fetchAllSibiBooks(): Promise<SibiBookItem[]> {
 
   const endpoints = [
     {
-      url: 'https://api.buku.cloudapp.web.id/api/catalogue/getPenggerakTextBooks?limit=2000&type_pdf&order_by=updated_at',
+      url: 'https://api.buku.kemendikdasmen.go.id/api/catalogue/getPenggerakTextBooks?limit=2000&type_pdf&order_by=updated_at',
+      fallbackUrl: 'https://api.buku.cloudapp.web.id/api/catalogue/getPenggerakTextBooks?limit=2000&type_pdf&order_by=updated_at',
       defaultCat: 'buku_kurikulum_merdeka',
     },
     {
-      url: 'https://api.buku.cloudapp.web.id/api/catalogue/getTextBooks?limit=2000&offset=0',
+      url: 'https://api.buku.kemendikdasmen.go.id/api/catalogue/getTextBooks?limit=2000&offset=0',
+      fallbackUrl: 'https://api.buku.cloudapp.web.id/api/catalogue/getTextBooks?limit=2000&offset=0',
       defaultCat: 'buku_teks_k13',
     },
     {
-      url: 'https://api.buku.cloudapp.web.id/api/catalogue/getNonTextBooks?limit=2000&offset=0',
+      url: 'https://api.buku.kemendikdasmen.go.id/api/catalogue/getNonTextBooks?limit=2000&offset=0',
+      fallbackUrl: 'https://api.buku.cloudapp.web.id/api/catalogue/getNonTextBooks?limit=2000&offset=0',
       defaultCat: 'buku_non_teks',
     },
   ];
 
-  const [sibiResponses, dbukuIsparmoBooks, sejarahDriveBooks, rowlandBooks, smadaBooks, uiMedanBooks] = await Promise.all([
+  const fetchSibiEndpoint = async (primaryUrl: string, fallbackUrl: string) => {
+    const reqHeaders = {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      Accept: 'application/json',
+    };
+    for (const targetUrl of [primaryUrl, fallbackUrl]) {
+      try {
+        const res = await fetch(targetUrl, {
+          headers: reqHeaders,
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!res.ok) continue;
+        const json = await res.json();
+        if (json && Array.isArray(json.results) && json.results.length > 0) {
+          return json;
+        }
+      } catch {
+        // Try next mirror URL
+      }
+    }
+    return null;
+  };
+
+  const [sibiResponses, dbukuIsparmoBooks, sejarahDriveBooks, kumpulanEbookBooks, ebookPhp3Books, rowlandBooks, smadaBooks, uiMedanBooks] = await Promise.all([
     Promise.allSettled(
-      endpoints.map((ep) =>
-        fetch(ep.url, {
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-            Accept: 'application/json',
-          },
-        }).then((r) => r.json())
-      )
+      endpoints.map((ep) => fetchSibiEndpoint(ep.url, ep.fallbackUrl))
     ),
     fetchDbukuIsparmoBooks(),
     fetchSejarahDriveBooks(),
+    fetchKumpulanEbookDriveBooks(),
+    fetchEbookPhp3DriveBooks(),
     fetchRowlandPasaribuBooks(),
     fetchSmadaPpuBooks(),
     fetchUiMedanBooks(),
@@ -7623,10 +8281,13 @@ async function fetchAllSibiBooks(): Promise<SibiBookItem[]> {
       books: sibiBooksOnly,
     };
   }
+  const effectiveSibiBooks = sibiBooksOnly.length > 0 ? sibiBooksOnly : sibiCache?.books || [];
   return [
     ...sejarahDriveBooks,
+    ...kumpulanEbookBooks,
+    ...ebookPhp3Books,
     ...dbukuIsparmoBooks,
-    ...sibiBooksOnly,
+    ...effectiveSibiBooks,
     ...smadaBooks,
     ...uiMedanBooks,
     ...rowlandBooks,
@@ -7849,7 +8510,8 @@ app.get('/api/sibi/image-raw', async (req, res) => {
   }
 });
 
-// Cached gzip + ETag response for /api/sibi/books (shrinks 5.7MB JSON to ~400KB & instant 304)
+// Cached gzip + ETag response for /api/sibi/books (strips 2.18MB fake SVGs + instant RAM delivery)
+const SIBI_PAYLOAD_TTL_MS = 10 * 60 * 1000;
 let sibiBooksPayloadCache: {
   key: string;
   etag: string;
@@ -7857,6 +8519,42 @@ let sibiBooksPayloadCache: {
   gzip: Buffer;
   ts: number;
 } | null = null;
+
+function buildSibiBooksPayloadCache(books: SibiBookItem[]) {
+  // Strip fake inline SVG placeholder covers (BookCover.tsx skips data:image/svg+xml and renders PDF Page 1 instead)
+  const compactBooks = books.map((b) =>
+    typeof b.image === 'string' && b.image.startsWith('data:image/svg+xml')
+      ? { ...b, image: '' }
+      : b
+  );
+  const cacheKey = `${compactBooks.length}:${compactBooks[0]?.id || ''}:${compactBooks[compactBooks.length - 1]?.id || ''}`;
+  const json = JSON.stringify({
+    success: true,
+    sources: [
+      'https://buku.kemendikdasmen.go.id/',
+      'https://dbuku.isparmo.com/',
+      'https://drive.google.com/drive/folders/1LZAdJpgXAIP6-sLbI9Le_7cuXWEawnyW?usp=drive_link',
+      'https://drive.google.com/drive/folders/1ZS-DCvwtD2SIG9g4jmKZRRagjRxu-y0Y',
+      'https://drive.google.com/drive/folders/0B8nc-XZFiUBNfkg2LXZXYTl3T3JTZTdMTURWN1hvWW9WNmpDRjl1RE92WEZySGdhVnlYSmM?resourcekey=0--oZEkfzBGaFZXH5PPM12oA&usp=drive_link',
+      'https://dedewijaya.wordpress.com/',
+      'https://sites.google.com/smada-ppu.sch.id/perpustakaansman2ppu/e-book',
+      'https://ebook.uimedan.ac.id/home/bidangilmu/fiksi-novel/2',
+      'https://rowlandpasaribu.wordpress.com/ebook-gue/',
+      'https://ebooksunnah.com/categories',
+    ],
+    total: compactBooks.length,
+    books: compactBooks,
+  });
+  const etagHash = crypto.createHash('md5').update(cacheKey).digest('hex').slice(0, 12);
+  sibiBooksPayloadCache = {
+    key: cacheKey,
+    etag: `W/"sibi-${etagHash}-${compactBooks.length}"`,
+    json,
+    gzip: zlib.gzipSync(Buffer.from(json, 'utf-8'), { level: 6 }),
+    ts: Date.now(),
+  };
+  return sibiBooksPayloadCache;
+}
 
 // GET /api/sibi/books - Fetch books from SIBI Kemendikdasmen, SMAN 2 PPU, UI Medan & Rowland Pasaribu
 app.get('/api/sibi/books', async (req, res) => {
@@ -7866,44 +8564,26 @@ app.get('/api/sibi/books', async (req, res) => {
       sibiCache = null;
       dbukuIsparmoCache = null;
       sejarahDriveCache = null;
+      kumpulanEbookDriveCache = null;
+      ebookPhp3Cache = null;
       rowlandCache = null;
       smadaCache = null;
       uiMedanCache = null;
       sibiBooksPayloadCache = null;
     }
-    const books = await fetchAllSibiBooks();
-    const cacheKey = `${books.length}:${books[0]?.id || ''}:${books[books.length - 1]?.id || ''}`;
-    if (!sibiBooksPayloadCache || sibiBooksPayloadCache.key !== cacheKey || Date.now() - sibiBooksPayloadCache.ts > 10 * 60 * 1000) {
-      const json = JSON.stringify({
-        success: true,
-        sources: [
-          'https://buku.kemendikdasmen.go.id/',
-          'https://dbuku.isparmo.com/',
-          'https://drive.google.com/drive/folders/1LZAdJpgXAIP6-sLbI9Le_7cuXWEawnyW?usp=drive_link',
-          'https://dedewijaya.wordpress.com/',
-          'https://sites.google.com/smada-ppu.sch.id/perpustakaansman2ppu/e-book',
-          'https://ebook.uimedan.ac.id/home/bidangilmu/fiksi-novel/2',
-          'https://rowlandpasaribu.wordpress.com/ebook-gue/',
-          'https://ebooksunnah.com/categories',
-        ],
-        total: books.length,
-        books,
-      });
-      const etagHash = crypto.createHash('md5').update(cacheKey).digest('hex').slice(0, 12);
-      sibiBooksPayloadCache = {
-        key: cacheKey,
-        etag: `W/"sibi-${etagHash}-${books.length}"`,
-        json,
-        gzip: zlib.gzipSync(Buffer.from(json, 'utf-8'), { level: 5 }),
-        ts: Date.now(),
-      };
+
+    // Fast path: serve pre-built gzip buffer straight from RAM without touching any upstream fetchers
+    let payload = sibiBooksPayloadCache;
+    if (forceRefresh || !payload || Date.now() - payload.ts > SIBI_PAYLOAD_TTL_MS) {
+      const books = await fetchAllSibiBooks();
+      payload = buildSibiBooksPayloadCache(books);
     }
 
-    res.setHeader('ETag', sibiBooksPayloadCache.etag);
-    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('ETag', payload.etag);
+    res.setHeader('Cache-Control', 'public, max-age=600, stale-while-revalidate=3600');
     res.setHeader('Vary', 'Accept-Encoding');
 
-    if (!forceRefresh && req.headers['if-none-match'] === sibiBooksPayloadCache.etag) {
+    if (!forceRefresh && req.headers['if-none-match'] === payload.etag) {
       return res.status(304).end();
     }
 
@@ -7911,9 +8591,9 @@ app.get('/api/sibi/books', async (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (acceptEncoding.includes('gzip')) {
       res.setHeader('Content-Encoding', 'gzip');
-      return res.status(200).send(sibiBooksPayloadCache.gzip);
+      return res.status(200).send(payload.gzip);
     }
-    return res.status(200).send(sibiBooksPayloadCache.json);
+    return res.status(200).send(payload.json);
   } catch (err: any) {
     return res.status(500).json({
       success: false,
@@ -8133,8 +8813,11 @@ async function resolvePdfUpstreamMeta(normalizedRawUrl: string): Promise<PdfReso
         targetUrl.match(/drive\.google\.com\/(?:open|uc)\?[^#]*\bid=([^&#]+)/i) ||
         targetUrl.match(/drive\.usercontent\.google\.com\/download\?[^#]*\bid=([^&#]+)/i);
       const driveId = driveMatch?.[1] || '';
+      const rkMatch = targetUrl.match(/[?&]resourcekey=([^&#]+)/i);
+      const resourceKey = rkMatch?.[1] || '';
       if (driveId) {
-        targetUrl = `https://drive.usercontent.google.com/download?id=${driveId}&export=download&confirm=t`;
+        const rkParam = resourceKey ? `&resourcekey=${encodeURIComponent(decodeURIComponent(resourceKey))}` : '';
+        targetUrl = `https://drive.usercontent.google.com/download?id=${driveId}${rkParam}&export=download&confirm=t`;
       }
 
       if (!isSafePdfProxyUrl(targetUrl)) return null;
@@ -8250,7 +8933,16 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
       'https://rowlandpasaribu.wordpress.com'
     );
     const mode = String(req.query.mode || 'inline'); // 'inline' or 'download'
+    const rawExt = String(req.query.ext || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const fileExt = ['epub', 'mobi', 'pdf'].includes(rawExt)
+      ? rawExt
+      : /\.epub(\?|$|#)/i.test(rawUrl)
+      ? 'epub'
+      : /\.mobi(\?|$|#)/i.test(rawUrl)
+      ? 'mobi'
+      : 'pdf';
     const customTitle = String(req.query.title || 'E-Book-Ruang-Baca-Virtual')
+      .replace(/\.(pdf|epub|mobi)$/i, '')
       .replace(/[^a-zA-Z0-9_\-\s]/g, '')
       .trim()
       .replace(/\s+/g, '_');
@@ -8260,7 +8952,13 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
       return res.status(400).send('URL PDF tidak valid.');
     }
 
-    const filename = `${customTitle || 'EBook'}.pdf`;
+    const filename = `${customTitle || 'EBook'}.${fileExt}`;
+    const defaultMime =
+      fileExt === 'epub'
+        ? 'application/epub+zip'
+        : fileExt === 'mobi'
+        ? 'application/x-mobipocket-ebook'
+        : 'application/pdf';
     const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
 
     // 1. Instant Hot Byte-Range Chunk Cache Hit (<2ms response for header, XRef trailer, Page 1 & recent pages!)
@@ -8295,7 +8993,10 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
       if (meta.isHtml) return res.status(415).end();
       res.status(200);
       res.setHeader('Content-Type', meta.contentType || 'application/pdf');
-      res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+      res.setHeader(
+        'Content-Disposition',
+        mode === 'download' ? `attachment; filename="${filename}"` : `inline; filename="${filename}"`
+      );
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Encoding, Content-Length, Content-Range');
       res.setHeader('Cache-Control', 'public, max-age=86400');
@@ -8373,7 +9074,12 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
     }
 
     const statusCode = upstream.status === 206 ? 206 : 200;
-    const responseContentType = contentType.includes('pdf') ? contentType : 'application/pdf';
+    const responseContentType =
+      fileExt === 'epub' || fileExt === 'mobi'
+        ? defaultMime
+        : contentType.includes('pdf')
+        ? contentType
+        : defaultMime;
     const contentLengthHeader = upstream.headers.get('content-length');
     const contentLengthNum = Number(contentLengthHeader || 0);
     const contentRange = upstream.headers.get('content-range') || '';
@@ -8479,6 +9185,459 @@ app.head('/api/sibi/pdf', (req, res) => {
 });
 app.get('/api/sibi/pdf', (req, res) => {
   handleSibiPdfProxy(req, res, false);
+});
+
+// ============================================================================
+// EPUB & MOBI Cover Extraction Endpoint with Disk Cache & Bounded Concurrency
+// ============================================================================
+const MAX_EBOOK_COVER_DOWNLOAD_BYTES = 45 * 1024 * 1024;
+const EBOOK_COVER_NEG_TTL_MS = 24 * 60 * 60 * 1000;
+const EBOOK_COVER_EXTS: Array<{ ext: string; mime: string }> = [
+  { ext: 'jpg', mime: 'image/jpeg' },
+  { ext: 'png', mime: 'image/png' },
+  { ext: 'webp', mime: 'image/webp' },
+  { ext: 'gif', mime: 'image/gif' },
+];
+const MAX_EBOOK_COVER_CONCURRENCY = 3;
+let activeEbookCoverJobs = 0;
+const ebookCoverQueue: Array<() => void> = [];
+const ebookCoverInFlight = new Map<string, Promise<{ data: Buffer; mime: string; ext: string } | null>>();
+
+function ensureEbookCoversDir(): void {
+  try {
+    if (!fs.existsSync(EBOOK_COVERS_DIR)) {
+      fs.mkdirSync(EBOOK_COVERS_DIR, { recursive: true });
+    }
+  } catch {}
+}
+
+function acquireEbookCoverSlot(): Promise<void> {
+  if (activeEbookCoverJobs < MAX_EBOOK_COVER_CONCURRENCY) {
+    activeEbookCoverJobs++;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    ebookCoverQueue.push(() => {
+      activeEbookCoverJobs++;
+      resolve();
+    });
+  });
+}
+
+function releaseEbookCoverSlot(): void {
+  activeEbookCoverJobs = Math.max(0, activeEbookCoverJobs - 1);
+  const next = ebookCoverQueue.shift();
+  if (next) next();
+}
+
+function detectImageMimeFromBuffer(data: Buffer): { mime: string; ext: string } | null {
+  if (!data || data.length < 16) return null;
+  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) {
+    return { mime: 'image/jpeg', ext: 'jpg' };
+  }
+  if (data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47) {
+    return { mime: 'image/png', ext: 'png' };
+  }
+  if (data[0] === 0x47 && data[1] === 0x49 && data[2] === 0x46) {
+    return { mime: 'image/gif', ext: 'gif' };
+  }
+  if (
+    data.toString('ascii', 0, 4) === 'RIFF' &&
+    data.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return { mime: 'image/webp', ext: 'webp' };
+  }
+  return null;
+}
+
+function resolveZipEntryRelative(baseDir: string, rawHref: string): string {
+  const cleanHref = rawHref.split('#')[0].split('?')[0].trim();
+  let decoded = cleanHref;
+  try {
+    decoded = decodeURIComponent(cleanHref);
+  } catch {}
+  const joined = path.posix.normalize(`${baseDir}${decoded}`).replace(/^\/+/, '');
+  return joined.replace(/^\.\//, '');
+}
+
+function findZipFileCaseInsensitive(zip: JSZip, targetPath: string): JSZip.JSZipObject | null {
+  const normalized = targetPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/^\.\//, '');
+  const exact = zip.file(normalized);
+  if (exact) return exact;
+  let decoded = normalized;
+  try {
+    decoded = decodeURIComponent(normalized);
+  } catch {}
+  const exactDecoded = zip.file(decoded);
+  if (exactDecoded) return exactDecoded;
+  const lower = decoded.toLowerCase();
+  const keys = Object.keys(zip.files);
+  for (const k of keys) {
+    const entry = zip.files[k];
+    if (!entry.dir && k.replace(/\\/g, '/').toLowerCase() === lower) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+function getXmlAttr(tag: string, attrName: string): string {
+  const re = new RegExp(`\\b${attrName}\\s*=\\s*["']([^"']+)["']`, 'i');
+  const m = tag.match(re);
+  return m ? decodeHtmlEntitiesServer(m[1]) : '';
+}
+
+async function extractEpubCoverBuffer(buf: Buffer): Promise<{ data: Buffer; mime: string; ext: string } | null> {
+  const zip = await JSZip.loadAsync(buf);
+  const candidatePaths: string[] = [];
+  let opfDir = '';
+  let opfXml = '';
+
+  // 1. Parse META-INF/container.xml to locate the OPF package document
+  const containerEntry = findZipFileCaseInsensitive(zip, 'META-INF/container.xml');
+  if (containerEntry) {
+    const containerXml = await containerEntry.async('text');
+    const rootfileMatch = containerXml.match(/<rootfile\b[^>]*>/i);
+    const fullPath = rootfileMatch ? getXmlAttr(rootfileMatch[0], 'full-path') : '';
+    if (fullPath) {
+      const normalizedOpf = fullPath.replace(/\\/g, '/').replace(/^\/+/, '');
+      const lastSlash = normalizedOpf.lastIndexOf('/');
+      opfDir = lastSlash >= 0 ? normalizedOpf.slice(0, lastSlash + 1) : '';
+      const opfEntry = findZipFileCaseInsensitive(zip, normalizedOpf);
+      if (opfEntry) {
+        opfXml = await opfEntry.async('text');
+      }
+    }
+  }
+
+  // Fallback: locate any .opf file in the archive if container.xml was missing/broken
+  if (!opfXml) {
+    const opfKey = Object.keys(zip.files).find((k) => !zip.files[k].dir && /\.opf$/i.test(k));
+    if (opfKey) {
+      const lastSlash = opfKey.lastIndexOf('/');
+      opfDir = lastSlash >= 0 ? opfKey.slice(0, lastSlash + 1) : '';
+      opfXml = await zip.files[opfKey].async('text');
+    }
+  }
+
+  const manifestById = new Map<string, { href: string; mediaType: string; properties: string }>();
+  const spineIdRefs: string[] = [];
+
+  if (opfXml) {
+    const itemMatches = opfXml.match(/<item\b[^>]*\/?>/gi) || [];
+    for (const tag of itemMatches) {
+      const id = getXmlAttr(tag, 'id');
+      const href = getXmlAttr(tag, 'href');
+      const mediaType = getXmlAttr(tag, 'media-type').toLowerCase();
+      const properties = getXmlAttr(tag, 'properties').toLowerCase();
+      if (id && href) {
+        manifestById.set(id, { href, mediaType, properties });
+      }
+      // 2. EPUB 3 cover-image property
+      if (properties.split(/\s+/).includes('cover-image') && href) {
+        candidatePaths.push(resolveZipEntryRelative(opfDir, href));
+      }
+    }
+
+    // 3. EPUB 2 <meta name="cover" content="ID">
+    const metaMatches = opfXml.match(/<meta\b[^>]*\/?>/gi) || [];
+    for (const tag of metaMatches) {
+      if (getXmlAttr(tag, 'name').toLowerCase() === 'cover') {
+        const coverId = getXmlAttr(tag, 'content');
+        const item = coverId ? manifestById.get(coverId) : undefined;
+        if (item?.href) {
+          candidatePaths.push(resolveZipEntryRelative(opfDir, item.href));
+        }
+      }
+    }
+
+    // 3.5 First spine item (titlepage / cover XHTML) image reference
+    const itemRefMatches = opfXml.match(/<itemref\b[^>]*\/?>/gi) || [];
+    for (const tag of itemRefMatches) {
+      const idref = getXmlAttr(tag, 'idref');
+      if (idref) spineIdRefs.push(idref);
+    }
+    for (const idref of spineIdRefs.slice(0, 2)) {
+      const item = manifestById.get(idref);
+      if (!item?.href || !/xhtml|html|xml/i.test(item.mediaType || item.href)) continue;
+      const htmlPath = resolveZipEntryRelative(opfDir, item.href);
+      const htmlEntry = findZipFileCaseInsensitive(zip, htmlPath);
+      if (!htmlEntry) continue;
+      const htmlDir = htmlPath.includes('/') ? htmlPath.slice(0, htmlPath.lastIndexOf('/') + 1) : '';
+      const htmlText = await htmlEntry.async('text');
+      const imgMatch =
+        htmlText.match(/<(?:image|img)\b[^>]*\b(?:src|xlink:href|href)\s*=\s*["']([^"']+)["']/i);
+      if (imgMatch?.[1] && !imgMatch[1].startsWith('data:') && !/^https?:/i.test(imgMatch[1])) {
+        candidatePaths.push(resolveZipEntryRelative(htmlDir, imgMatch[1]));
+      }
+    }
+  }
+
+  // Try resolved candidate paths first
+  for (const cp of candidatePaths) {
+    const entry = findZipFileCaseInsensitive(zip, cp);
+    if (!entry) continue;
+    const data = await entry.async('nodebuffer');
+    const info = detectImageMimeFromBuffer(data);
+    if (info && data.length >= 1024) {
+      return { data, ...info };
+    }
+  }
+
+  // 4. Fallback: image filenames containing "cover" or "title"
+  const imageKeys = Object.keys(zip.files).filter(
+    (k) => !zip.files[k].dir && /\.(jpe?g|png|webp|gif)$/i.test(k)
+  );
+  const namedCoverKeys = imageKeys.filter((k) => /(^|\/)(?:calibre_)?(?:cover|title|front)[^/]*\.(jpe?g|png|webp|gif)$/i.test(k));
+  for (const k of namedCoverKeys) {
+    const data = await zip.files[k].async('nodebuffer');
+    const info = detectImageMimeFromBuffer(data);
+    if (info && data.length >= 2048) {
+      return { data, ...info };
+    }
+  }
+
+  // 5. Last resort: first sufficiently large raster image in the EPUB
+  for (const k of imageKeys.sort()) {
+    const data = await zip.files[k].async('nodebuffer');
+    const info = detectImageMimeFromBuffer(data);
+    if (info && data.length >= 12 * 1024) {
+      return { data, ...info };
+    }
+  }
+
+  return null;
+}
+
+function extractMobiCoverBuffer(buf: Buffer): { data: Buffer; mime: string; ext: string } | null {
+  if (!buf || buf.length < 100) return null;
+  const numRecords = buf.readUInt16BE(76);
+  if (numRecords <= 1 || 78 + numRecords * 8 > buf.length) return null;
+
+  const offsets: number[] = [];
+  for (let i = 0; i < numRecords; i++) {
+    offsets.push(buf.readUInt32BE(78 + i * 8));
+  }
+  offsets.push(buf.length);
+
+  const mobiStart = offsets[0] + 16;
+  if (mobiStart + 116 > buf.length) return null;
+  if (buf.toString('ascii', mobiStart, mobiStart + 4) !== 'MOBI') return null;
+
+  const mobiHeaderLen = buf.readUInt32BE(mobiStart + 4);
+  const firstImageRec = buf.readUInt32BE(mobiStart + 92);
+  if (firstImageRec <= 0 || firstImageRec >= numRecords) return null;
+
+  const exthFlags = mobiHeaderLen >= 116 ? buf.readUInt32BE(mobiStart + 112) : 0;
+  let coverOffset: number | null = null;
+  let thumbOffset: number | null = null;
+
+  if ((exthFlags & 0x40) !== 0) {
+    const exthStart = mobiStart + mobiHeaderLen;
+    if (exthStart + 12 <= buf.length && buf.toString('ascii', exthStart, exthStart + 4) === 'EXTH') {
+      const recCount = buf.readUInt32BE(exthStart + 8);
+      let pos = exthStart + 12;
+      for (let i = 0; i < recCount && pos + 8 <= buf.length; i++) {
+        const recType = buf.readUInt32BE(pos);
+        const recLen = buf.readUInt32BE(pos + 4);
+        if (recLen < 8 || pos + recLen > buf.length) break;
+        if (recLen === 12) {
+          if (recType === 201) coverOffset = buf.readUInt32BE(pos + 8);
+          if (recType === 202) thumbOffset = buf.readUInt32BE(pos + 8);
+        }
+        pos += recLen;
+      }
+    }
+  }
+
+  const candidateRecIndices: number[] = [];
+  if (coverOffset !== null && firstImageRec + coverOffset < numRecords) {
+    candidateRecIndices.push(firstImageRec + coverOffset);
+  }
+  if (thumbOffset !== null && firstImageRec + thumbOffset < numRecords && thumbOffset !== coverOffset) {
+    candidateRecIndices.push(firstImageRec + thumbOffset);
+  }
+  for (let delta = 0; delta < 5; delta++) {
+    const idx = firstImageRec + delta;
+    if (idx < numRecords && !candidateRecIndices.includes(idx)) {
+      candidateRecIndices.push(idx);
+    }
+  }
+
+  for (const idx of candidateRecIndices) {
+    const start = offsets[idx];
+    const end = offsets[idx + 1];
+    if (start >= end || start < 0 || end > buf.length) continue;
+    const slice = buf.subarray(start, end);
+    const info = detectImageMimeFromBuffer(slice);
+    if (info && slice.length >= 1024) {
+      return { data: Buffer.from(slice), ...info };
+    }
+  }
+  return null;
+}
+
+function readCachedEbookCover(hash: string): { data: Buffer; mime: string; isNegative?: boolean } | null {
+  ensureEbookCoversDir();
+  for (const { ext, mime } of EBOOK_COVER_EXTS) {
+    const filePath = path.join(EBOOK_COVERS_DIR, `${hash}.${ext}`);
+    try {
+      if (fs.existsSync(filePath)) {
+        const stat = fs.statSync(filePath);
+        if (stat.size > 0) {
+          return { data: fs.readFileSync(filePath), mime };
+        }
+      }
+    } catch {}
+  }
+  const negPath = path.join(EBOOK_COVERS_DIR, `${hash}.none`);
+  try {
+    if (fs.existsSync(negPath)) {
+      const stat = fs.statSync(negPath);
+      if (Date.now() - stat.mtimeMs < EBOOK_COVER_NEG_TTL_MS) {
+        return { data: Buffer.alloc(0), mime: '', isNegative: true };
+      }
+    }
+  } catch {}
+  return null;
+}
+
+async function downloadBoundedBuffer(url: string, cookieHeader: string): Promise<Buffer | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 35000);
+  try {
+    const headers: Record<string, string> = {
+      'User-Agent': PDF_PROXY_UA,
+      Accept: 'application/epub+zip,application/x-mobipocket-ebook,application/octet-stream,*/*',
+    };
+    if (cookieHeader) headers['Cookie'] = cookieHeader;
+
+    const resp = await fetch(url, { headers, redirect: 'follow', signal: controller.signal });
+    if (!resp.ok || !resp.body) return null;
+
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('text/html')) {
+      try { await resp.body.cancel(); } catch {}
+      return null;
+    }
+
+    const declaredLen = Number(resp.headers.get('content-length') || 0);
+    if (declaredLen > MAX_EBOOK_COVER_DOWNLOAD_BYTES) {
+      try { await resp.body.cancel(); } catch {}
+      return null;
+    }
+
+    const reader = resp.body.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > MAX_EBOOK_COVER_DOWNLOAD_BYTES) {
+        try { await reader.cancel(); } catch {}
+        return null;
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks, total);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// GET /api/sibi/ebook-cover?url=...&ext=epub|mobi
+app.get('/api/sibi/ebook-cover', async (req, res) => {
+  const rawUrl = normalizeSibiAssetUrl(String(req.query.url || '').trim());
+  const extParam = String(req.query.ext || '').trim().toLowerCase();
+
+  if (!rawUrl || !isSafePdfProxyUrl(rawUrl)) {
+    return res.status(400).send('URL e-book tidak valid.');
+  }
+
+  const hash = crypto.createHash('md5').update(rawUrl).digest('hex');
+  const cached = readCachedEbookCover(hash);
+  if (cached) {
+    if (cached.isNegative) {
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.status(404).send('Cover tidak ditemukan di dalam file e-book.');
+    }
+    res.setHeader('Content-Type', cached.mime);
+    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(cached.data);
+  }
+
+  let job = ebookCoverInFlight.get(hash);
+  if (!job) {
+    job = (async () => {
+      await acquireEbookCoverSlot();
+      try {
+        // Re-check disk cache in case a queued sibling already wrote it
+        const recheck = readCachedEbookCover(hash);
+        if (recheck && !recheck.isNegative) {
+          const matchedExt = EBOOK_COVER_EXTS.find((e) => e.mime === recheck.mime)?.ext || 'jpg';
+          return { data: recheck.data, mime: recheck.mime, ext: matchedExt };
+        }
+        if (recheck?.isNegative) return null;
+
+        const meta = await resolvePdfUpstreamMeta(rawUrl);
+        if (!meta || meta.isHtml || (meta.contentLength > MAX_EBOOK_COVER_DOWNLOAD_BYTES)) {
+          return null;
+        }
+
+        const fileBuf = await downloadBoundedBuffer(meta.finalUrl, meta.cookieHeader || '');
+        if (!fileBuf || fileBuf.length < 128) return null;
+
+        let extracted: { data: Buffer; mime: string; ext: string } | null = null;
+        const isZip = fileBuf[0] === 0x50 && fileBuf[1] === 0x4b && fileBuf[2] === 0x03 && fileBuf[3] === 0x04;
+        if (extParam === 'epub' || (extParam !== 'mobi' && isZip)) {
+          try {
+            extracted = await extractEpubCoverBuffer(fileBuf);
+          } catch {}
+        }
+        if (!extracted && (extParam === 'mobi' || !isZip)) {
+          try {
+            extracted = extractMobiCoverBuffer(fileBuf);
+          } catch {}
+        }
+
+        ensureEbookCoversDir();
+        if (extracted) {
+          try {
+            fs.writeFileSync(path.join(EBOOK_COVERS_DIR, `${hash}.${extracted.ext}`), extracted.data);
+          } catch {}
+          return extracted;
+        } else {
+          try {
+            fs.writeFileSync(path.join(EBOOK_COVERS_DIR, `${hash}.none`), '');
+          } catch {}
+          return null;
+        }
+      } finally {
+        releaseEbookCoverSlot();
+        ebookCoverInFlight.delete(hash);
+      }
+    })();
+    ebookCoverInFlight.set(hash, job);
+  }
+
+  try {
+    const result = await job;
+    if (!result) {
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.status(404).send('Cover tidak ditemukan di dalam file e-book.');
+    }
+    res.setHeader('Content-Type', result.mime);
+    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(result.data);
+  } catch {
+    return res.status(502).send('Gagal mengekstrak cover e-book.');
+  }
 });
 
 // GET /api/sibi/text-content - Fallback text-only reader endpoint for SIBI and Pustaka Rowland
@@ -8666,7 +9825,7 @@ app.get('/api/ruang-baca/preset-sources', (req, res) => {
         id: 'PRESET-SIBI-KEMDIKBUD-MERDEKA',
         name: 'SIBI Kemendikdasmen - Katalog Buku Kurikulum Merdeka',
         description: 'Katalog API resmi Buku Teks Kurikulum Merdeka Kemendikdasmen RI',
-        url: 'https://api.buku.cloudapp.web.id/api/catalogue/getPenggerakTextBooks?limit=300&type_pdf',
+        url: 'https://api.buku.kemendikdasmen.go.id/api/catalogue/getPenggerakTextBooks?limit=300&type_pdf',
         category: 'Buku Kurikulum Merdeka',
         defaultClass: '10',
         defaultPublisher: 'Pusat Perbukuan Kemendikdasmen',
@@ -8677,7 +9836,7 @@ app.get('/api/ruang-baca/preset-sources', (req, res) => {
         id: 'PRESET-SIBI-NONTEKS',
         name: 'SIBI Kemendikdasmen - Buku Nonteks & Pengayaan Literasi',
         description: 'Buku cerita anak, bacaan pengayaan, sains populer, dan literasi numerasi sekolah',
-        url: 'https://api.buku.cloudapp.web.id/api/catalogue/getNonTextBooks?limit=200&type_pdf',
+        url: 'https://api.buku.kemendikdasmen.go.id/api/catalogue/getNonTextBooks?limit=200&type_pdf',
         category: 'Buku Pengayaan Literasi',
         defaultClass: 'Umum',
         defaultPublisher: 'Pusat Perbukuan Kemendikdasmen',
@@ -13333,16 +14492,30 @@ self.addEventListener('activate', (event) => {
         }
       } catch {}
     });
-    // Hanya tarik dari Firestore saat boot jika database lokal belum tersedia (hindari polling berkala yang menghabiskan kuota baca harian Firestore)
+    // Pre-warm Ruang Baca Virtual catalog gzip buffer in background so the very first visitor gets <10ms RAM delivery
+    setTimeout(() => {
+      fetchAllSibiBooks()
+        .then((books) => {
+          if (Array.isArray(books) && books.length > 0) {
+            buildSibiBooksPayloadCache(books);
+            console.log(`[SIPERPUS EBOOK CACHE] Pre-warmed ${books.length} e-books in RAM (gzip)`);
+          }
+        })
+        .catch(() => {});
+    }, 800);
+
+    // Rekonsiliasi metadata-only dengan Cloud Firestore saat boot & setiap 3 menit (Draft <-> Deploy selalu selaras otomatis)
+    // Hanya mengunduh shard yang benar-benar berubah sehingga hemat kuota baca harian (<10% spark free tier).
     if (firestoreServerSyncTimer) {
       clearInterval(firestoreServerSyncTimer);
       firestoreServerSyncTimer = null;
     }
-    if (!fs.existsSync(DB_FILE)) {
-      setTimeout(() => {
-        syncDatabaseFromFirestoreToServer(false).catch(() => {});
-      }, 1500);
-    }
+    setTimeout(() => {
+      syncDatabaseFromFirestoreToServer(false).catch(() => {});
+    }, 1500);
+    firestoreServerSyncTimer = setInterval(() => {
+      syncDatabaseFromFirestoreToServer(false).catch(() => {});
+    }, 180_000);
     // Auto-sync external embedded guestbook spreadsheet into authoritative web database on boot & every 2 minutes
     setTimeout(() => {
       syncEmbedVisitsIntoServerDatabase({ force: false }).catch((err) => {

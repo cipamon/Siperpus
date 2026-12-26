@@ -56,7 +56,10 @@ import {
 import * as XLSX from 'xlsx';
 import { BookCover, hasRealBookCover } from './BookCover';
 import { ProgressivePdfReader } from './ProgressivePdfReader';
+import { EpubReader } from './EpubReader';
 import { formatDriveCoverUrl, loadPdfJs, prewarmPdfUrl } from '../services/pdfThumbnailService';
+import { loadSibiCatalogCached, getSibiCatalogSnapshot } from '../services/sibiCatalogCache';
+import { isFlipbookUrl, normalizeFlipbookEmbedUrl } from '../utils/karyaEmbedHelper';
 import { Settings, User, UserRole, CustomEbookRuangBaca } from '../types';
 import { db } from '../services/db';
 import { RuangBacaBulkImportSection } from './RuangBacaBulkImportSection';
@@ -132,7 +135,7 @@ export interface SibiBook {
   category: string;
   book_type: string;
   sibiUrl: string;
-  source?: 'SIBI' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'ROWLAND' | 'SMADA' | 'UIMEDAN' | 'KEMENDIKDASMEN' | 'SEKOLAH' | 'EBOOK_SUNNAH' | 'CBT_UGM';
+  source?: 'SIBI' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'DRIVE_EBOOK' | 'DRIVE_EBOOK_INTL' | 'ROWLAND' | 'SMADA' | 'UIMEDAN' | 'KEMENDIKDASMEN' | 'SEKOLAH' | 'EBOOK_SUNNAH' | 'CBT_UGM';
   isCustom?: boolean;
   ddc?: string;
   accessCount?: number;
@@ -374,7 +377,7 @@ export function getUnifiedBookCategory(b: SibiBook): Exclude<UnifiedTopicCategor
 
 interface RuangBacaVirtualSibiProps {
   externalSearchQuery?: string;
-  initialSourceFilter?: 'ALL' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'SMA_SMK' | 'NONTEKS';
+  initialSourceFilter?: 'ALL' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'DRIVE_EBOOK' | 'DRIVE_EBOOK_INTL' | 'SMA_SMK' | 'NONTEKS';
   settings?: Settings;
   currentUser?: User;
   userRole?: UserRole;
@@ -496,8 +499,9 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   const [searchQuery, setSearchQuery] = useState(externalSearchQuery);
   const [topicCategory, setTopicCategory] = useState<UnifiedTopicCategoryId>('ALL');
   const [levelFilter, setLevelFilter] = useState<
-    'ALL' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'EBOOK_SUNNAH' | 'SMA_SMK' | 'SMADA' | 'UIMEDAN' | 'ROWLAND' | 'NONTEKS' | 'SMP' | 'SD'
+    'ALL' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'DRIVE_EBOOK' | 'DRIVE_EBOOK_INTL' | 'EBOOK_SUNNAH' | 'SMA_SMK' | 'SMADA' | 'UIMEDAN' | 'ROWLAND' | 'NONTEKS' | 'SMP' | 'SD'
   >((initialSourceFilter || defaultJenjang) as any);
+  const [driveIntlFormat, setDriveIntlFormat] = useState<'ALL' | 'epub' | 'mobi' | 'pdf'>('ALL');
   const [dbukuCurriculum, setDbukuCurriculum] = useState<'ALL' | 'MERDEKA' | '2013'>('ALL');
   const [dbukuJenjang, setDbukuJenjang] = useState<'ALL' | 'SD' | 'SMP' | 'SMA' | 'SMK' | 'DIKSUS' | 'PAUD'>('ALL');
   const [dbukuKelas, setDbukuKelas] = useState<string>('ALL');
@@ -644,7 +648,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
       prewarmPdfUrl(selectedBook.attachment, selectedBook.title);
     }
   }, [selectedBook]);
-  const [readerEngine, setReaderEngine] = useState<'stream' | 'native' | 'gview' | 'pdfjs' | 'proxy' | 'text'>(
+  const [readerEngine, setReaderEngine] = useState<'stream' | 'native' | 'gview' | 'pdfjs' | 'proxy' | 'text' | 'flip' | 'epub' | 'mobi'>(
     settings?.ruangBacaDefaultViewer === 'text' ? 'stream' : (settings?.ruangBacaDefaultViewer || 'stream')
   );
   const [iframeLoading, setIframeLoading] = useState(false);
@@ -705,30 +709,30 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   }, [externalSearchQuery]);
 
   const loadSibiCatalog = async (forceRefresh = false) => {
-    if (
-      !forceRefresh &&
-      sibiBooksMemoryCache &&
-      Date.now() - sibiBooksMemoryCache.ts < SIBI_CLIENT_CACHE_TTL_MS &&
-      sibiBooksMemoryCache.books.length > 0
-    ) {
-      setBooks(sibiBooksMemoryCache.books);
+    const snap = !forceRefresh ? getSibiCatalogSnapshot() : null;
+    if (snap && snap.length > 0) {
+      sibiBooksMemoryCache = { books: snap, ts: Date.now() };
+      setBooks(snap);
       setLoading(false);
-      return;
+    } else {
+      setLoading(true);
     }
-    setLoading(true);
     setError('');
     try {
-      const res = await fetch(forceRefresh ? '/api/sibi/books?refresh=true' : '/api/sibi/books');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (Array.isArray(data.books) && data.books.length > 0) {
-        sibiBooksMemoryCache = { books: data.books, ts: Date.now() };
-        setBooks(data.books);
+      const loadedBooks = await loadSibiCatalogCached(forceRefresh, (freshBooks) => {
+        sibiBooksMemoryCache = { books: freshBooks, ts: Date.now() };
+        setBooks(freshBooks);
+      });
+      if (Array.isArray(loadedBooks) && loadedBooks.length > 0) {
+        sibiBooksMemoryCache = { books: loadedBooks, ts: Date.now() };
+        setBooks(loadedBooks);
       } else {
-        throw new Error(data.error || 'Data katalog Ruang Baca Virtual kosong.');
+        throw new Error('Data katalog Ruang Baca Virtual kosong.');
       }
     } catch (err: any) {
-      setError(err?.message || 'Gagal memuat katalog Ruang Baca Virtual.');
+      if (!snap || snap.length === 0) {
+        setError(err?.message || 'Gagal memuat katalog Ruang Baca Virtual.');
+      }
     } finally {
       setLoading(false);
     }
@@ -898,11 +902,17 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     const newestManualCustom = customList.filter((b) => b.source !== 'EBOOK_SUNNAH');
     const olderCustomPresets = customList.filter((b) => b.source === 'EBOOK_SUNNAH');
 
-    // Pisahkan katalog terbaru (Sejarah Indonesia & D-Buku Isparmo) agar tampil paling depan
+    // Pisahkan katalog terbaru (Sejarah Indonesia, Kumpulan Ebook & Novel Drive, & D-Buku Isparmo) agar tampil paling depan
     const remoteSejarahCatalog = mappedCatalog.filter((b) => b.source === 'SEJARAH_INDONESIA');
+    const driveEbookCatalog = mappedCatalog.filter((b) => b.source === 'DRIVE_EBOOK');
+    const driveEbookIntlCatalog = mappedCatalog.filter((b) => b.source === 'DRIVE_EBOOK_INTL');
     const dbukuIsparmoCatalog = mappedCatalog.filter((b) => b.source === 'DBUKU_ISPARMO');
     const otherCatalog = mappedCatalog.filter(
-      (b) => b.source !== 'SEJARAH_INDONESIA' && b.source !== 'DBUKU_ISPARMO'
+      (b) =>
+        b.source !== 'SEJARAH_INDONESIA' &&
+        b.source !== 'DRIVE_EBOOK' &&
+        b.source !== 'DRIVE_EBOOK_INTL' &&
+        b.source !== 'DBUKU_ISPARMO'
     );
 
     const hiddenSet = new Set(hiddenBookIds);
@@ -910,8 +920,10 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
       ...newestManualCustom,
       ...sejarahIndonesiaList,
       ...remoteSejarahCatalog,
+      ...driveEbookCatalog,
       ...dbukuIsparmoCatalog,
       ...otherCatalog,
+      ...driveEbookIntlCatalog,
       ...olderCustomPresets,
     ].filter((b) => !hiddenSet.has(b.id));
 
@@ -973,9 +985,17 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     b.id.startsWith('SEJARAH-SNI-') ||
     (b.attachment || '').toLowerCase().includes('dedewijaya.wordpress.com');
 
+  const isDriveEbookBook = (b: SibiBook) =>
+    b.source === 'DRIVE_EBOOK' || b.id.startsWith('DRIVE-');
+
+  const isDriveEbookIntlBook = (b: SibiBook) =>
+    b.source === 'DRIVE_EBOOK_INTL' || b.id.startsWith('EBOOKPHP3-');
+
   const isExternalSpecialBook = (b: SibiBook) =>
     isDbukuIsparmoBook(b) ||
     isSejarahIndonesiaBook(b) ||
+    isDriveEbookBook(b) ||
+    isDriveEbookIntlBook(b) ||
     isRowlandBook(b) ||
     isSmadaBook(b) ||
     isUiMedanBook(b) ||
@@ -988,6 +1008,16 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
 
   const sejarahIndonesiaCount = useMemo(
     () => combinedBooks.filter((b) => isSejarahIndonesiaBook(b)).length,
+    [combinedBooks]
+  );
+
+  const driveEbookCount = useMemo(
+    () => combinedBooks.filter((b) => isDriveEbookBook(b)).length,
+    [combinedBooks]
+  );
+
+  const driveEbookIntlCount = useMemo(
+    () => combinedBooks.filter((b) => isDriveEbookIntlBook(b)).length,
     [combinedBooks]
   );
 
@@ -1042,6 +1072,8 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     if (filter === 'ALL') return true;
     if (filter === 'DBUKU_ISPARMO') return isDbukuIsparmoBook(b);
     if (filter === 'SEJARAH_INDONESIA') return isSejarahIndonesiaBook(b);
+    if (filter === 'DRIVE_EBOOK') return isDriveEbookBook(b);
+    if (filter === 'DRIVE_EBOOK_INTL') return isDriveEbookIntlBook(b);
     if (filter === 'EBOOK_SUNNAH') return isEbookSunnahBook(b);
     if (filter === 'ROWLAND') return isRowlandBook(b);
     if (filter === 'SMADA') return isSmadaBook(b);
@@ -1207,6 +1239,10 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
           if (sejarahSubSeries === 'SNI' && !b.id.startsWith('SEJARAH-SNI-')) return false;
         }
 
+        if (levelFilter === 'DRIVE_EBOOK_INTL' && driveIntlFormat !== 'ALL') {
+          if ((b.type || 'pdf').toLowerCase() !== driveIntlFormat) return false;
+        }
+
         if (levelFilter === 'ROWLAND' && rowlandSubCategory !== 'ALL' && !b.isCustom) {
           const subj = (b.subject || '').toUpperCase();
           if (!subj.includes(rowlandSubCategory)) return false;
@@ -1313,6 +1349,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
         const getRecencyTier = (item: SibiBook): number => {
           if (item.isCustom && item.source === 'SEKOLAH') return 0;
           if (isSejarahIndonesiaBook(item)) return 1;
+          if (isDriveEbookBook(item)) return 2;
           if (isDbukuIsparmoBook(item)) return 2;
           if (isEbookSunnahBook(item)) return 4;
           return 3;
@@ -1353,6 +1390,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     dbukuKelas,
     dbukuTipe,
     sejarahSubSeries,
+    driveIntlFormat,
     rowlandSubCategory,
     smadaSubCategory,
     uiMedanSubCategory,
@@ -1574,20 +1612,53 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     return null;
   };
 
+  const getDriveResourceKey = (book: SibiBook): string => {
+    const combined = `${book.attachment || ''} ${book.sibiUrl || ''}`;
+    const m = combined.match(/[?&]resourcekey=([^&#\s]+)/i);
+    if (!m || !m[1]) return '';
+    try {
+      return decodeURIComponent(m[1]);
+    } catch {
+      return m[1];
+    }
+  };
+
+  const getBookFileExt = (book: SibiBook): 'epub' | 'mobi' | 'pdf' => {
+    const t = String(book.type || '').toLowerCase();
+    if (t === 'epub') return 'epub';
+    if (t === 'mobi') return 'mobi';
+    const raw = String(book.attachment || '').toLowerCase();
+    if (/\.epub(\?|$|#)/.test(raw)) return 'epub';
+    if (/\.mobi(\?|$|#)/.test(raw)) return 'mobi';
+    return 'pdf';
+  };
+
+  const isFlipbookBook = (book: SibiBook): boolean => {
+    const t = String(book.type || '').toLowerCase();
+    if (t === 'flip' || t === 'flipbook') return true;
+    return isFlipbookUrl(book.attachment) || isFlipbookUrl(book.sibiUrl);
+  };
+
   // Original Direct Link to open/read the book in browser (Link Asli)
   const getOriginalReadUrl = (book: SibiBook): string => {
+    if (isFlipbookBook(book)) {
+      const raw = isFlipbookUrl(book.attachment) ? book.attachment : book.sibiUrl;
+      return normalizeFlipbookEmbedUrl(raw) || String(book.sibiUrl || book.attachment || '').trim();
+    }
     const driveId = getDriveFileId(book);
     if (driveId) {
-      return `https://drive.google.com/file/d/${driveId}/view`;
+      const rk = getDriveResourceKey(book);
+      return `https://drive.google.com/file/d/${driveId}/view${rk ? `?resourcekey=${encodeURIComponent(rk)}` : ''}`;
     }
     return String(book.attachment || book.sibiUrl || '').trim();
   };
 
-  // Choose fastest & most reliable reader engine for any file size:
-  // - All PDFs (including 100MB–250MB+ Google Drive, Sejarah Indonesia, D-Buku, SIBI, Rowland, UI Medan, SMADA)
-  //   -> 'stream' (HTTP 206 Byte-Range streaming per page via /api/sibi/pdf — avoids Google Drive's >100MB preview error!)
-  // - Non-PDF HTML pages (ebooksunnah.com, repositori HTML) -> 'gview'
-  const pickOptimalReaderEngine = (book: SibiBook): 'stream' | 'gview' | 'native' => {
+  // Choose fastest & most reliable reader engine for any file size or format:
+  const pickOptimalReaderEngine = (book: SibiBook): 'flip' | 'epub' | 'mobi' | 'stream' | 'gview' | 'native' => {
+    if (isFlipbookBook(book)) return 'flip';
+    const ext = getBookFileExt(book);
+    if (ext === 'epub') return 'epub';
+    if (ext === 'mobi') return 'mobi';
     const driveId = getDriveFileId(book);
     if (driveId) return 'stream';
     const rawUrl = String(book.attachment || '').trim();
@@ -1603,13 +1674,19 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     return 'stream';
   };
 
-  // Embedded iframe reader URL that renders every PDF reliably inside the app
+  // Embedded iframe reader URL that renders every PDF or Flipbook reliably inside the app
   const getEmbeddedReaderUrl = (
     book: SibiBook,
-    engine: 'stream' | 'native' | 'gview' | 'pdfjs' | 'proxy' | 'text' = readerEngine
+    engine: 'stream' | 'native' | 'gview' | 'pdfjs' | 'proxy' | 'text' | 'flip' | 'epub' | 'mobi' = readerEngine
   ): string => {
+    if (engine === 'flip' || (isFlipbookBook(book) && engine !== 'gview')) {
+      const raw = isFlipbookUrl(book.attachment) ? book.attachment : book.sibiUrl;
+      return normalizeFlipbookEmbedUrl(raw);
+    }
+
     const driveId = getDriveFileId(book);
     if (driveId) {
+      const rk = getDriveResourceKey(book);
       const streamUrl = `/api/sibi/pdf?url=${encodeURIComponent(book.attachment)}&mode=inline&title=${encodeURIComponent(book.title)}`;
       if (engine === 'native' || engine === 'proxy') {
         return streamUrl;
@@ -1618,7 +1695,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
         return `https://mozilla.github.io/pdf.js/web/viewer.html?file=${encodeURIComponent(window.location.origin + streamUrl)}`;
       }
       // Google Drive native /preview (best fallback for smaller Drive files or Google Docs)
-      return `https://drive.google.com/file/d/${driveId}/preview`;
+      return `https://drive.google.com/file/d/${driveId}/preview${rk ? `?resourcekey=${encodeURIComponent(rk)}` : ''}`;
     }
 
     const rawUrl = String(book.attachment || '').trim();
@@ -1645,11 +1722,16 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     return `/api/sibi/pdf?url=${encodeURIComponent(rawUrl)}&mode=inline&title=${encodeURIComponent(book.title)}`;
   };
 
-  // Direct PDF Download URL (Link Asli Unduh PDF — bypasses Google Drive >100MB virus-scan warning)
+  // Direct PDF/EPUB/MOBI Download URL (Link Asli Unduh — preserves resourcekey & bypasses virus-scan warning)
   const getDownloadPdfUrl = (book: SibiBook): string => {
+    if (isFlipbookBook(book)) {
+      return getOriginalReadUrl(book);
+    }
     const driveId = getDriveFileId(book);
     if (driveId) {
-      return `https://drive.usercontent.google.com/download?id=${driveId}&export=download&confirm=t`;
+      const rk = getDriveResourceKey(book);
+      const rkParam = rk ? `&resourcekey=${encodeURIComponent(rk)}` : '';
+      return `https://drive.usercontent.google.com/download?id=${driveId}${rkParam}&export=download&confirm=t`;
     }
     const raw = String(book.attachment || '').trim();
     if (
@@ -1661,14 +1743,20 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     ) {
       return raw || book.sibiUrl || '#';
     }
-    return `/api/sibi/pdf?url=${encodeURIComponent(book.attachment)}&mode=download&title=${encodeURIComponent(book.title)}`;
+    const ext = getBookFileExt(book);
+    return `/api/sibi/pdf?url=${encodeURIComponent(book.attachment)}&mode=download&ext=${ext}&title=${encodeURIComponent(book.title)}`;
   };
 
   // Original Direct PDF Link (without proxy)
   const getDirectOriginalPdfUrl = (book: SibiBook): string => {
+    if (isFlipbookBook(book)) {
+      return getOriginalReadUrl(book);
+    }
     const driveId = getDriveFileId(book);
     if (driveId) {
-      return `https://drive.usercontent.google.com/download?id=${driveId}&export=download&confirm=t`;
+      const rk = getDriveResourceKey(book);
+      const rkParam = rk ? `&resourcekey=${encodeURIComponent(rk)}` : '';
+      return `https://drive.usercontent.google.com/download?id=${driveId}${rkParam}&export=download&confirm=t`;
     }
     return String(book.attachment || '').trim();
   };
@@ -2631,6 +2719,55 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                 </span>
               </button>
 
+              {driveEbookCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLevelFilter('DRIVE_EBOOK');
+                    setTopicCategory('ALL');
+                    setDdcFilter('ALL');
+                    setCurrentPage(1);
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                    levelFilter === 'DRIVE_EBOOK'
+                      ? 'bg-[#0B428A] text-white shadow-xs'
+                      : 'bg-emerald-50/80 border border-emerald-200 hover:bg-emerald-100/80 text-emerald-900'
+                  }`}
+                  title="Koleksi Kumpulan Ebook dan Novel (PDF siap baca & unduh)"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>E-Book &amp; Novel</span>
+                  <span className={`tabular-nums text-[11px] ${levelFilter === 'DRIVE_EBOOK' ? 'text-blue-200' : 'text-emerald-700'}`}>
+                    ({driveEbookCount.toLocaleString('id-ID')})
+                  </span>
+                </button>
+              )}
+
+              {driveEbookIntlCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLevelFilter('DRIVE_EBOOK_INTL');
+                    setDriveIntlFormat('ALL');
+                    setTopicCategory('ALL');
+                    setDdcFilter('ALL');
+                    setCurrentPage(1);
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                    levelFilter === 'DRIVE_EBOOK_INTL'
+                      ? 'bg-[#0B428A] text-white shadow-xs'
+                      : 'bg-indigo-50/80 border border-indigo-200 hover:bg-indigo-100/80 text-indigo-900'
+                  }`}
+                  title="Koleksi EBOOKPHP3 (EPUB, MOBI, PDF siap baca & unduh)"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>E-Book Internasional</span>
+                  <span className={`tabular-nums text-[11px] ${levelFilter === 'DRIVE_EBOOK_INTL' ? 'text-blue-200' : 'text-indigo-700'}`}>
+                    ({driveEbookIntlCount.toLocaleString('id-ID')})
+                  </span>
+                </button>
+              )}
+
               {ebookSunnahCount > 0 && (
                 <button
                   type="button"
@@ -2725,6 +2862,43 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                 <span>Non-Teks &amp; Fiksi</span>
               </button>
             </HorizontalSubmenuBar>
+
+            {/* Sub-Filter Format Khusus E-Book Internasional (EPUB / MOBI / PDF) */}
+            {levelFilter === 'DRIVE_EBOOK_INTL' && (
+              <div className="pt-2 flex flex-wrap items-center justify-between gap-2 bg-indigo-50/80 p-3 rounded-2xl border border-indigo-200">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-bold text-indigo-950 mr-1">Format Berkas:</span>
+                  {(['ALL', 'epub', 'mobi', 'pdf'] as const).map((fmt) => {
+                    const cnt =
+                      fmt === 'ALL'
+                        ? driveEbookIntlCount
+                        : combinedBooks.filter(
+                            (b) => isDriveEbookIntlBook(b) && (b.type || 'pdf').toLowerCase() === fmt
+                          ).length;
+                    return (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => {
+                          setDriveIntlFormat(fmt);
+                          setCurrentPage(1);
+                        }}
+                        className={`px-3 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-all ${
+                          driveIntlFormat === fmt
+                            ? 'bg-indigo-700 text-white shadow-xs'
+                            : 'bg-white text-indigo-900 border border-indigo-200 hover:bg-indigo-100'
+                        }`}
+                      >
+                        {fmt === 'ALL' ? 'Semua' : fmt.toUpperCase()} ({cnt.toLocaleString('id-ID')})
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="text-[10px] font-medium text-indigo-800">
+                  EPUB dapat dibaca langsung di aplikasi · MOBI untuk unduh Kindle/Calibre · PDF streaming cepat
+                </span>
+              </div>
+            )}
 
             {/* Sub-Filter Khusus Koleksi D-BUKUSEKOLAH (https://dbuku.isparmo.com/) */}
             {levelFilter === 'DBUKU_ISPARMO' && (
@@ -3159,7 +3333,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                       <div className="w-full aspect-[2/3] rounded-xl overflow-hidden bg-slate-100 ring-1 ring-black/5 relative mb-2 shadow-2xs">
                         <BookCover
                           coverUrl={b.image}
-                          pdfUrl={b.attachment}
+                          pdfUrl={getBookFileExt(b) === 'pdf' ? b.attachment : undefined}
                           title={b.title}
                           author={b.writer}
                           category={catLabel}
@@ -3278,7 +3452,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                       <div className="w-14 sm:w-16 aspect-[2/3] rounded-lg overflow-hidden shrink-0 shadow-xs ring-1 ring-slate-200 bg-slate-50">
                         <BookCover
                           coverUrl={b.image}
-                          pdfUrl={b.attachment}
+                          pdfUrl={getBookFileExt(b) === 'pdf' ? b.attachment : undefined}
                           title={b.title}
                           author={b.writer}
                           category={catLabel}
@@ -3556,7 +3730,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                     <div className="relative group w-44 sm:w-48 aspect-[2/3] rounded-2xl overflow-hidden shadow-xl ring-1 ring-slate-200 bg-slate-100">
                       <BookCover
                         coverUrl={selectedBook.image}
-                        pdfUrl={selectedBook.attachment}
+                        pdfUrl={getBookFileExt(selectedBook) === 'pdf' ? selectedBook.attachment : undefined}
                         title={selectedBook.title}
                         author={selectedBook.writer}
                         category={formatCategoryLabel(selectedBook)}
@@ -3828,7 +4002,11 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                         className="text-blue-700 hover:underline font-bold flex items-center gap-1"
                       >
                         <FileText className="w-3.5 h-3.5" />
-                        <span>Buka Tautan PDF Asli Langsung</span>
+                        <span>
+                          {isFlipbookBook(selectedBook)
+                            ? 'Buka Tautan Flipbook Asli'
+                            : 'Buka Tautan PDF Asli Langsung'}
+                        </span>
                       </a>
                       {showSibiLink && (
                         <a
@@ -3878,22 +4056,25 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end flex-wrap">
-                  {/* Unduh PDF (Emerald Button dengan info jelas) */}
-                  {allowUnduh && (
-                    <a
-                      href={getDownloadPdfUrl(selectedBook)}
-                      download={`${selectedBook.title.replace(/[^a-zA-Z0-9_\-\s]/g, "_")}.pdf`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="px-4 py-2.5 rounded-xl border border-emerald-400 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-extrabold text-xs flex items-center gap-2 shadow-2xs transition-all cursor-pointer"
-                      title="Unduh file buku digital ke perangkat"
-                    >
-                      <Download className="w-4 h-4 text-emerald-600" />
-                      <span>Unduh PDF / File Buku</span>
-                    </a>
-                  )}
+                  {/* Unduh PDF / EPUB / MOBI — sembunyikan atribut download untuk Flipbook eksternal */}
+                  {allowUnduh && !isFlipbookBook(selectedBook) && (() => {
+                    const ext = getBookFileExt(selectedBook);
+                    return (
+                      <a
+                        href={getDownloadPdfUrl(selectedBook)}
+                        download={`${selectedBook.title.replace(/[^a-zA-Z0-9_\-\s]/g, "_")}.${ext}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-4 py-2.5 rounded-xl border border-emerald-400 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-extrabold text-xs flex items-center gap-2 shadow-2xs transition-all cursor-pointer"
+                        title={`Unduh file ${ext.toUpperCase()} ke perangkat`}
+                      >
+                        <Download className="w-4 h-4 text-emerald-600" />
+                        <span>{ext === 'pdf' ? 'Unduh PDF / File Buku' : `Unduh ${ext.toUpperCase()}`}</span>
+                      </a>
+                    );
+                  })()}
 
-                  {/* Baca E-Book (Blue Filled Button matching "Pinjam Buku" in screenshot) */}
+                  {/* Baca E-Book / Flipbook / EPUB */}
                   {allowBaca && (
                     <button
                       type="button"
@@ -3908,7 +4089,15 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                       className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs flex items-center gap-2 shadow-md shadow-blue-600/20 transition-all cursor-pointer"
                     >
                       <BookOpen className="w-4 h-4" />
-                      <span>Baca E-Book</span>
+                      <span>
+                        {isFlipbookBook(selectedBook)
+                          ? 'Baca Flipbook'
+                          : getBookFileExt(selectedBook) === 'epub'
+                          ? 'Baca EPUB'
+                          : getBookFileExt(selectedBook) === 'mobi'
+                          ? 'Info & Unduh MOBI'
+                          : 'Baca E-Book'}
+                      </span>
                     </button>
                   )}
 
@@ -3961,90 +4150,112 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
 
             {/* Right: Compact Viewer Switcher + Clean Action Buttons */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {/* Mobile Compact Viewer Selector (< md) */}
-              <select
-                value={readerEngine}
-                onChange={(e) => {
-                  const next = e.target.value as 'stream' | 'native' | 'gview';
-                  setIframeErrorOccurred(false);
-                  if (next !== 'stream') setIframeLoading(true);
-                  setReaderEngine(next);
-                }}
-                aria-label="Pilih mode penampil PDF"
-                className="md:hidden h-9 px-2 rounded-lg bg-slate-800 border border-slate-700 text-slate-100 text-[11px] font-semibold max-w-[102px] cursor-pointer"
-              >
-                <option value="stream">Baca Cepat</option>
-                <option value="native">Browser PDF</option>
-                <option value="gview">{isDriveBook ? 'Drive' : 'Google'}</option>
-              </select>
+              {isFlipbookBook(readingBook) ? (
+                <span className="h-8 px-2.5 rounded-lg bg-indigo-600/25 border border-indigo-500/40 text-indigo-200 text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Mode Flipbook</span>
+                </span>
+              ) : readerEngine === 'epub' ? (
+                <span className="h-8 px-2.5 rounded-lg bg-emerald-600/25 border border-emerald-500/40 text-emerald-200 text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Pembaca EPUB</span>
+                </span>
+              ) : readerEngine === 'mobi' ? (
+                <span className="h-8 px-2.5 rounded-lg bg-amber-600/25 border border-amber-500/40 text-amber-200 text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Format MOBI</span>
+                </span>
+              ) : (
+                <>
+                  {/* Mobile Compact Viewer Selector (< md) */}
+                  <select
+                    value={readerEngine}
+                    onChange={(e) => {
+                      const next = e.target.value as 'stream' | 'native' | 'gview';
+                      setIframeErrorOccurred(false);
+                      if (next !== 'stream') setIframeLoading(true);
+                      setReaderEngine(next);
+                    }}
+                    aria-label="Pilih mode penampil PDF"
+                    className="md:hidden h-9 px-2 rounded-lg bg-slate-800 border border-slate-700 text-slate-100 text-[11px] font-semibold max-w-[102px] cursor-pointer"
+                  >
+                    <option value="stream">Baca Cepat</option>
+                    <option value="native">Browser PDF</option>
+                    <option value="gview">{isDriveBook ? 'Drive' : 'Google'}</option>
+                  </select>
 
-              {/* Desktop Segmented Viewer Mode Switcher */}
-              <div className="hidden md:inline-flex items-center bg-slate-900/90 p-0.5 rounded-lg border border-slate-800 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIframeErrorOccurred(false);
-                    setReaderEngine('stream');
-                  }}
-                  className={`h-7 px-2.5 rounded-md font-semibold cursor-pointer transition-colors whitespace-nowrap ${
-                    readerEngine === 'stream'
-                      ? 'bg-blue-600 text-white shadow-2xs'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                  title="Penampil baca cepat per halaman (optimal untuk semua ukuran PDF, termasuk file besar)"
-                >
-                  Baca Cepat
-                </button>
+                  {/* Desktop Segmented Viewer Mode Switcher */}
+                  <div className="hidden md:inline-flex items-center bg-slate-900/90 p-0.5 rounded-lg border border-slate-800 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIframeErrorOccurred(false);
+                        setReaderEngine('stream');
+                      }}
+                      className={`h-7 px-2.5 rounded-md font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                        readerEngine === 'stream'
+                          ? 'bg-blue-600 text-white shadow-2xs'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                      title="Penampil baca cepat per halaman (optimal untuk semua ukuran PDF, termasuk file besar)"
+                    >
+                      Baca Cepat
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIframeErrorOccurred(false);
-                    setIframeLoading(true);
-                    setReaderEngine('native');
-                  }}
-                  className={`h-7 px-2.5 rounded-md font-semibold cursor-pointer transition-colors whitespace-nowrap ${
-                    readerEngine === 'native'
-                      ? 'bg-blue-600 text-white shadow-2xs'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                  title="Buka dengan penampil PDF bawaan browser"
-                >
-                  Browser PDF
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIframeErrorOccurred(false);
+                        setIframeLoading(true);
+                        setReaderEngine('native');
+                      }}
+                      className={`h-7 px-2.5 rounded-md font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                        readerEngine === 'native'
+                          ? 'bg-blue-600 text-white shadow-2xs'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                      title="Buka dengan penampil PDF bawaan browser"
+                    >
+                      Browser PDF
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIframeErrorOccurred(false);
-                    setIframeLoading(true);
-                    setReaderEngine('gview');
-                  }}
-                  className={`h-7 px-2.5 rounded-md font-semibold cursor-pointer transition-colors whitespace-nowrap ${
-                    readerEngine === 'gview'
-                      ? 'bg-blue-600 text-white shadow-2xs'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                  title={isDriveBook ? 'Buka dengan pratinjau Google Drive' : 'Buka dengan Google Viewer'}
-                >
-                  {isDriveBook ? 'Drive Preview' : 'Google Viewer'}
-                </button>
-              </div>
-
-              {allowUnduh && (
-                <a
-                  href={getDownloadPdfUrl(readingBook)}
-                  download={`${readingBook.title.replace(/[^a-zA-Z0-9_\-\s]/g, '_')}.pdf`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  title="Unduh file PDF ke perangkat"
-                  aria-label="Unduh PDF"
-                >
-                  <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-                  <span className="hidden sm:inline">Unduh PDF</span>
-                </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIframeErrorOccurred(false);
+                        setIframeLoading(true);
+                        setReaderEngine('gview');
+                      }}
+                      className={`h-7 px-2.5 rounded-md font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                        readerEngine === 'gview'
+                          ? 'bg-blue-600 text-white shadow-2xs'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                      title={isDriveBook ? 'Buka dengan pratinjau Google Drive' : 'Buka dengan Google Viewer'}
+                    >
+                      {isDriveBook ? 'Drive Preview' : 'Google Viewer'}
+                    </button>
+                  </div>
+                </>
               )}
+
+              {allowUnduh && !isFlipbookBook(readingBook) && (() => {
+                const ext = getBookFileExt(readingBook);
+                return (
+                  <a
+                    href={getDownloadPdfUrl(readingBook)}
+                    download={`${readingBook.title.replace(/[^a-zA-Z0-9_\-\s]/g, '_')}.${ext}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    title={`Unduh file ${ext.toUpperCase()} ke perangkat`}
+                    aria-label={`Unduh ${ext.toUpperCase()}`}
+                  >
+                    <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                    <span className="hidden sm:inline">{`Unduh ${ext.toUpperCase()}`}</span>
+                  </a>
+                );
+              })()}
 
               <a
                 href={getOriginalReadUrl(readingBook)}
@@ -4479,6 +4690,52 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                       </div>
                     </div>
                   </div>
+                ) : readerEngine === 'epub' && readingBook.attachment ? (
+                  <EpubReader
+                    key={`epub-${readingBook.id}`}
+                    epubUrl={readingBook.attachment}
+                    title={readingBook.title}
+                    downloadUrl={getDownloadPdfUrl(readingBook)}
+                    originalUrl={getOriginalReadUrl(readingBook)}
+                  />
+                ) : readerEngine === 'mobi' ? (
+                  <div className="absolute inset-0 bg-[#12161F] flex flex-col items-center justify-center p-6 text-center z-10 overflow-y-auto">
+                    <div className="max-w-md w-full bg-[#181D29] border border-slate-800 p-6 sm:p-8 rounded-2xl shadow-2xl space-y-5 my-auto">
+                      <div className="w-12 h-12 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center mx-auto">
+                        <Download className="w-6 h-6" />
+                      </div>
+                      <div className="space-y-1.5">
+                        <h3 className="font-bold text-base sm:text-lg text-white leading-snug">
+                          {readingBook.title}
+                        </h3>
+                        <p className="text-xs text-slate-400">{readingBook.writer}</p>
+                      </div>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        Buku ini berformat <strong>.MOBI (Kindle)</strong> sehingga tidak dapat ditampilkan langsung di peramban. Silakan unduh file untuk membacanya menggunakan aplikasi Kindle, Calibre, atau Moon+ Reader.
+                      </p>
+                      <div className="flex flex-col sm:flex-row gap-2 justify-center">
+                        <a
+                          href={getDownloadPdfUrl(readingBook)}
+                          download={`${readingBook.title.replace(/[^a-zA-Z0-9_\-\s]/g, '_')}.mobi`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex-1 py-3 px-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <Download className="w-4 h-4" />
+                          <span>Unduh File .MOBI</span>
+                        </a>
+                        <a
+                          href={getOriginalReadUrl(readingBook)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="py-3 px-4 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Buka Drive</span>
+                        </a>
+                      </div>
+                    </div>
+                  </div>
                 ) : readerEngine === 'stream' && readingBook.attachment ? (
                   <ProgressivePdfReader
                     key={`stream-${readingBook.id}`}
@@ -4517,8 +4774,10 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                       key={`${readingBook.id}-${readerEngine}`}
                       src={getEmbeddedReaderUrl(readingBook, readerEngine)}
                       title={readingBook.title}
-                      className="w-full h-full border-0 bg-white"
-                      allow="autoplay; fullscreen"
+                      className={`w-full h-full border-0 ${readerEngine === 'flip' ? 'bg-[#12161F]' : 'bg-white'}`}
+                      allow="autoplay; fullscreen; clipboard-write; encrypted-media"
+                      allowFullScreen
+                      referrerPolicy="no-referrer-when-downgrade"
                       onLoad={() => setIframeLoading(false)}
                       onError={() => {
                         setIframeLoading(false);

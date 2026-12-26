@@ -643,6 +643,16 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
   const [formFeatured, setFormFeatured] = useState(false);
   const [formError, setFormError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [isSubmittingForm, setIsSubmittingForm] = useState(false);
+
+  const closeFormModal = () => {
+    setShowFormModal(false);
+    setEditingId(null);
+    setFormError('');
+    setCaptureNotice(null);
+    setHtmlUploadNotice(null);
+    setIsSubmittingForm(false);
+  };
 
   // Auto-capture cover state
   const [isCapturingCover, setIsCapturingCover] = useState(false);
@@ -1265,117 +1275,141 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
       (formInstansi === PILIHAN_LAINNYA ? formInstansiCustom.trim() : formInstansi.trim()) || undefined;
     const combinedDetail = [kelasFinal, mapelFinal, instansiFinal].filter(Boolean).join(' • ');
 
-    // Best-effort silent auto-capture when admin leaves cover empty
-    let coverFinal = formCoverUrl.trim();
-    if (!coverFinal) {
-      if (resolved.thumbnailUrl) {
-        coverFinal = resolved.thumbnailUrl;
-      } else if (resolved.kind === 'pdf') {
-        coverFinal = (await getPdfFirstPageCover(resolved.directUrl).catch(() => null)) || '';
+    setIsSubmittingForm(true);
+    try {
+      // Best-effort silent auto-capture when admin leaves cover empty (capped at 2.5s so modal never hangs)
+      let coverFinal = formCoverUrl.trim();
+      if (!coverFinal) {
+        if (resolved.thumbnailUrl) {
+          coverFinal = resolved.thumbnailUrl;
+        } else if (resolved.kind === 'pdf') {
+          coverFinal =
+            (await Promise.race<string | null>([
+              getPdfFirstPageCover(resolved.directUrl).catch(() => null),
+              new Promise<null>((r) => setTimeout(() => r(null), 2500)),
+            ])) || '';
+        }
       }
-    }
-    // Compress large base64 covers so localStorage, server, and Cloud Firestore never hit size limits
-    if (coverFinal.startsWith('data:image/') && coverFinal.length > 45_000) {
-      try {
-        coverFinal = await new Promise<string>((resolve) => {
-          const img = new Image();
-          img.onload = () => {
-            const maxW = 540;
-            const scale = img.width > maxW ? maxW / img.width : 1;
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.max(1, Math.round(img.width * scale));
-            canvas.height = Math.max(1, Math.round(img.height * scale));
-            const ctx = canvas.getContext('2d');
-            if (!ctx) return resolve(coverFinal);
-            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-            resolve(canvas.toDataURL('image/jpeg', 0.72));
-          };
-          img.onerror = () => resolve(coverFinal);
-          img.src = coverFinal;
-        });
-      } catch {}
-    }
+      // Compress large base64 covers so localStorage, server, and Cloud Firestore never hit size limits (with timeout guard)
+      if (coverFinal.startsWith('data:image/') && coverFinal.length > 45_000) {
+        try {
+          coverFinal = await Promise.race<string>([
+            new Promise<string>((resolve) => {
+              const img = new Image();
+              img.onload = () => {
+                try {
+                  const maxW = 540;
+                  const scale = img.width > maxW ? maxW / img.width : 1;
+                  const canvas = document.createElement('canvas');
+                  canvas.width = Math.max(1, Math.round(img.width * scale));
+                  canvas.height = Math.max(1, Math.round(img.height * scale));
+                  const ctx = canvas.getContext('2d');
+                  if (!ctx) return resolve(coverFinal);
+                  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                  resolve(canvas.toDataURL('image/jpeg', 0.72));
+                } catch {
+                  resolve(coverFinal);
+                }
+              };
+              img.onerror = () => resolve(coverFinal);
+              img.src = coverFinal;
+            }),
+            new Promise<string>((resolve) => setTimeout(() => resolve(coverFinal), 2000)),
+          ]);
+        } catch {}
+      }
 
-    const finalAspect =
-      formAspectRatio && formAspectRatio !== 'auto'
-        ? formAspectRatio
-        : resolved.detectedAspectRatio || undefined;
-    const finalWidth = formVideoWidth || resolved.detectedWidth;
-    const finalHeight = formVideoHeight || resolved.detectedHeight;
+      const finalAspect =
+        formAspectRatio && formAspectRatio !== 'auto'
+          ? formAspectRatio
+          : resolved.detectedAspectRatio || undefined;
+      const finalWidth = formVideoWidth || resolved.detectedWidth;
+      const finalHeight = formVideoHeight || resolved.detectedHeight;
 
-    const now = new Date().toISOString();
+      const now = new Date().toISOString();
 
-    if (editingId) {
-      const nextList = allItems.map((it) =>
-        it.id === editingId
-          ? {
-              ...it,
-              judul: formJudul.trim(),
-              penulis: formPenulis.trim(),
-              peranPenulis: formPeran,
-              peranPenulisLabel: peranLabelFinal,
-              kelas: kelasFinal,
-              mataPelajaran: mapelFinal,
-              instansi: instansiFinal,
-              namaPembimbing: pembimbingFinal,
-              kelasAtauMapel: combinedDetail,
-              tipeMedia: formTipeMedia,
-              kategori: kategoriFinal,
-              mediaUrl: formMediaUrl.trim(),
-              coverUrl: coverFinal || undefined,
-              aspectRatio: finalAspect,
-              videoWidth: finalWidth,
-              videoHeight: finalHeight,
-              tahun: tahunFinal,
-              deskripsi: formDeskripsi.trim(),
-              featured: formFeatured,
-              updatedAt: now,
-            }
-          : it
+      if (editingId) {
+        const targetId = editingId;
+        const savedJudul = formJudul.trim();
+        const updatedFields: Partial<KaryaSiswaGuru> = {
+          judul: savedJudul,
+          penulis: formPenulis.trim(),
+          peranPenulis: formPeran,
+          peranPenulisLabel: peranLabelFinal,
+          kelas: kelasFinal,
+          mataPelajaran: mapelFinal,
+          instansi: instansiFinal,
+          namaPembimbing: pembimbingFinal,
+          kelasAtauMapel: combinedDetail,
+          tipeMedia: formTipeMedia,
+          kategori: kategoriFinal,
+          mediaUrl: formMediaUrl.trim(),
+          coverUrl: coverFinal || undefined,
+          aspectRatio: finalAspect,
+          videoWidth: finalWidth,
+          videoHeight: finalHeight,
+          tahun: tahunFinal,
+          deskripsi: formDeskripsi.trim(),
+          featured: formFeatured,
+          updatedAt: now,
+        };
+        const nextList = allItems.map((it) =>
+          it.id === targetId ? { ...it, ...updatedFields } : it
+        );
+        if (activeItem?.id === targetId) {
+          setActiveItem((prev) => (prev ? { ...prev, ...updatedFields } : prev));
+        }
+        if (infoItem?.id === targetId) {
+          setInfoItem((prev) => (prev ? { ...prev, ...updatedFields } : prev));
+        }
+        closeFormModal();
+        await persistList(nextList, `Karya "${savedJudul}" berhasil diperbarui.`);
+        return;
+      }
+
+      const shouldAutoPublish = isAdminRole || settings?.karyaAutoPublish === true;
+      const newItem: KaryaSiswaGuru = {
+        id: `KARYA-${Date.now()}`,
+        judul: formJudul.trim(),
+        penulis: formPenulis.trim(),
+        peranPenulis: formPeran,
+        peranPenulisLabel: peranLabelFinal,
+        kelas: kelasFinal,
+        mataPelajaran: mapelFinal,
+        instansi: instansiFinal,
+        namaPembimbing: pembimbingFinal,
+        kelasAtauMapel: combinedDetail,
+        tipeMedia: formTipeMedia,
+        kategori: kategoriFinal,
+        mediaUrl: formMediaUrl.trim(),
+        coverUrl: coverFinal || undefined,
+        aspectRatio: finalAspect,
+        videoWidth: finalWidth,
+        videoHeight: finalHeight,
+        tahun: tahunFinal,
+        deskripsi: formDeskripsi.trim(),
+        status: shouldAutoPublish ? 'TERBIT' : 'MENUNGGU',
+        featured: isAdminRole ? formFeatured : false,
+        views: 0,
+        createdAt: now,
+        updatedAt: now,
+        createdBy: currentUser?.nama || formPenulis.trim(),
+        createdByUserId: currentUser?.id,
+      };
+
+      const nextList = [newItem, ...allItems];
+      closeFormModal();
+      await persistList(
+        nextList,
+        shouldAutoPublish
+          ? `Karya "${newItem.judul}" berhasil diterbitkan di Galeri Karya Siswa & Guru.`
+          : `Karya "${newItem.judul}" berhasil dikirim dan menunggu persetujuan Admin sebelum tayang.`
       );
-      setShowFormModal(false);
-      await persistList(nextList, `Karya "${formJudul.trim()}" berhasil diperbarui.`);
-      return;
+    } catch (err: any) {
+      setFormError(err?.message || 'Gagal menyimpan karya. Silakan periksa data lalu coba lagi.');
+    } finally {
+      setIsSubmittingForm(false);
     }
-
-    const shouldAutoPublish = isAdminRole || settings?.karyaAutoPublish === true;
-    const newItem: KaryaSiswaGuru = {
-      id: `KARYA-${Date.now()}`,
-      judul: formJudul.trim(),
-      penulis: formPenulis.trim(),
-      peranPenulis: formPeran,
-      peranPenulisLabel: peranLabelFinal,
-      kelas: kelasFinal,
-      mataPelajaran: mapelFinal,
-      instansi: instansiFinal,
-      namaPembimbing: pembimbingFinal,
-      kelasAtauMapel: combinedDetail,
-      tipeMedia: formTipeMedia,
-      kategori: kategoriFinal,
-      mediaUrl: formMediaUrl.trim(),
-      coverUrl: coverFinal || undefined,
-      aspectRatio: finalAspect,
-      videoWidth: finalWidth,
-      videoHeight: finalHeight,
-      tahun: tahunFinal,
-      deskripsi: formDeskripsi.trim(),
-      status: shouldAutoPublish ? 'TERBIT' : 'MENUNGGU',
-      featured: isAdminRole ? formFeatured : false,
-      views: 0,
-      createdAt: now,
-      updatedAt: now,
-      createdBy: currentUser?.nama || formPenulis.trim(),
-      createdByUserId: currentUser?.id,
-    };
-
-    const nextList = [newItem, ...allItems];
-    setShowFormModal(false);
-    await persistList(
-      nextList,
-      shouldAutoPublish
-        ? `Karya "${newItem.judul}" berhasil diterbitkan di Galeri Karya Siswa & Guru.`
-        : `Karya "${newItem.judul}" berhasil dikirim dan menunggu persetujuan Admin sebelum tayang.`
-    );
   };
 
   const handleOpenItem = (item: KaryaSiswaGuru) => {
@@ -1389,22 +1423,27 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
       );
       try {
         db.updateSettings({
-          ...settings,
           karyaSiswaGuru: nextList,
-          _settingsUpdatedAt: Date.now(),
         });
       } catch {}
     }
   };
 
   useEffect(() => {
-    if (!activeItem) return;
+    if (!activeItem && !showFormModal && !infoItem) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setActiveItem(null);
+      if (e.key !== 'Escape') return;
+      if (showFormModal) {
+        closeFormModal();
+      } else if (activeItem) {
+        setActiveItem(null);
+      } else if (infoItem) {
+        setInfoItem(null);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeItem]);
+  }, [activeItem, showFormModal, infoItem]);
 
   const handleToggleStatus = async (item: KaryaSiswaGuru) => {
     if (!isAdmin) return;
@@ -2692,7 +2731,7 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
       {(editingId ? isAdmin : canSubmit) && showFormModal && (
         <div
           className="fixed inset-0 z-[95] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
-          onClick={() => setShowFormModal(false)}
+          onClick={closeFormModal}
         >
           <div
             className="bg-white w-full max-w-2xl max-h-[92dvh] rounded-3xl shadow-2xl overflow-hidden flex flex-col"
@@ -2709,7 +2748,9 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setShowFormModal(false)}
+                onClick={closeFormModal}
+                aria-label="Tutup"
+                title="Tutup"
                 className="p-2 rounded-xl hover:bg-slate-200 text-slate-700 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -3219,20 +3260,27 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
                 </div>
               )}
 
+              {formError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 font-bold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{formError}</span>
+                </div>
+              )}
+
               <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setShowFormModal(false)}
+                  onClick={closeFormModal}
                   className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-bold cursor-pointer hover:bg-slate-50"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  disabled={isSaving}
+                  disabled={isSaving || isSubmittingForm}
                   className="px-5 py-2.5 rounded-xl bg-[#0F2A56] hover:bg-blue-800 disabled:bg-slate-400 text-white font-black shadow-sm cursor-pointer"
                 >
-                  {isSaving
+                  {isSaving || isSubmittingForm
                     ? 'Menyimpan...'
                     : editingId
                     ? 'Simpan Perubahan'

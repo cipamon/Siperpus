@@ -357,20 +357,27 @@ export function resolveKaryaMedia(
     };
   }
 
-  // 8. Canva / FlipHTML5 / Heyzine / Other iframe-friendly embed URLs
+  // 8. Canva / FlipHTML5 / AnyFlip / Heyzine / PubHTML5 / Flipsnack / Issuu / Calaméo / Yumpu / Other iframe-friendly embed URLs
   if (
     host.includes('canva.com') ||
     host.includes('fliphtml5.com') ||
     host.includes('heyzine.com') ||
     host.includes('issuu.com') ||
     host.includes('anyflip.com') ||
+    host.includes('pubhtml5.com') ||
+    host.includes('flipsnack.com') ||
+    host.includes('calameo.com') ||
+    host.includes('yumpu.com') ||
+    host.includes('flipbuilder.com') ||
+    host.includes('flippingbook.com') ||
+    host.includes('bookcreator.com') ||
     host.includes('padlet.com') ||
     host.includes('scribd.com') ||
     mediaType === 'VIDEO_EMBED'
   ) {
     return {
       kind: 'iframe',
-      embedUrl: url,
+      embedUrl: isFlipbookUrl(url) ? normalizeFlipbookEmbedUrl(url) : url,
       directUrl: url,
       providerLabel: host,
       detectedWidth: iframeDims.width,
@@ -389,4 +396,105 @@ export function resolveKaryaMedia(
     detectedHeight: iframeDims.height,
     detectedAspectRatio: iframeRatio,
   };
+}
+
+const FLIPBOOK_HOST_PATTERNS = [
+  'fliphtml5.com',
+  'anyflip.com',
+  'heyzine.com',
+  'pubhtml5.com',
+  'flipsnack.com',
+  'issuu.com',
+  'calameo.com',
+  'yumpu.com',
+  'flipbuilder.com',
+  'flippingbook.com',
+  'bookcreator.com',
+  'canva.com',
+  'padlet.com',
+  'scribd.com',
+];
+
+export function isFlipbookUrl(rawInput?: string | null): boolean {
+  if (!rawInput || !String(rawInput).trim()) return false;
+  const trimmed = String(rawInput).trim();
+  const extracted = extractAndValidateEmbedUrl(trimmed);
+  const candidate = extracted.valid && extracted.url ? extracted.url : trimmed;
+
+  try {
+    const parsed = new URL(candidate);
+    const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+    const pathAndQuery = `${parsed.pathname}${parsed.search}`.toLowerCase();
+    if (FLIPBOOK_HOST_PATTERNS.some((p) => host === p || host.endsWith(`.${p}`))) {
+      // Skip Canva edit URLs only when clearly not share/view? No, allow view/watch/embed/design
+      if (host.includes('canva.com') && !pathAndQuery.includes('/design/')) {
+        return false;
+      }
+      return true;
+    }
+    if (/\/(flipbook|flip-book|flip)\b/i.test(pathAndQuery)) {
+      return true;
+    }
+  } catch {
+    if (/<iframe/i.test(trimmed)) {
+      const lower = trimmed.toLowerCase();
+      return FLIPBOOK_HOST_PATTERNS.some((p) => lower.includes(p)) || lower.includes('flipbook');
+    }
+  }
+  return false;
+}
+
+export function normalizeFlipbookEmbedUrl(rawInput?: string | null): string {
+  if (!rawInput || !String(rawInput).trim()) return '';
+  const trimmed = String(rawInput).trim();
+  const extracted = extractAndValidateEmbedUrl(trimmed);
+  let url = (extracted.valid && extracted.url ? extracted.url : trimmed).trim();
+
+  if (url.startsWith('//')) {
+    url = `https:${url}`;
+  }
+
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+
+    // Calaméo: https://www.calameo.com/books/<id> -> https://v.calameo.com/?bkcode=<id>
+    if (host.includes('calameo.com') && !host.startsWith('v.')) {
+      const m = parsed.pathname.match(/\/(?:books|read)\/([a-zA-Z0-9]+)/i);
+      if (m && m[1]) {
+        return `https://v.calameo.com/?bkcode=${encodeURIComponent(m[1])}`;
+      }
+    }
+
+    // Yumpu: https://www.yumpu.com/en/document/read/<id>/... -> https://www.yumpu.com/en/embed/view/<id>
+    if (host.includes('yumpu.com') && !parsed.pathname.includes('/embed/')) {
+      const m = parsed.pathname.match(/\/document\/(?:read|view)\/(\d+)/i);
+      if (m && m[1]) {
+        return `https://www.yumpu.com/en/embed/view/${m[1]}`;
+      }
+    }
+
+    // Canva: ensure ?embed on /design/.../view links for clean borderless presentation
+    if (host.includes('canva.com') && parsed.pathname.includes('/design/')) {
+      if (!parsed.searchParams.has('embed')) {
+        if (/\/edit\/?$/i.test(parsed.pathname)) {
+          parsed.pathname = parsed.pathname.replace(/\/edit\/?$/i, '/view');
+        }
+        parsed.searchParams.set('embed', '');
+        return parsed.toString().replace(/embed=$/, 'embed');
+      }
+    }
+
+    // Issuu: preserve e.issuu.com/embed.html, otherwise pass embed mode
+    if (host === 'issuu.com' && /\/docs\//i.test(parsed.pathname)) {
+      if (!parsed.searchParams.has('mode')) {
+        parsed.searchParams.set('mode', 'embed');
+      }
+      return parsed.toString();
+    }
+
+    return parsed.toString();
+  } catch {
+    return url;
+  }
 }

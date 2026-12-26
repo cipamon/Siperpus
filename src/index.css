@@ -261,6 +261,30 @@
   animation-play-state: paused;
 }
 
+@keyframes marquee-seamless {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+.animate-marquee-seamless {
+  display: flex;
+  width: max-content;
+  white-space: nowrap;
+  animation: marquee-seamless 32s linear infinite;
+  will-change: transform;
+}
+
+.animate-marquee-seamless:hover,
+.group\/ticker:hover .animate-marquee-seamless {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-marquee-seamless {
+    animation: none;
+  }
+}
+
 @keyframes catalogSlideFromRight {
   0% {
     opacity: 0;

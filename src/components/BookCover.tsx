@@ -587,6 +587,11 @@ export const BookCover: React.FC<BookCoverProps> = ({
   const imgRef = React.useRef<HTMLImageElement | null>(null);
   const failedNotifiedRef = React.useRef<string | null>(null);
 
+  // Clear previously rendered PDF Page-1 cover when the component receives a different book PDF
+  useEffect(() => {
+    setRenderedPdfCover(null);
+  }, [pdfUrl]);
+
   // Observe visibility so heavy PDF cover extraction only triggers for cards near/in viewport
   useEffect(() => {
     const el = containerRef.current;
@@ -620,11 +625,14 @@ export const BookCover: React.FC<BookCoverProps> = ({
     const isUnverifiedOpenLibIsbn =
       trimmed.includes('covers.openlibrary.org/b/isbn/') && !trimmed.includes('default=false');
     if (trimmed && !trimmed.startsWith('data:image/svg+xml') && !isUnverifiedOpenLibIsbn) {
-      const driveId = extractGoogleDriveId(trimmed);
-      if (driveId) {
-        list.push(getGoogleDriveThumbnailUrl(driveId));
-        list.push(getGoogleDriveAlternateThumbnailUrl(driveId));
-      } else if (trimmed.includes('books.google.com/books/content')) {
+      if (trimmed.startsWith('/api/sibi/')) {
+        list.push(trimmed);
+      } else {
+        const driveId = extractGoogleDriveId(trimmed);
+        if (driveId) {
+          list.push(getGoogleDriveThumbnailUrl(driveId));
+          list.push(getGoogleDriveAlternateThumbnailUrl(driveId));
+        } else if (trimmed.includes('books.google.com/books/content')) {
         const cleanHttps = trimmed.replace(/^http:\/\//i, 'https://').replace(/&edge=curl/gi, '');
         if (/&zoom=1(\b|&|$)/i.test(cleanHttps)) {
           list.push(cleanHttps.replace(/&zoom=1/i, '&zoom=2'));
@@ -644,6 +652,7 @@ export const BookCover: React.FC<BookCoverProps> = ({
         list.push(trimmed);
       } else {
         list.push(trimmed);
+      }
       }
     }
 
@@ -665,9 +674,9 @@ export const BookCover: React.FC<BookCoverProps> = ({
       }
     }
 
-    // If dynamically rendered from PDF.js
+    // If dynamically rendered from PDF.js, prioritize it ahead of any fake SVG placeholder
     if (renderedPdfCover && !list.includes(renderedPdfCover)) {
-      list.push(renderedPdfCover);
+      list.unshift(renderedPdfCover);
     }
 
     // If explicit cover was an SVG data URL and nothing else was found
@@ -727,7 +736,11 @@ export const BookCover: React.FC<BookCoverProps> = ({
 
   useEffect(() => {
     let isMounted = true;
-    const needsPdfFallback = candidateUrls.length === 0 || candidateIndex >= candidateUrls.length;
+    const onlySvgLeft =
+      candidateUrls.length > 0 &&
+      candidateUrls.slice(candidateIndex).every((u) => u.startsWith('data:image/svg+xml'));
+    const needsPdfFallback =
+      candidateUrls.length === 0 || candidateIndex >= candidateUrls.length || onlySvgLeft;
     if (isNearViewport && willAttemptPdfRender && needsPdfFallback && pdfUrl) {
       getPdfFirstPageCover(pdfUrl).then((page1DataUrl) => {
         if (isMounted && page1DataUrl) {

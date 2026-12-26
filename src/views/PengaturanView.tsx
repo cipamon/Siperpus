@@ -51,6 +51,7 @@ import { exportToExcel, SheetExportData } from '../utils/exportImport';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { BukuTamuModeConfigCard } from '../components/BukuTamuModeConfigCard';
 import { PortalVisibilityConfigCard } from '../components/PortalVisibilityConfigCard';
+import { PortalContentEditorPanel } from '../components/PortalContentEditorPanel';
 import {
   SocialBrandLogo,
   SOCIAL_PLATFORM_LIST,
@@ -115,6 +116,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
     portalMenuVisibility: dbState.settings.portalMenuVisibility ?? {},
     portalHeroCardVisibility: dbState.settings.portalHeroCardVisibility ?? {},
     publikHeroBadge: dbState.settings.publikHeroBadge ?? '',
+    publikTampilkanHeroBadge: dbState.settings.publikTampilkanHeroBadge ?? true,
     publikHeroJudul: dbState.settings.publikHeroJudul ?? 'Literasi Unggul',
     publikHeroSubjudul: dbState.settings.publikHeroSubjudul ?? 'untuk Masa Depan Cerah',
     publikHeroDeskripsi: dbState.settings.publikHeroDeskripsi ?? 'Temukan ribuan koleksi buku pelajaran, ensiklopedia referensi, karya sastra, serta layanan mandiri peminjaman dan perpanjangan bagi seluruh warga sekolah.',
@@ -254,6 +256,52 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
     settingsDiffs: { key: string; currentVal: string; incomingVal: string }[];
   } | null>(null);
   const lastAppliedTimestampRef = React.useRef<number>(Number(dbState.settings?._settingsUpdatedAt || 0));
+  const lastAppliedPortalRevRef = React.useRef<number>(Number(dbState.settings?.publikContentRevision || 0));
+
+  useEffect(() => {
+    const incomingRev = Number(dbState.settings?.publikContentRevision || 0);
+    if (incomingRev <= lastAppliedPortalRevRef.current) return;
+    lastAppliedPortalRevRef.current = incomingRev;
+    setFormSettings((prev) => ({
+      ...prev,
+      namaPerpustakaan: dbState.settings.namaPerpustakaan,
+      tagline: dbState.settings.tagline,
+      webLogoUrl: dbState.settings.webLogoUrl,
+      publikPengumumanRunning: dbState.settings.publikPengumumanRunning,
+      publikTampilkanRunningText: dbState.settings.publikTampilkanRunningText,
+      publikHeroBadge: dbState.settings.publikHeroBadge,
+      publikTampilkanHeroBadge: dbState.settings.publikTampilkanHeroBadge,
+      publikHeroJudul: dbState.settings.publikHeroJudul,
+      publikHeroSubjudul: dbState.settings.publikHeroSubjudul,
+      publikHeroDeskripsi: dbState.settings.publikHeroDeskripsi,
+      publikHeroCaption: dbState.settings.publikHeroCaption,
+      publikHeroBgUrl: dbState.settings.publikHeroBgUrl,
+      publikHeroBgPosition: dbState.settings.publikHeroBgPosition,
+      publikHeroOverlay: dbState.settings.publikHeroOverlay,
+      publikHeroShowSearch: dbState.settings.publikHeroShowSearch,
+      publikHeroCtaUtamaLabel: dbState.settings.publikHeroCtaUtamaLabel,
+      publikHeroCtaKeduaLabel: dbState.settings.publikHeroCtaKeduaLabel,
+      publikHeroFormat: dbState.settings.publikHeroFormat,
+      publikAboutImgUrl: dbState.settings.publikAboutImgUrl,
+      publikAboutEyebrow: dbState.settings.publikAboutEyebrow,
+      publikAboutJudul: dbState.settings.publikAboutJudul,
+      publikAboutSubjudul: dbState.settings.publikAboutSubjudul,
+      publikAboutDeskripsi: dbState.settings.publikAboutDeskripsi,
+      publikJamLayanan: dbState.settings.publikJamLayanan,
+      publikJamLayananDetail: dbState.settings.publikJamLayananDetail,
+      publikSambutan: dbState.settings.publikSambutan,
+      publikWhatsappHelpdesk: dbState.settings.publikWhatsappHelpdesk,
+      publikTelepon: dbState.settings.publikTelepon,
+      publikInstagram: dbState.settings.publikInstagram,
+      portalMenuVisibility: dbState.settings.portalMenuVisibility,
+      portalHeroCardVisibility: dbState.settings.portalHeroCardVisibility,
+      publikIsPublished: dbState.settings.publikIsPublished,
+      publikContentRevision: dbState.settings.publikContentRevision,
+      publikContentUpdatedAt: dbState.settings.publikContentUpdatedAt,
+      publikContentUpdatedBy: dbState.settings.publikContentUpdatedBy,
+      portalContentEditorUserIds: dbState.settings.portalContentEditorUserIds,
+    }));
+  }, [dbState.settings?.publikContentRevision, dbState.settings]);
 
   const [firestoreStatus, setFirestoreStatus] = useState(() => db.getFirestoreSyncStatus());
   const [isManualFirestoreSaving, setIsManualFirestoreSaving] = useState(false);
@@ -624,8 +672,31 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
     setIsSaving(true);
     setSaveError('');
     try {
-      const saved = await db.updateSettings(formSettings);
+      const liveSettings = db.getState().settings;
+      const livePortalRev = Number(liveSettings?.publikContentRevision || 0);
+      const mergedToSave: Partial<Settings> = {
+        ...formSettings,
+        ...(livePortalRev >= lastAppliedPortalRevRef.current
+          ? {
+              publikHeroFormat: liveSettings.publikHeroFormat,
+              publikAboutEyebrow: liveSettings.publikAboutEyebrow,
+              publikAboutJudul: liveSettings.publikAboutJudul,
+              publikAboutSubjudul: liveSettings.publikAboutSubjudul,
+              publikAboutDeskripsi: liveSettings.publikAboutDeskripsi,
+              publikIsPublished: liveSettings.publikIsPublished,
+              publikContentRevision: liveSettings.publikContentRevision,
+              publikContentUpdatedAt: liveSettings.publikContentUpdatedAt,
+              publikContentUpdatedBy: liveSettings.publikContentUpdatedBy,
+              portalContentEditorUserIds: liveSettings.portalContentEditorUserIds,
+            }
+          : {}),
+        ...(Array.isArray(liveSettings?.karyaSiswaGuru) && liveSettings.karyaSiswaGuru.length > 0
+          ? { karyaSiswaGuru: liveSettings.karyaSiswaGuru }
+          : {}),
+      };
+      const saved = await db.updateSettings(mergedToSave);
       lastAppliedTimestampRef.current = Number(saved._settingsUpdatedAt || Date.now());
+      lastAppliedPortalRevRef.current = Number(saved.publikContentRevision || 0);
       setFormSettings(saved);
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 5000);
@@ -2322,6 +2393,14 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             </div>
           </div>
 
+          {/* EDITOR KONTEN TERINTEGRASI (SINKRONISASI DUA ARAH DRAFT <-> PUBLIK) */}
+          <PortalContentEditorPanel
+            mode="draft"
+            settings={dbState.settings}
+            currentUser={dbState.currentUser}
+            users={dbState.users}
+          />
+
           {/* UPLOAD LOGO UTAMA WEB */}
           <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-4">
             <div className="flex items-center justify-between">
@@ -2449,6 +2528,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                     setFormSettings((prev) => ({
                       ...prev,
                       publikHeroBadge: '',
+                      publikTampilkanHeroBadge: true,
                       publikHeroJudul: 'Literasi Unggul',
                       publikHeroSubjudul: 'untuk Masa Depan Cerah',
                       publikHeroDeskripsi:
@@ -2472,15 +2552,31 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
 
               <div className="space-y-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Teks Lencana Sambutan Atas (Opsional)
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block font-semibold text-slate-700">
+                      Teks Lencana Sambutan Atas (Opsional)
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={formSettings.publikTampilkanHeroBadge !== false}
+                        onChange={(e) =>
+                          setFormSettings({ ...formSettings, publikTampilkanHeroBadge: e.target.checked })
+                        }
+                        className="w-3.5 h-3.5 accent-blue-600 rounded"
+                      />
+                      <span>
+                        {formSettings.publikTampilkanHeroBadge !== false ? 'Tampilkan' : 'Disembunyikan'}
+                      </span>
+                    </label>
+                  </div>
                   <input
                     type="text"
                     value={formSettings.publikHeroBadge || ''}
+                    disabled={formSettings.publikTampilkanHeroBadge === false}
                     onChange={(e) => setFormSettings({ ...formSettings, publikHeroBadge: e.target.value })}
                     placeholder={`Otomatis: Selamat Datang di ${formSettings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}`}
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
 
@@ -3179,12 +3275,14 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
                   )}
                   <div className={`absolute inset-0 ${previewOverlayClass}`} />
                   <div className="relative z-10 max-w-md space-y-2.5 text-left">
-                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/12 border border-white/20 text-[10px] font-semibold text-blue-50">
-                      <span>
-                        {(formSettings.publikHeroBadge || '').trim() ||
-                          `Selamat Datang di ${formSettings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}`}
-                      </span>
-                    </div>
+                    {formSettings.publikTampilkanHeroBadge !== false && (
+                      <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/12 border border-white/20 text-[10px] font-semibold text-blue-50">
+                        <span>
+                          {(formSettings.publikHeroBadge || '').trim() ||
+                            `Selamat Datang di ${formSettings.namaPerpustakaan || 'Perpustakaan SMA Negeri 1 Kudus'}`}
+                        </span>
+                      </div>
+                    )}
                     <h4 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight leading-tight">
                       {(formSettings.publikHeroJudul || '').trim() || 'Literasi Unggul'}
                       {(formSettings.publikHeroSubjudul ?? '').trim() && (

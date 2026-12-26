@@ -10,7 +10,8 @@ export type SystemPermission =
   | 'reserve_books'       // Book reservation: reserve books when all copies are borrowed
   | 'view_own_loans'      // Self-service: view own active loans, loan history, and extensions
   | 'manage_visits'       // Visitor presence: kiosk check-in & daily visitor view
-  | 'admin_kunjungan';    // Administrative visit management: edit, delete, bulk delete, import visits (Admin only)
+  | 'admin_kunjungan'     // Administrative visit management: edit, delete, bulk delete, import visits (Admin only)
+  | 'manage_portal_content'; // Edit & publish Portal Publik / Draft content (Admin or allowlisted editors)
 
 export interface PermissionDefinition {
   id: SystemPermission;
@@ -100,6 +101,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, SystemPermission[]> = {
     'view_own_loans',
     'manage_visits',
     'admin_kunjungan',
+    'manage_portal_content',
   ],
   PETUGAS: [
     'book_management',
@@ -228,6 +230,24 @@ export function hasPermission(role: UserRole | undefined, permission: SystemPerm
   if (!role) return false;
   const permissions = ROLE_PERMISSIONS[role] || [];
   return permissions.includes(permission);
+}
+
+/**
+ * Checks whether a user is authorized to edit Draft & Public Portal content.
+ * Strictly allows ADMIN or user IDs explicitly granted by Admin in settings.portalContentEditorUserIds.
+ */
+export function canEditPortalContent(
+  user: { id?: string; role?: UserRole } | null | undefined,
+  allowlistUserIds?: string[]
+): boolean {
+  if (!user) return false;
+  if (user.role === 'ADMIN' || hasPermission(user.role, 'manage_portal_content')) {
+    return true;
+  }
+  if (user.id && Array.isArray(allowlistUserIds) && allowlistUserIds.includes(user.id)) {
+    return true;
+  }
+  return false;
 }
 
 export function getRoleShortLabel(role: UserRole | undefined): string {

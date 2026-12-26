@@ -141,7 +141,7 @@
       "properties": {
         "shardId": {
           "type": "string",
-          "description": "Shard identifier (catalog, exemplars, members, users_data, circulation, visits, settings, settings_assets).",
+          "description": "Shard identifier (catalog, exemplars, members, users_data, circulation, visits, settings, settings_assets, karya_data, portal_content).",
           "minLength": 1,
           "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_\\-]+$"

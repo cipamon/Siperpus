@@ -230,12 +230,68 @@ function truncateStr(val: string | undefined | null, maxLen: number, fallback = 
   return trimmed.slice(0, maxLen);
 }
 
+let activeGoogleSignInPromise: Promise<FirebaseUser> | null = null;
+let googleSignInCooldownUntil = 0;
+
+if (typeof window !== 'undefined' && !(window as any).__siperpusAuthAssertionGuarded) {
+  (window as any).__siperpusAuthAssertionGuarded = true;
+  window.addEventListener('unhandledrejection', (event) => {
+    const msg =
+      event?.reason instanceof Error
+        ? event.reason.message
+        : String(event?.reason || '');
+    if (
+      msg.includes('INTERNAL ASSERTION FAILED: Pending promise was never set') &&
+      (event?.reason?.stack?.includes('onAuthEvent') || msg.includes('Pending promise'))
+    ) {
+      event.preventDefault();
+    }
+  });
+}
+
+function normalizeGoogleAuthError(err: unknown): Error {
+  const code = String((err as any)?.code || '');
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+  if (code === 'auth/popup-closed-by-user') {
+    return new Error('Jendela login Google ditutup sebelum selesai.');
+  }
+  if (code === 'auth/cancelled-popup-request') {
+    return new Error('Permintaan login Google dibatalkan karena ada proses login lain yang sedang aktif.');
+  }
+  if (code === 'auth/popup-blocked') {
+    return new Error('Popup login Google diblokir oleh browser. Izinkan popup lalu coba lagi.');
+  }
+  if (rawMsg.includes('INTERNAL ASSERTION FAILED: Pending promise was never set')) {
+    return new Error('Koneksi jendela login Google terputus. Tutup popup lama lalu klik Hubungkan Cloud sekali lagi.');
+  }
+  return err instanceof Error ? err : new Error(rawMsg || 'Gagal masuk dengan Google.');
+}
+
 export async function signInWithGoogle(): Promise<FirebaseUser> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+  if (activeGoogleSignInPromise) {
+    return activeGoogleSignInPromise;
+  }
+  if (Date.now() < googleSignInCooldownUntil) {
+    throw new Error('Harap tunggu sebentar sebelum membuka jendela login Google kembali.');
+  }
+
+  activeGoogleSignInPromise = (async () => {
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      return result.user;
+    } catch (err) {
+      googleSignInCooldownUntil = Date.now() + 800;
+      throw normalizeGoogleAuthError(err);
+    } finally {
+      activeGoogleSignInPromise = null;
+    }
+  })();
+
+  return activeGoogleSignInPromise;
 }
 
 export async function signOutGoogle(): Promise<void> {
+  activeGoogleSignInPromise = null;
   await firebaseSignOut(auth);
 }
 
@@ -371,7 +427,8 @@ export type LibraryShardId =
   | 'visits'
   | 'settings'
   | 'settings_assets'
-  | 'karya_data';
+  | 'karya_data'
+  | 'portal_content';
 
 export const ALL_LIBRARY_SHARD_IDS: LibraryShardId[] = [
   'catalog',
@@ -383,6 +440,7 @@ export const ALL_LIBRARY_SHARD_IDS: LibraryShardId[] = [
   'settings',
   'settings_assets',
   'karya_data',
+  'portal_content',
 ];
 
 const MAX_FIRESTORE_SHARD_BYTES = 920_000;
@@ -477,6 +535,30 @@ export async function saveKaryaHtmlBackupToFirestore(
     fileName: String(fileName || 'index.html').slice(0, 120),
     htmlContent,
   });
+}
+
+/**
+ * Checks whether an uploaded HTML karya file already has a backup shard in Cloud Firestore (metadata-only).
+ */
+export async function doesKaryaHtmlBackupExist(htmlId: string): Promise<boolean> {
+  if (isFirestoreQuotaExhausted) return true;
+  const cleanId = sanitizeId(htmlId, 48);
+  if (!cleanId) return true;
+  const shardId = sanitizeId(`karya_html_${cleanId}`, 64);
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseConfig.projectId
+    )}/databases/${encodeURIComponent(
+      firebaseConfig.firestoreDatabaseId
+    )}/documents/library_shards/${encodeURIComponent(
+      shardId
+    )}?mask.fieldPaths=version&key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    const res = await fetch(url);
+    if (res.status === 404) return false;
+    return res.ok;
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -634,6 +716,7 @@ export async function inspectFirestoreShards(): Promise<FirestoreShardInspection
     { id: 'settings', label: 'Pengaturan Sistem & Portal Publik' },
     { id: 'settings_assets', label: 'Aset Logo, Stempel & Gambar Pengaturan' },
     { id: 'karya_data', label: 'Galeri Karya Siswa & Guru' },
+    { id: 'portal_content', label: 'Konten Portal Publik & Draft (2 Arah)' },
   ];
 
   return Promise.all(

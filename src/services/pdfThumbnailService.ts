@@ -12,6 +12,8 @@
  * 4. Persistent thumbnail cache in memory + localStorage (up to 120 lightweight JPEG covers).
  */
 
+import { isFlipbookUrl } from '../utils/karyaEmbedHelper';
+
 const CACHE_KEY = 'smasa_pdf_page1_thumbs_v2';
 const MAX_MEMORY_THUMBS = 80;
 const memoryCache = new Map<string, string>();
@@ -162,8 +164,11 @@ export function prewarmPdfUrl(pdfUrl?: string | null, title = 'EBook'): void {
   const cleanUrl = pdfUrl.trim();
   if (
     cleanUrl.endsWith('.html') ||
+    cleanUrl.endsWith('.epub') ||
+    cleanUrl.endsWith('.mobi') ||
     cleanUrl.includes('/view/subjects/') ||
-    cleanUrl.includes('ebooksunnah.com')
+    cleanUrl.includes('ebooksunnah.com') ||
+    isFlipbookUrl(cleanUrl)
   ) {
     return;
   }
@@ -205,11 +210,14 @@ export async function getPdfFirstPageCover(pdfUrl?: string | null): Promise<stri
     return thumbUrl;
   }
 
-  // Skip HTML pages that are not PDFs
+  // Skip HTML pages, external flipbooks & non-PDF ebook formats
   if (
     cleanUrl.endsWith('.html') ||
+    cleanUrl.endsWith('.epub') ||
+    cleanUrl.endsWith('.mobi') ||
     cleanUrl.includes('/view/subjects/') ||
-    cleanUrl.includes('ebooksunnah.com')
+    cleanUrl.includes('ebooksunnah.com') ||
+    isFlipbookUrl(cleanUrl)
   ) {
     failedCache.add(cleanUrl);
     return null;

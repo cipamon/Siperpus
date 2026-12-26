@@ -60,7 +60,16 @@ const HERO_CARDS: Array<{
     accent: 'bg-pink-500',
     masterFlag: 'karyaAktif',
   },
+  { id: 'cekpinjam', label: 'Cek Pinjam', desc: 'Cek status pinjaman & jatuh tempo', accent: 'bg-cyan-500' },
+  { id: 'requestbuku', label: 'Request Buku', desc: 'Form usulan buku baru', accent: 'bg-orange-500' },
+  { id: 'info', label: 'Informasi', desc: 'Jam buka, aturan & kontak', accent: 'bg-indigo-500' },
 ];
+
+const OPTIONAL_HERO_CARDS = new Set<keyof PortalHeroCardVisibility>([
+  'cekpinjam',
+  'requestbuku',
+  'info',
+]);
 
 export const PortalVisibilityConfigCard: React.FC<PortalVisibilityConfigCardProps> = ({
   formSettings,
@@ -77,7 +86,8 @@ export const PortalVisibilityConfigCard: React.FC<PortalVisibilityConfigCardProp
   const isMenuChecked = (id: keyof PortalMenuVisibility, locked?: boolean) =>
     locked ? true : menuVis[id] !== false;
 
-  const isHeroChecked = (id: keyof PortalHeroCardVisibility) => heroVis[id] !== false;
+  const isHeroChecked = (id: keyof PortalHeroCardVisibility) =>
+    OPTIONAL_HERO_CARDS.has(id) ? heroVis[id] === true : heroVis[id] !== false;
 
   const toggleMenu = (id: keyof PortalMenuVisibility, nextVal: boolean) => {
     if (id === 'beranda') return;
@@ -123,6 +133,9 @@ export const PortalVisibilityConfigCard: React.FC<PortalVisibilityConfigCardProp
         bukutamu: visible,
         jejaring: visible,
         karya: visible,
+        cekpinjam: visible,
+        requestbuku: visible,
+        info: visible,
       },
     });
   };

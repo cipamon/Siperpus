@@ -493,6 +493,7 @@ const DEFAULT_SETTINGS: Settings = {
   publikPengumumanRunning: 'Selamat Datang di Perpustakaan SMA Negeri 1 Kudus • Layanan Sirkulasi & Presensi Mandiri Tersedia • Harap Membawa Kartu Tanda Anggota (KTA) • Akses Koleksi Buku Pelajaran & Referensi Lengkap',
   publikTampilkanRunningText: true,
   publikHeroBadge: '',
+  publikTampilkanHeroBadge: true,
   publikHeroJudul: 'Literasi Unggul',
   publikHeroSubjudul: 'untuk Masa Depan Cerah',
   publikHeroDeskripsi: 'Temukan ribuan koleksi buku pelajaran, ensiklopedia referensi, karya sastra, serta layanan mandiri peminjaman dan perpanjangan bagi seluruh warga sekolah.',
@@ -1143,6 +1144,29 @@ class DatabaseService {
   private hasAuthoritativeServerEmbedVisits: boolean = false;
   private fullDatabaseLoadPromise: Promise<boolean> | null = null;
   private syncChannel: BroadcastChannel | null = null;
+  private readonly syncClientId: string = `tab_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
+  private isApplyingRemotePortalSync: boolean = false;
+  private portalSyncTimer: any = null;
+  private pendingPortalPatch: Partial<Settings> = {};
+  private isPortalCommitInFlight: boolean = false;
+  private realtimeShardUnsubs: Partial<Record<LibraryShardId, () => void>> = {};
+  private hasAutoBackfilledCloudShards: boolean = false;
+  private hasAutoBackfilledKaryaHtml: boolean = false;
+  private portalSyncStatus: {
+    state: 'idle' | 'saving' | 'saved' | 'synced' | 'conflict' | 'error';
+    message: string;
+    revision: number;
+    updatedAt: number | null;
+    updatedBy: string | null;
+    cloudSynced: boolean;
+  } = {
+    state: 'idle',
+    message: 'Siap disinkronkan',
+    revision: 0,
+    updatedAt: null,
+    updatedBy: null,
+    cloudSynced: false,
+  };
   private firebaseClientMod: typeof import('./firebaseClient') | null = null;
   private firebaseClientPromise: Promise<typeof import('./firebaseClient')> | null = null;
 
@@ -1194,6 +1218,7 @@ class DatabaseService {
 
       // Guarantee pending uploads & Firestore mutations are flushed immediately when user closes or switches tab
       const flushAllPending = () => {
+        this.flushPendingPortalPatchBeacon();
         if (this.hasPendingPush && this.isFullDatabaseLoaded && !(this.state as any)._partialPublicMode) {
           try {
             const payload = JSON.stringify({
@@ -2032,11 +2057,14 @@ class DatabaseService {
       this.scheduleIndexedDbSave(this.state, this.stateRevision);
       this.saveLightweightLocalMeta();
       this.notifyListeners();
-      // Keep the local Express server DB in sync with authoritative Cloud state without triggering another Firestore push
-      if (this.syncTimeout) clearTimeout(this.syncTimeout);
-      this.syncTimeout = setTimeout(() => {
-        this.pushToServer(false, true).catch(() => {});
-      }, 400);
+      // Keep the local Express server DB in sync with authoritative Cloud state without triggering another Firestore push.
+      // Only push when full database is loaded so unauthenticated guest tabs never overwrite server DB.
+      if (this.isFullDatabaseLoaded && !(this.state as any)._partialPublicMode) {
+        if (this.syncTimeout) clearTimeout(this.syncTimeout);
+        this.syncTimeout = setTimeout(() => {
+          this.pushToServer(false, true).catch(() => {});
+        }, 450);
+      }
     } finally {
       this.isApplyingRemoteFirestoreUpdate = false;
     }
@@ -2084,26 +2112,33 @@ class DatabaseService {
           changed = true;
         }
       }
-      if (Array.isArray(payload.pengarang) && payload.pengarang.length > this.state.pengarang.length) {
-        this.state.pengarang = payload.pengarang as Pengarang[];
-        changed = true;
-      }
-      if (Array.isArray(payload.penerbit) && payload.penerbit.length > this.state.penerbit.length) {
-        this.state.penerbit = payload.penerbit as Penerbit[];
-        changed = true;
-      }
-      if (Array.isArray(payload.kategori) && payload.kategori.length > 0 && payload.kategori.length > this.state.kategori.length) {
-        this.state.kategori = payload.kategori as Kategori[];
-        changed = true;
-      }
-      if (Array.isArray(payload.subjek) && payload.subjek.length > 0 && payload.subjek.length > this.state.subjek.length) {
-        this.state.subjek = payload.subjek as Subjek[];
-        changed = true;
-      }
-      if (Array.isArray(payload.rak) && payload.rak.length > this.state.rak.length) {
-        this.state.rak = payload.rak as Rak[];
-        changed = true;
-      }
+      const localCatalogSettTs = Number(this.state.settings?._settingsUpdatedAt || 0);
+      const isRemoteNewerMaster = remoteUpdatedAtMs > 0 && remoteUpdatedAtMs >= localCatalogSettTs;
+      const syncMasterArray = <T extends { id: string }>(
+        localArr: T[],
+        incomingArr: unknown
+      ): T[] | null => {
+        if (!Array.isArray(incomingArr)) return null;
+        if (incomingArr.length === 0 && localArr.length > 0 && !isRemoteNewerMaster) return null;
+        const incoming = incomingArr as T[];
+        const prevFp = this.computeShardFingerprint(localArr);
+        const nextFp = this.computeShardFingerprint(incoming);
+        if (prevFp === nextFp) return null;
+        if (isRemoteNewerMaster || localArr.length === 0 || incoming.length > localArr.length) {
+          return incoming;
+        }
+        return null;
+      };
+      const nextPengarang = syncMasterArray(this.state.pengarang, payload.pengarang);
+      if (nextPengarang) { this.state.pengarang = nextPengarang; changed = true; }
+      const nextPenerbit = syncMasterArray(this.state.penerbit, payload.penerbit);
+      if (nextPenerbit) { this.state.penerbit = nextPenerbit; changed = true; }
+      const nextKategori = syncMasterArray(this.state.kategori, payload.kategori);
+      if (nextKategori && nextKategori.length > 0) { this.state.kategori = nextKategori; changed = true; }
+      const nextSubjek = syncMasterArray(this.state.subjek, payload.subjek);
+      if (nextSubjek && nextSubjek.length > 0) { this.state.subjek = nextSubjek; changed = true; }
+      const nextRak = syncMasterArray(this.state.rak, payload.rak);
+      if (nextRak) { this.state.rak = nextRak; changed = true; }
     } else if (shardId === 'circulation') {
       absorbTombstones('peminjaman', payload.deletedPeminjaman);
       absorbTombstones('pengembalian', payload.deletedPengembalian);
@@ -2210,9 +2245,15 @@ class DatabaseService {
           changed = true;
         }
       }
-      if (Array.isArray(payload.kelas) && payload.kelas.length > this.state.kelas.length) {
-        this.state.kelas = payload.kelas as Kelas[];
-        changed = true;
+      if (Array.isArray(payload.kelas)) {
+        const localSettTs = Number(this.state.settings?._settingsUpdatedAt || 0);
+        const isRemoteNewerKelas = remoteUpdatedAtMs > 0 && remoteUpdatedAtMs >= localSettTs;
+        const prevFp = this.computeShardFingerprint(this.state.kelas);
+        const nextFp = this.computeShardFingerprint(payload.kelas);
+        if (prevFp !== nextFp && (isRemoteNewerKelas || this.state.kelas.length === 0 || payload.kelas.length > this.state.kelas.length)) {
+          this.state.kelas = payload.kelas as Kelas[];
+          changed = true;
+        }
       }
       // Backwards compatibility for legacy members shard that still embeds users
       if (Array.isArray(payload.users) && payload.users.length > 0) {
@@ -2398,14 +2439,17 @@ class DatabaseService {
         }
       }
     } else if (shardId === 'karya_data') {
+      absorbTombstones('karya', payload.deletedKarya);
+      const deletedKarya = dr.karya || {};
       const incomingKarya = Array.isArray(payload.karyaSiswaGuru)
         ? (payload.karyaSiswaGuru as KaryaSiswaGuru[])
         : [];
       const localKarya = Array.isArray(this.state.settings?.karyaSiswaGuru)
         ? this.state.settings.karyaSiswaGuru
         : [];
-      if (incomingKarya.length > 0) {
-        const mergedKarya = this.mergeKaryaItems(localKarya, incomingKarya);
+      if (incomingKarya.length > 0 || Object.keys(deletedKarya).length > 0) {
+        const mergedKarya = this.mergeKaryaItems(localKarya, incomingKarya, deletedKarya);
+        const karyaChanged = this.computeShardFingerprint(mergedKarya) !== this.computeShardFingerprint(localKarya);
         const nextAllowDl =
           Array.isArray(payload.karyaAllowDownloadUserIds) &&
           payload.karyaAllowDownloadUserIds.length > 0
@@ -2430,14 +2474,52 @@ class DatabaseService {
                 ])
               )
             : this.state.settings?.karyaAllowSubmitUserIds;
-        this.state.settings = {
-          ...DEFAULT_SETTINGS,
-          ...this.state.settings,
-          karyaSiswaGuru: mergedKarya,
-          ...(nextAllowDl ? { karyaAllowDownloadUserIds: nextAllowDl } : {}),
-          ...(nextAllowSub ? { karyaAllowSubmitUserIds: nextAllowSub } : {}),
-        };
-        changed = true;
+        if (karyaChanged || nextAllowDl !== this.state.settings?.karyaAllowDownloadUserIds || nextAllowSub !== this.state.settings?.karyaAllowSubmitUserIds) {
+          this.state.settings = {
+            ...DEFAULT_SETTINGS,
+            ...this.state.settings,
+            karyaSiswaGuru: mergedKarya,
+            karyaPublishedCount: mergedKarya.filter((k) => k?.status === 'TERBIT').length,
+            ...(nextAllowDl ? { karyaAllowDownloadUserIds: nextAllowDl } : {}),
+            ...(nextAllowSub ? { karyaAllowSubmitUserIds: nextAllowSub } : {}),
+          };
+          changed = true;
+        }
+      }
+    } else if (shardId === 'portal_content') {
+      const content = payload.content as Record<string, any> | undefined;
+      if (content && typeof content === 'object') {
+        const localPortalTs = Number(this.state.settings?.publikContentUpdatedAt || 0);
+        const remotePortalTs = Math.max(
+          Number(content.publikContentUpdatedAt || 0),
+          remoteUpdatedAtMs || 0
+        );
+        if (localPortalTs === 0 || remotePortalTs > localPortalTs) {
+          this.isApplyingRemotePortalSync = true;
+          try {
+            this.state.settings = {
+              ...DEFAULT_SETTINGS,
+              ...this.state.settings,
+              ...content,
+              publikContentUpdatedAt: remotePortalTs || Date.now(),
+              publikContentRevision: Math.max(
+                Number(this.state.settings?.publikContentRevision || 0),
+                Number(content.publikContentRevision || 0)
+              ),
+            };
+            this.portalSyncStatus = {
+              state: 'synced',
+              message: 'Berhasil disinkronkan',
+              revision: Number(this.state.settings.publikContentRevision || 0),
+              updatedAt: this.state.settings.publikContentUpdatedAt || null,
+              updatedBy: this.state.settings.publikContentUpdatedBy || null,
+              cloudSynced: true,
+            };
+            changed = true;
+          } finally {
+            this.isApplyingRemotePortalSync = false;
+          }
+        }
       }
     }
 
@@ -2447,20 +2529,28 @@ class DatabaseService {
 
   private mergeKaryaItems(
     localItems: KaryaSiswaGuru[],
-    incomingItems: KaryaSiswaGuru[]
+    incomingItems: KaryaSiswaGuru[],
+    deletedMap?: Record<string, number>
   ): KaryaSiswaGuru[] {
+    const del = deletedMap || this.ensureDeletedRecords().karya || {};
     const byId = new Map<string, KaryaSiswaGuru>();
     for (const item of localItems || []) {
-      if (item && item.id) byId.set(item.id, item);
+      if (!item || !item.id) continue;
+      const delTs = Number(del[item.id] || 0);
+      const localTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+      if (delTs > 0 && delTs >= localTs) continue;
+      byId.set(item.id, item);
     }
     for (const item of incomingItems || []) {
       if (!item || !item.id) continue;
+      const delTs = Number(del[item.id] || 0);
+      const remoteTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+      if (delTs > 0 && delTs >= remoteTs) continue;
       const existing = byId.get(item.id);
       if (!existing) {
         byId.set(item.id, item);
       } else {
         const localTs = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
-        const remoteTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
         if (remoteTs > localTs) {
           byId.set(item.id, {
             ...item,
@@ -2487,13 +2577,14 @@ class DatabaseService {
   private async initFirebaseSync() {
     const fb = await this.loadFirebaseClient();
     if (typeof window !== 'undefined') {
-      // Automatic online & tab-focus reconciliation: only push pending authenticated mutations (zero read bursts)
+      // Automatic online & tab-focus reconciliation: push pending cloud mutations + ETag-checked server pull (0 Firestore reads)
       const triggerOnlineReconcile = () => {
         const now = Date.now();
-        if (now - this.lastVisibilitySyncTime < 30000) return;
+        if (now - this.lastVisibilitySyncTime < 25000) return;
         this.lastVisibilitySyncTime = now;
-        if (navigator.onLine === false || fb.isFirestoreQuotaExhausted) return;
-        if (this.hasPendingCloudPush && fb.auth.currentUser?.emailVerified) {
+        if (navigator.onLine === false) return;
+        this.pullFromServer(false).catch(() => {});
+        if (!fb.isFirestoreQuotaExhausted && this.hasPendingCloudPush && fb.auth.currentUser?.emailVerified) {
           this.pushToFirestore().catch(() => {});
         }
       };
@@ -2506,7 +2597,49 @@ class DatabaseService {
       });
     }
 
-    // When Google Auth connects: only push if local changes are actually pending (avoid auto-reading all 8 huge shards on every page refresh)
+    // Real-time Firestore listeners for ALL 10 single-document shards (Draft <-> Deploy auto-sync in both directions)
+    const attachRealtimeAllShardListeners = () => {
+      if (fb.isFirestoreQuotaExhausted) return;
+      for (const shardId of fb.ALL_LIBRARY_SHARD_IDS) {
+        if (this.realtimeShardUnsubs[shardId]) continue;
+        const unsub = fb.subscribeLibraryShard(shardId, (snap) => {
+          if (snap.fromCache) return;
+          if (
+            shardId === 'portal_content' &&
+            (Object.keys(this.pendingPortalPatch).length > 0 || this.isPortalCommitInFlight)
+          ) {
+            return;
+          }
+          let changed = false;
+          this.isApplyingRemoteFirestoreUpdate = true;
+          try {
+            changed = this.mergeRemoteShardPayload(shardId, snap.payload, snap.updatedAtMs);
+          } finally {
+            this.isApplyingRemoteFirestoreUpdate = false;
+          }
+          if (!changed) return;
+          if (
+            shardId === 'portal_content' ||
+            shardId === 'karya_data' ||
+            shardId === 'settings' ||
+            shardId === 'settings_assets'
+          ) {
+            try {
+              if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+                localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.state.settings));
+              }
+            } catch {}
+          }
+          this.schedulePersistRemoteStateLocally();
+        });
+        if (unsub) {
+          this.realtimeShardUnsubs[shardId] = unsub;
+        }
+      }
+    };
+    attachRealtimeAllShardListeners();
+
+    // When Google Auth connects: push pending changes immediately, ensure shared shards exist, and backfill HTML backups
     fb.subscribeFirebaseAuth((fbUser) => {
       if (fbUser) {
         this.firebaseAuthUser = {
@@ -2516,15 +2649,58 @@ class DatabaseService {
           photoURL: fbUser.photoURL,
         };
         this.isFirestoreConnected = !fb.isFirestoreQuotaExhausted;
+        attachRealtimeAllShardListeners();
         this.notifyListeners();
-        if (this.hasPendingCloudPush && !fb.isFirestoreQuotaExhausted) {
-          this.pushToFirestore().catch(() => {});
+        if (!fb.isFirestoreQuotaExhausted) {
+          if (this.hasPendingCloudPush) {
+            this.pushToFirestore().catch(() => {});
+          } else if (!this.hasAutoBackfilledCloudShards && this.isFullDatabaseLoaded) {
+            this.hasAutoBackfilledCloudShards = true;
+            this.pushToFirestore(false, ['portal_content', 'karya_data']).catch(() => {});
+          }
+          if (!this.hasAutoBackfilledKaryaHtml) {
+            this.hasAutoBackfilledKaryaHtml = true;
+            setTimeout(() => {
+              this.backfillMissingKaryaHtmlBackups().catch(() => {});
+            }, 3000);
+          }
         }
       } else {
         this.firebaseAuthUser = null;
         this.notifyListeners();
       }
     });
+  }
+
+  private async backfillMissingKaryaHtmlBackups(): Promise<void> {
+    const fb = await this.loadFirebaseClient();
+    if (!fb.auth.currentUser?.emailVerified || fb.isFirestoreQuotaExhausted) return;
+    const list = Array.isArray(this.state.settings?.karyaSiswaGuru)
+      ? this.state.settings.karyaSiswaGuru
+      : [];
+    for (const item of list) {
+      const url = String(item?.mediaUrl || '').trim();
+      const match = url.match(/^\/api\/karya\/html\/(html_[a-zA-Z0-9_]+)/);
+      if (!match?.[1]) continue;
+      const htmlId = match[1];
+      const exists = await fb.doesKaryaHtmlBackupExist(htmlId);
+      if (exists) continue;
+      try {
+        const res = await fetch(`/api/karya/html/${encodeURIComponent(htmlId)}?raw=1`);
+        if (!res.ok) continue;
+        const htmlContent = await res.text();
+        if (!htmlContent.trim()) continue;
+        const byteSize = new Blob([htmlContent]).size;
+        if (byteSize > 700_000) continue;
+        await fb.saveKaryaHtmlBackupToFirestore(
+          htmlId,
+          String(item?.judul || `${htmlId}.html`),
+          htmlContent
+        );
+      } catch {
+        // Non-blocking best-effort cloud backup
+      }
+    }
   }
 
   public async pushToFirestore(
@@ -2761,12 +2937,20 @@ class DatabaseService {
           count: compactKaryaShardList.length,
           payload: {
             karyaSiswaGuru: compactKaryaShardList,
+            deletedKarya: dr.karya || {},
             karyaAllowDownloadUserIds: Array.isArray(rawSettings.karyaAllowDownloadUserIds)
               ? rawSettings.karyaAllowDownloadUserIds
               : [],
             karyaAllowSubmitUserIds: Array.isArray(rawSettings.karyaAllowSubmitUserIds)
               ? rawSettings.karyaAllowSubmitUserIds
               : [],
+          },
+        },
+        {
+          id: 'portal_content',
+          count: 1,
+          payload: {
+            content: this.buildPortalContentCloudPayload(rawSettings),
           },
         },
       ];
@@ -2778,7 +2962,12 @@ class DatabaseService {
         if (s.id === 'settings_assets' && Object.keys(cloudSettingsAssets).length === 0 && !forceAll) {
           return false;
         }
-        if (s.id === 'karya_data' && compactKaryaShardList.length === 0 && !forceAll) {
+        if (
+          s.id === 'karya_data' &&
+          compactKaryaShardList.length === 0 &&
+          Object.keys(dr.karya || {}).length === 0 &&
+          !forceAll
+        ) {
           return false;
         }
         if (forceAll) return true;
@@ -2897,6 +3086,7 @@ class DatabaseService {
         settingsShard,
         settingsAssetsShard,
         karyaDataShard,
+        portalContentShard,
       ] = await Promise.all([
         fb.loadLibraryShardFromFirestore('catalog'),
         fb.loadLibraryShardFromFirestore('exemplars'),
@@ -2907,6 +3097,7 @@ class DatabaseService {
         fb.loadLibraryShardFromFirestore('settings'),
         fb.loadLibraryShardFromFirestore('settings_assets'),
         fb.loadLibraryShardFromFirestore('karya_data'),
+        fb.loadLibraryShardFromFirestore('portal_content'),
       ]);
 
       let updated = false;
@@ -2919,6 +3110,7 @@ class DatabaseService {
       if (settingsShard?.payload) updated = this.mergeRemoteShardPayload('settings', settingsShard.payload, settingsShard.updatedAtMs) || updated;
       if (settingsAssetsShard?.payload) updated = this.mergeRemoteShardPayload('settings_assets', settingsAssetsShard.payload, settingsAssetsShard.updatedAtMs) || updated;
       if (karyaDataShard?.payload) updated = this.mergeRemoteShardPayload('karya_data', karyaDataShard.payload, karyaDataShard.updatedAtMs) || updated;
+      if (portalContentShard?.payload) updated = this.mergeRemoteShardPayload('portal_content', portalContentShard.payload, portalContentShard.updatedAtMs) || updated;
 
       if (updated) {
         this.persistRemoteStateLocally();
@@ -3096,6 +3288,23 @@ class DatabaseService {
       try {
         this.syncChannel = new BroadcastChannel('siperpus_realtime_sync_channel');
         this.syncChannel.onmessage = async (event) => {
+          if (event.data?.clientId && event.data.clientId === this.syncClientId) return;
+          if (event.data?.type === 'PORTAL_CONTENT_UPDATED') {
+            const contentRev = Number(event.data?.contentRevision || 0);
+            const localRev = Number(this.state.settings?.publikContentRevision || 0);
+            if (contentRev > 0 && contentRev <= localRev) return;
+            if (event.data?.patch && !event.data?.hasLargeMedia) {
+              this.applyIncomingPortalContentPatch(event.data.patch, {
+                revision: Number(event.data.revision || 0),
+                contentRevision: contentRev,
+                updatedAt: Number(event.data.updatedAt || Date.now()),
+                updatedBy: event.data.updatedBy || null,
+              });
+            } else {
+              await this.pullPortalContentFromServer();
+            }
+            return;
+          }
           if (event.data?.type === 'DB_MUTATED') {
             const incomingRevision = Number(event.data?.revision || 0);
             if (incomingRevision > this.stateRevision) {
@@ -3385,15 +3594,28 @@ class DatabaseService {
 
             const localSettingsTime = Number(this.state.settings?._settingsUpdatedAt || 0);
             const serverSettingsTime = Number(json.data.settings?._settingsUpdatedAt || 0);
+            const localKaryaInit = Array.isArray(this.state.settings?.karyaSiswaGuru)
+              ? this.state.settings.karyaSiswaGuru
+              : [];
+            const serverKaryaInit = Array.isArray(json.data.settings?.karyaSiswaGuru)
+              ? json.data.settings.karyaSiswaGuru
+              : [];
+            const safeMergedKaryaInit = this.mergeKaryaItems(localKaryaInit, serverKaryaInit);
             let needPushBackToServer = false;
 
-            // Sinkronisasi Pengaturan Dua Arah: Selalu ambil yang paling mutakhir
+            // Sinkronisasi Pengaturan Dua Arah: Selalu ambil yang paling mutakhir + lindungi karyaSiswaGuru
             let resolvedInitSettings: Settings;
             if (localSettingsTime > serverSettingsTime && this.state.settings) {
               resolvedInitSettings = {
                 ...DEFAULT_SETTINGS,
                 ...(json.data.settings || {}),
                 ...this.state.settings,
+                ...(safeMergedKaryaInit.length > 0
+                  ? {
+                      karyaSiswaGuru: safeMergedKaryaInit,
+                      karyaPublishedCount: safeMergedKaryaInit.filter((k) => k?.status === 'TERBIT').length,
+                    }
+                  : {}),
                 _settingsUpdatedAt: localSettingsTime,
               };
               needPushBackToServer = true;
@@ -3402,6 +3624,12 @@ class DatabaseService {
                 ...DEFAULT_SETTINGS,
                 ...this.state.settings,
                 ...(json.data.settings || {}),
+                ...(safeMergedKaryaInit.length > 0
+                  ? {
+                      karyaSiswaGuru: safeMergedKaryaInit,
+                      karyaPublishedCount: safeMergedKaryaInit.filter((k) => k?.status === 'TERBIT').length,
+                    }
+                  : {}),
                 _settingsUpdatedAt: Math.max(localSettingsTime, serverSettingsTime),
               };
             }
@@ -3503,6 +3731,24 @@ class DatabaseService {
               try {
                 const payload = JSON.parse(event.data);
                 if (payload?.type === 'DB_UPDATED') {
+                  // Ignore self-echo SSE events to prevent sync loops
+                  if (payload?.clientId && payload.clientId === this.syncClientId) return;
+                  if (payload?.source === 'portal-content') {
+                    const incomingContentRev = Number(payload?.contentRevision || 0);
+                    const localContentRev = Number(this.state.settings?.publikContentRevision || 0);
+                    if (incomingContentRev > 0 && incomingContentRev <= localContentRev) return;
+                    if (payload?.portalContentPatch && !payload?.hasLargeMedia) {
+                      this.applyIncomingPortalContentPatch(payload.portalContentPatch, {
+                        revision: Number(payload?.revision || 0),
+                        contentRevision: incomingContentRev,
+                        updatedAt: Number(payload?.updatedAt || Date.now()),
+                        updatedBy: payload?.updatedBy || null,
+                      });
+                    } else {
+                      this.pullPortalContentFromServer().catch(() => {});
+                    }
+                    return;
+                  }
                   const incomingRev = Number(payload?.revision || 0);
                   // Skip self-echo SSE events when our client already has this revision
                   if (incomingRev > 0 && incomingRev <= this.stateRevision) return;
@@ -8148,10 +8394,42 @@ class DatabaseService {
       this.settingsSyncTimer = null;
     }
     const now = Date.now();
+    const existingKarya = Array.isArray(this.state.settings?.karyaSiswaGuru)
+      ? this.state.settings.karyaSiswaGuru
+      : [];
+    const incomingKarya = Array.isArray(newSettings.karyaSiswaGuru)
+      ? newSettings.karyaSiswaGuru
+      : undefined;
+    const dr = this.ensureDeletedRecords();
+    if (options?.explicitKaryaUpdate && incomingKarya) {
+      dr.karya = dr.karya || {};
+      const nextIds = new Set(incomingKarya.filter((it) => it && it.id).map((it) => String(it.id)));
+      for (const prev of existingKarya) {
+        if (prev?.id && !nextIds.has(String(prev.id))) {
+          dr.karya[String(prev.id)] = now;
+        }
+      }
+      for (const id of nextIds) {
+        if (dr.karya[id]) delete dr.karya[id];
+      }
+    }
+    const safeKarya =
+      options?.explicitKaryaUpdate && incomingKarya
+        ? incomingKarya
+        : incomingKarya
+        ? this.mergeKaryaItems(existingKarya, incomingKarya, dr.karya)
+        : existingKarya;
+
     this.state.settings = {
       ...DEFAULT_SETTINGS,
       ...this.state.settings,
       ...newSettings,
+      ...(safeKarya.length > 0 || options?.explicitKaryaUpdate
+        ? {
+            karyaSiswaGuru: safeKarya,
+            karyaPublishedCount: safeKarya.filter((k) => k?.status === 'TERBIT').length,
+          }
+        : {}),
       _settingsUpdatedAt: now,
     };
     try {
@@ -8196,10 +8474,442 @@ class DatabaseService {
     if (fb?.auth?.currentUser && fb.auth.currentUser.emailVerified && !fb.isFirestoreQuotaExhausted) {
       const targetShards: LibraryShardId[] = options?.explicitKaryaUpdate
         ? ['karya_data', 'settings']
-        : ['settings', 'settings_assets'];
+        : ['settings', 'settings_assets', 'portal_content'];
       await this.pushToFirestore(Boolean(options?.explicitKaryaUpdate), targetShards);
     }
     return this.state.settings;
+  }
+
+  // --- TWO-WAY SYNCHRONIZATION ENGINE: DRAFT (EDITOR) <-> PUBLIC PORTAL ---
+  private buildPortalContentCloudPayload(rawSettings: Record<string, any>): Record<string, any> {
+    const keys = [
+      'namaPerpustakaan',
+      'tagline',
+      'webLogoUrl',
+      'publikPengumumanRunning',
+      'publikTampilkanRunningText',
+      'publikHeroBadge',
+      'publikTampilkanHeroBadge',
+      'publikHeroJudul',
+      'publikHeroSubjudul',
+      'publikHeroDeskripsi',
+      'publikHeroCaption',
+      'publikHeroBgUrl',
+      'publikHeroBgPosition',
+      'publikHeroOverlay',
+      'publikHeroShowSearch',
+      'publikHeroCtaUtamaLabel',
+      'publikHeroCtaKeduaLabel',
+      'publikHeroFormat',
+      'publikAboutImgUrl',
+      'publikAboutEyebrow',
+      'publikAboutJudul',
+      'publikAboutSubjudul',
+      'publikAboutDeskripsi',
+      'publikJamLayanan',
+      'publikJamLayananDetail',
+      'publikSambutan',
+      'publikWhatsappHelpdesk',
+      'publikTelepon',
+      'publikInstagram',
+      'portalMenuVisibility',
+      'portalHeroCardVisibility',
+      'publikIsPublished',
+      'publikContentRevision',
+      'publikContentUpdatedAt',
+      'publikContentUpdatedBy',
+      'portalContentEditorUserIds',
+    ];
+    const out: Record<string, any> = {};
+    for (const k of keys) {
+      const v = rawSettings[k];
+      if (v === undefined) continue;
+      // Keep portal_content Firestore shard safely compact under 750KB
+      if (typeof v === 'string' && v.startsWith('data:image/') && v.length > 220_000) {
+        continue;
+      }
+      out[k] = v;
+    }
+    return out;
+  }
+
+  public getPortalSyncStatus() {
+    return {
+      ...this.portalSyncStatus,
+      revision: Math.max(
+        this.portalSyncStatus.revision,
+        Number(this.state.settings?.publikContentRevision || 0)
+      ),
+      updatedAt:
+        this.portalSyncStatus.updatedAt ??
+        (Number(this.state.settings?.publikContentUpdatedAt || 0) || null),
+      updatedBy:
+        this.portalSyncStatus.updatedBy ??
+        (this.state.settings?.publikContentUpdatedBy || null),
+    };
+  }
+
+  public applyIncomingPortalContentPatch(
+    patch: Partial<Settings>,
+    meta?: {
+      revision?: number;
+      contentRevision?: number;
+      updatedAt?: number;
+      updatedBy?: string | null;
+    }
+  ): void {
+    if (!patch || typeof patch !== 'object') return;
+    this.isApplyingRemotePortalSync = true;
+    try {
+      const nextContentRev = Math.max(
+        Number(this.state.settings?.publikContentRevision || 0),
+        Number(meta?.contentRevision || 0)
+      );
+      const nextUpdatedAt = Math.max(
+        Number(this.state.settings?.publikContentUpdatedAt || 0),
+        Number(meta?.updatedAt || Date.now())
+      );
+      this.state.settings = {
+        ...DEFAULT_SETTINGS,
+        ...this.state.settings,
+        ...patch,
+        publikContentRevision: nextContentRev,
+        publikContentUpdatedAt: nextUpdatedAt,
+        publikContentUpdatedBy: meta?.updatedBy || this.state.settings.publikContentUpdatedBy,
+        _settingsUpdatedAt: Math.max(Number(this.state.settings?._settingsUpdatedAt || 0), nextUpdatedAt),
+      };
+      if (meta?.revision && meta.revision > this.stateRevision) {
+        this.stateRevision = meta.revision;
+        (this.state as any)._revision = meta.revision;
+      }
+      try {
+        if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+          localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.state.settings));
+        }
+      } catch {}
+      this.portalSyncStatus = {
+        state: 'synced',
+        message: 'Berhasil disinkronkan',
+        revision: nextContentRev,
+        updatedAt: nextUpdatedAt,
+        updatedBy: meta?.updatedBy || this.state.settings.publikContentUpdatedBy || null,
+        cloudSynced: Boolean(this.isFirestoreConnected),
+      };
+      this.notifyListeners();
+    } finally {
+      this.isApplyingRemotePortalSync = false;
+    }
+  }
+
+  public async pullPortalContentFromServer(): Promise<boolean> {
+    try {
+      const uid = this.state.currentUser?.id ? `?userId=${encodeURIComponent(this.state.currentUser.id)}` : '';
+      const res = await fetch(`/api/portal-content${uid}`);
+      if (!res.ok) return false;
+      const json = await res.json();
+      if (!json?.success || !json?.content) return false;
+      this.applyIncomingPortalContentPatch(json.content, {
+        contentRevision: Number(json.revision || 0),
+        updatedAt: Number(json.updatedAt || Date.now()),
+        updatedBy: json.updatedBy || null,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public flushPendingPortalPatchBeacon(): void {
+    const queued = this.pendingPortalPatch;
+    if (!queued || Object.keys(queued).length === 0) return;
+    if (typeof navigator === 'undefined' || !navigator.sendBeacon) return;
+    const user = this.state.currentUser;
+    if (!user?.id) return;
+    try {
+      const payload = JSON.stringify({
+        patch: queued,
+        baseRevision: Number(this.state.settings?.publikContentRevision || 0),
+        clientId: this.syncClientId,
+        editorUserId: user.id,
+        editorName: user.nama || 'Admin',
+      });
+      const blob = new Blob([payload], { type: 'application/json' });
+      navigator.sendBeacon('/api/portal-content', blob);
+    } catch {}
+  }
+
+  public async savePortalContentPatch(
+    patch: Partial<Settings>,
+    options?: { immediate?: boolean }
+  ): Promise<{ success: boolean; message: string; conflictMerged?: boolean }> {
+    if (this.isApplyingRemotePortalSync) {
+      return { success: true, message: 'Pembaruan jarak jauh diterapkan.' };
+    }
+    if (!patch || typeof patch !== 'object' || Object.keys(patch).length === 0) {
+      return { success: true, message: 'Tidak ada perubahan.' };
+    }
+
+    const user = this.state.currentUser;
+    const now = Date.now();
+    const prevSettings = { ...this.state.settings };
+
+    // 1. Accumulate EVERY edit into pendingPortalPatch so rapid typing/switches NEVER drop earlier fields
+    this.pendingPortalPatch = {
+      ...this.pendingPortalPatch,
+      ...patch,
+      ...(patch.publikHeroFormat
+        ? {
+            publikHeroFormat: {
+              ...(this.state.settings?.publikHeroFormat || {}),
+              ...(this.pendingPortalPatch.publikHeroFormat || {}),
+              ...patch.publikHeroFormat,
+            },
+          }
+        : {}),
+      ...(patch.portalMenuVisibility
+        ? {
+            portalMenuVisibility: {
+              ...(this.state.settings?.portalMenuVisibility || {}),
+              ...(this.pendingPortalPatch.portalMenuVisibility || {}),
+              ...patch.portalMenuVisibility,
+            },
+          }
+        : {}),
+      ...(patch.portalHeroCardVisibility
+        ? {
+            portalHeroCardVisibility: {
+              ...(this.state.settings?.portalHeroCardVisibility || {}),
+              ...(this.pendingPortalPatch.portalHeroCardVisibility || {}),
+              ...patch.portalHeroCardVisibility,
+            },
+          }
+        : {}),
+    };
+
+    // 2. Optimistic local update + immediate localStorage persistence (survives refresh / browser close)
+    this.state.settings = {
+      ...DEFAULT_SETTINGS,
+      ...this.state.settings,
+      ...patch,
+      ...(this.pendingPortalPatch.publikHeroFormat
+        ? { publikHeroFormat: this.pendingPortalPatch.publikHeroFormat }
+        : {}),
+      _settingsUpdatedAt: now,
+    };
+    try {
+      if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.state.settings));
+      }
+    } catch {}
+    if (this.isFullDatabaseLoaded && !(this.state as any)._partialPublicMode) {
+      this.scheduleIndexedDbSave(this.state, this.stateRevision);
+    }
+    this.portalSyncStatus = {
+      state: 'saving',
+      message: 'Sedang menyimpan...',
+      revision: Number(this.state.settings?.publikContentRevision || 0),
+      updatedAt: now,
+      updatedBy: user?.nama || null,
+      cloudSynced: false,
+    };
+    this.notifyListeners();
+
+    const drainCommit = async (): Promise<{ success: boolean; message: string; conflictMerged?: boolean }> => {
+      if (this.isPortalCommitInFlight) {
+        // Re-schedule immediately after current request finishes so queued edits are never dropped
+        if (!this.portalSyncTimer) {
+          this.portalSyncTimer = setTimeout(() => {
+            this.portalSyncTimer = null;
+            void drainCommit();
+          }, 120);
+        }
+        return { success: true, message: 'Menunggu sinkronisasi berikutnya...' };
+      }
+
+      const patchToSend: Partial<Settings> = { ...this.pendingPortalPatch };
+      if (Object.keys(patchToSend).length === 0) {
+        return { success: true, message: 'Berhasil disinkronkan.' };
+      }
+      this.pendingPortalPatch = {};
+      this.isPortalCommitInFlight = true;
+      const baseRevision = Number(this.state.settings?.publikContentRevision || 0);
+
+      try {
+        const res = await fetch('/api/portal-content', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            patch: patchToSend,
+            baseRevision,
+            clientId: this.syncClientId,
+            editorUserId: user?.id || '',
+            editorName: user?.nama || 'Admin',
+          }),
+        });
+
+        const json = await res.json().catch(() => null);
+        if (res.status === 403) {
+          this.pendingPortalPatch = {};
+          this.state.settings = prevSettings;
+          this.portalSyncStatus = {
+            state: 'error',
+            message: json?.error || 'Tidak memiliki izin mengedit.',
+            revision: baseRevision,
+            updatedAt: Date.now(),
+            updatedBy: null,
+            cloudSynced: false,
+          };
+          this.notifyListeners();
+          return { success: false, message: this.portalSyncStatus.message };
+        }
+        if (!res.ok || !json?.success) {
+          // Put unsent patch back so user edits are NEVER lost
+          this.pendingPortalPatch = { ...patchToSend, ...this.pendingPortalPatch };
+          this.portalSyncStatus = {
+            state: 'error',
+            message: json?.error || 'Gagal menyimpan ke server.',
+            revision: baseRevision,
+            updatedAt: Date.now(),
+            updatedBy: user?.nama || null,
+            cloudSynced: false,
+          };
+          this.notifyListeners();
+          return { success: false, message: this.portalSyncStatus.message };
+        }
+
+        const serverRevision = Number(json.revision || this.stateRevision);
+        const contentRevision = Number(json.contentRevision || baseRevision + 1);
+        const updatedAt = Number(json.updatedAt || Date.now());
+        const updatedBy = json.updatedBy || user?.nama || 'Admin';
+
+        // Apply server snapshot FIRST, then re-overlay any newer keystrokes typed while request was in flight!
+        this.isApplyingRemotePortalSync = true;
+        try {
+          this.state.settings = {
+            ...DEFAULT_SETTINGS,
+            ...this.state.settings,
+            ...(json.content || {}),
+            ...this.pendingPortalPatch,
+            publikContentRevision: contentRevision,
+            publikContentUpdatedAt: updatedAt,
+            publikContentUpdatedBy: updatedBy,
+            _settingsUpdatedAt: Math.max(updatedAt, Number(this.state.settings?._settingsUpdatedAt || 0)),
+          };
+          if (serverRevision > this.stateRevision) {
+            this.stateRevision = serverRevision;
+            (this.state as any)._revision = serverRevision;
+            this.lastServerEtag = `W/"siperpus-rev-${this.stateRevision}"`;
+            this.lastServerPublicEtag = `W/"siperpus-pub-rev-${this.stateRevision}"`;
+          }
+          try {
+            if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+              localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.state.settings));
+            }
+          } catch {}
+        } finally {
+          this.isApplyingRemotePortalSync = false;
+        }
+
+        // State 2: Tersimpan di server lokal & browser
+        this.portalSyncStatus = {
+          state: json.conflictMerged ? 'conflict' : 'saved',
+          message: json.conflictMerged ? 'Konflik digabung otomatis' : 'Tersimpan',
+          revision: contentRevision,
+          updatedAt,
+          updatedBy,
+          cloudSynced: false,
+        };
+        this.isServerConnected = true;
+        this.lastServerSync = new Date().toISOString();
+        this.hasPendingPush = false;
+        this.notifyListeners();
+
+        // Broadcast instantly to all other open tabs in the same browser
+        if (this.syncChannel) {
+          try {
+            const hasLargeMedia = Object.values(patchToSend).some(
+              (v) => typeof v === 'string' && v.length > 60_000
+            );
+            this.syncChannel.postMessage({
+              type: 'PORTAL_CONTENT_UPDATED',
+              clientId: this.syncClientId,
+              revision: serverRevision,
+              contentRevision,
+              updatedAt,
+              updatedBy,
+              hasLargeMedia,
+              patch: hasLargeMedia ? undefined : patchToSend,
+            });
+          } catch {}
+        }
+
+        // Targeted Cloud Firestore sync (only writes the tiny portal_content shard!)
+        let cloudOk = false;
+        const fb = await this.loadFirebaseClient().catch(() => null);
+        if (fb?.auth?.currentUser && fb.auth.currentUser.emailVerified && !fb.isFirestoreQuotaExhausted) {
+          cloudOk = await this.pushToFirestore(false, ['portal_content']).catch(() => false);
+        }
+
+        // State 3: Berhasil disinkronkan
+        this.portalSyncStatus = {
+          state: json.conflictMerged ? 'conflict' : 'synced',
+          message: json.conflictMerged
+            ? 'Konflik digabung & disinkronkan'
+            : cloudOk
+            ? 'Berhasil disinkronkan (Server & Cloud)'
+            : 'Berhasil disinkronkan',
+          revision: contentRevision,
+          updatedAt,
+          updatedBy,
+          cloudSynced: cloudOk,
+        };
+        this.notifyListeners();
+        return {
+          success: true,
+          conflictMerged: Boolean(json.conflictMerged),
+          message: json.message || 'Berhasil disinkronkan.',
+        };
+      } catch (err: any) {
+        // Re-queue unsent edits so nothing is ever lost on transient network blips
+        this.pendingPortalPatch = { ...patchToSend, ...this.pendingPortalPatch };
+        this.portalSyncStatus = {
+          state: 'error',
+          message: err?.message || 'Koneksi terputus · tersimpan di browser.',
+          revision: baseRevision,
+          updatedAt: Date.now(),
+          updatedBy: user?.nama || null,
+          cloudSynced: false,
+        };
+        this.notifyListeners();
+        return { success: false, message: this.portalSyncStatus.message };
+      } finally {
+        this.isPortalCommitInFlight = false;
+        if (Object.keys(this.pendingPortalPatch).length > 0 && !this.portalSyncTimer) {
+          this.portalSyncTimer = setTimeout(() => {
+            this.portalSyncTimer = null;
+            void drainCommit();
+          }, 100);
+        }
+      }
+    };
+
+    if (this.portalSyncTimer) {
+      clearTimeout(this.portalSyncTimer);
+      this.portalSyncTimer = null;
+    }
+
+    if (options?.immediate) {
+      return drainCommit();
+    }
+
+    // Fast 150ms debounce so edits feel immediately automatic without spamming requests
+    return new Promise((resolve) => {
+      this.portalSyncTimer = setTimeout(async () => {
+        this.portalSyncTimer = null;
+        const result = await drainCommit();
+        resolve(result);
+      }, 150);
+    });
   }
 
   // --- RUANG BACA VIRTUAL ACCESS & READING STATS ---
