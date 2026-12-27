@@ -2733,7 +2733,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                       ? 'bg-[#0B428A] text-white shadow-xs'
                       : 'bg-emerald-50/80 border border-emerald-200 hover:bg-emerald-100/80 text-emerald-900'
                   }`}
-                  title="Koleksi Kumpulan Ebook dan Novel (PDF siap baca & unduh)"
+                  title="Koleksi Ebook & Novel, Buku Anak, @sapphicurates & Himpunan Kitab PDF (siap baca & unduh)"
                 >
                   <BookOpen className="w-3.5 h-3.5" />
                   <span>E-Book &amp; Novel</span>
@@ -2758,7 +2758,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                       ? 'bg-[#0B428A] text-white shadow-xs'
                       : 'bg-indigo-50/80 border border-indigo-200 hover:bg-indigo-100/80 text-indigo-900'
                   }`}
-                  title="Koleksi EBOOKPHP3 (EPUB, MOBI, PDF siap baca & unduh)"
+                  title="Koleksi EBOOKPHP3, Kindled, Oxford VSI & Cambridge IELTS (EPUB, MOBI, PDF siap baca & unduh)"
                 >
                   <Globe className="w-3.5 h-3.5" />
                   <span>E-Book Internasional</span>

@@ -8099,19 +8099,47 @@ async function fetchEbookPhp3DriveBooks(): Promise<SibiBookItem[]> {
   return ebookPhp3Cache?.books || [];
 }
 
+const EXTRA_DRIVE_EBOOKS_CACHE_FILE = path.join(DATA_DIR, 'extra_drive_ebooks_cache.json');
+let extraDriveEbooksCache: { timestamp: number; books: SibiBookItem[] } | null = null;
+
+function loadExtraDriveEbooksDiskCache(): SibiBookItem[] {
+  try {
+    if (!fs.existsSync(EXTRA_DRIVE_EBOOKS_CACHE_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(EXTRA_DRIVE_EBOOKS_CACHE_FILE, 'utf-8'));
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return applyEbookCoverProxyUrls(parsed);
+    }
+  } catch {}
+  return [];
+}
+
+async function fetchExtraDriveEbooks(): Promise<SibiBookItem[]> {
+  if (extraDriveEbooksCache && extraDriveEbooksCache.books.length > 0 && Date.now() - extraDriveEbooksCache.timestamp < SIBI_CACHE_TTL_MS) {
+    return extraDriveEbooksCache.books;
+  }
+  const diskBooks = loadExtraDriveEbooksDiskCache();
+  if (diskBooks.length > 0) {
+    extraDriveEbooksCache = { timestamp: Date.now(), books: diskBooks };
+    return diskBooks;
+  }
+  return extraDriveEbooksCache?.books || [];
+}
+
 async function fetchAllSibiBooks(): Promise<SibiBookItem[]> {
   if (sibiCache && Date.now() - sibiCache.timestamp < SIBI_CACHE_TTL_MS && sibiCache.books.length > 0) {
-    const [dbukuIsparmoBooks, sejarahDriveBooks, kumpulanEbookBooks, ebookPhp3Books, rowlandBooks, smadaBooks, uiMedanBooks] = await Promise.all([
+    const [dbukuIsparmoBooks, sejarahDriveBooks, kumpulanEbookBooks, ebookPhp3Books, extraDriveBooks, rowlandBooks, smadaBooks, uiMedanBooks] = await Promise.all([
       fetchDbukuIsparmoBooks(),
       fetchSejarahDriveBooks(),
       fetchKumpulanEbookDriveBooks(),
       fetchEbookPhp3DriveBooks(),
+      fetchExtraDriveEbooks(),
       fetchRowlandPasaribuBooks(),
       fetchSmadaPpuBooks(),
       fetchUiMedanBooks(),
     ]);
     return [
       ...sejarahDriveBooks,
+      ...extraDriveBooks,
       ...kumpulanEbookBooks,
       ...ebookPhp3Books,
       ...dbukuIsparmoBooks,
@@ -8165,7 +8193,7 @@ async function fetchAllSibiBooks(): Promise<SibiBookItem[]> {
     return null;
   };
 
-  const [sibiResponses, dbukuIsparmoBooks, sejarahDriveBooks, kumpulanEbookBooks, ebookPhp3Books, rowlandBooks, smadaBooks, uiMedanBooks] = await Promise.all([
+  const [sibiResponses, dbukuIsparmoBooks, sejarahDriveBooks, kumpulanEbookBooks, ebookPhp3Books, extraDriveBooks, rowlandBooks, smadaBooks, uiMedanBooks] = await Promise.all([
     Promise.allSettled(
       endpoints.map((ep) => fetchSibiEndpoint(ep.url, ep.fallbackUrl))
     ),
@@ -8173,6 +8201,7 @@ async function fetchAllSibiBooks(): Promise<SibiBookItem[]> {
     fetchSejarahDriveBooks(),
     fetchKumpulanEbookDriveBooks(),
     fetchEbookPhp3DriveBooks(),
+    fetchExtraDriveEbooks(),
     fetchRowlandPasaribuBooks(),
     fetchSmadaPpuBooks(),
     fetchUiMedanBooks(),
@@ -8284,6 +8313,7 @@ async function fetchAllSibiBooks(): Promise<SibiBookItem[]> {
   const effectiveSibiBooks = sibiBooksOnly.length > 0 ? sibiBooksOnly : sibiCache?.books || [];
   return [
     ...sejarahDriveBooks,
+    ...extraDriveBooks,
     ...kumpulanEbookBooks,
     ...ebookPhp3Books,
     ...dbukuIsparmoBooks,
@@ -8536,6 +8566,11 @@ function buildSibiBooksPayloadCache(books: SibiBookItem[]) {
       'https://drive.google.com/drive/folders/1LZAdJpgXAIP6-sLbI9Le_7cuXWEawnyW?usp=drive_link',
       'https://drive.google.com/drive/folders/1ZS-DCvwtD2SIG9g4jmKZRRagjRxu-y0Y',
       'https://drive.google.com/drive/folders/0B8nc-XZFiUBNfkg2LXZXYTl3T3JTZTdMTURWN1hvWW9WNmpDRjl1RE92WEZySGdhVnlYSmM?resourcekey=0--oZEkfzBGaFZXH5PPM12oA&usp=drive_link',
+      'https://drive.google.com/drive/folders/1Qd_XDpl7LbMKOKH5cGwBwz3nB6TcBNdm?usp=drive_link',
+      'https://drive.google.com/drive/folders/1SdHfKNK0iuzR2vF5Jtvzh7K90uHzF8KO?usp=drive_link',
+      'https://drive.google.com/drive/folders/1FrGMle9o7bSW_0Lg7pUUSQX9QXEt2nW1',
+      'https://drive.google.com/drive/u/0/folders/1ayaMIwqL0D92zhAHtuy3YcJ0pfAlZPOQ',
+      'https://drive.google.com/drive/u/0/folders/1hHefiAfgtMB1CDrVgvIOpQWqbOPUOyGC',
       'https://dedewijaya.wordpress.com/',
       'https://sites.google.com/smada-ppu.sch.id/perpustakaansman2ppu/e-book',
       'https://ebook.uimedan.ac.id/home/bidangilmu/fiksi-novel/2',
@@ -8566,6 +8601,7 @@ app.get('/api/sibi/books', async (req, res) => {
       sejarahDriveCache = null;
       kumpulanEbookDriveCache = null;
       ebookPhp3Cache = null;
+      extraDriveEbooksCache = null;
       rowlandCache = null;
       smadaCache = null;
       uiMedanCache = null;
@@ -14504,8 +14540,8 @@ self.addEventListener('activate', (event) => {
         .catch(() => {});
     }, 800);
 
-    // Rekonsiliasi metadata-only dengan Cloud Firestore saat boot & setiap 3 menit (Draft <-> Deploy selalu selaras otomatis)
-    // Hanya mengunduh shard yang benar-benar berubah sehingga hemat kuota baca harian (<10% spark free tier).
+    // Rekonsiliasi metadata-only dengan Cloud Firestore saat boot & tiap 5 menit HANYA saat ada pengunjung aktif
+    // (hemat kuota baca harian gratis Firestore; tab aktif juga tetap tersambung real-time via onSnapshot).
     if (firestoreServerSyncTimer) {
       clearInterval(firestoreServerSyncTimer);
       firestoreServerSyncTimer = null;
@@ -14514,8 +14550,9 @@ self.addEventListener('activate', (event) => {
       syncDatabaseFromFirestoreToServer(false).catch(() => {});
     }, 1500);
     firestoreServerSyncTimer = setInterval(() => {
+      if (sseClients.size === 0) return;
       syncDatabaseFromFirestoreToServer(false).catch(() => {});
-    }, 180_000);
+    }, 300_000);
     // Auto-sync external embedded guestbook spreadsheet into authoritative web database on boot & every 2 minutes
     setTimeout(() => {
       syncEmbedVisitsIntoServerDatabase({ force: false }).catch((err) => {
