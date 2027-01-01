@@ -24,6 +24,7 @@ import {
   KTA_PRINT_LAYOUTS,
   normalizeKtaPrintLayout,
 } from '../utils/ktaConstants';
+import { normalizeKelasUnitOption, matchesKelasUnitOption } from '../utils/kelasUnitOption';
 import { ExactMemberCardPreview } from '../components/ExactMemberCardPreview';
 import { QrMemberModal } from '../components/QrMemberModal';
 import { MemberPhotoStudioModal } from '../components/MemberPhotoStudioModal';
@@ -330,7 +331,7 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
     const counts = new Map<string, number>();
     for (const m of anggota) {
       if (filterJenis && m.jenisAnggota !== filterJenis) continue;
-      const k = (m.kelas || '').trim();
+      const k = normalizeKelasUnitOption(m.kelas, m.jenisAnggota);
       if (!k) continue;
       counts.set(k, (counts.get(k) || 0) + 1);
     }
@@ -371,7 +372,9 @@ export const KartuAnggotaView: React.FC<KartuAnggotaViewProps> = ({
         (m.nisNip && m.nisNip.toLowerCase().includes(q)) ||
         byClassQuery;
       const matchJenis = !filterJenis || m.jenisAnggota === filterJenis;
-      const matchKelas = !targetKelas || classFields.includes(targetKelas);
+      const matchKelas =
+        !targetKelas ||
+        matchesKelasUnitOption(filterKelas, m.kelas, m.jenisAnggota, [m.rombel, m.rombelSaatIni]);
       return matchQuery && matchJenis && matchKelas;
     });
     return { filteredMembers: list, isClassSearchActive: hasClassMatch };

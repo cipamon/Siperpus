@@ -112,7 +112,7 @@ export const RuangBacaManualAddModal: React.FC<RuangBacaManualAddModalProps> = (
     setCustomDdc(mainCode);
   };
 
-  const handleUploadCover = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadCover = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('image/')) {
@@ -120,6 +120,22 @@ export const RuangBacaManualAddModal: React.FC<RuangBacaManualAddModalProps> = (
       return;
     }
     setIsUploadingCover(true);
+    try {
+      const { tryAutoUploadToDrive } = await import('../services/googleDriveStorage');
+      const driveUploaded = await tryAutoUploadToDrive({
+        file,
+        fileName: file.name,
+        mimeType: file.type,
+        category: 'Foto',
+        makePublicReadable: true,
+      });
+      if (driveUploaded?.thumbnailUrl) {
+        setImage(driveUploaded.thumbnailUrl);
+        setIsUploadingCover(false);
+        setErrorMsg('');
+        return;
+      }
+    } catch {}
     const reader = new FileReader();
     reader.onload = () => {
       setImage(reader.result as string);
@@ -133,19 +149,36 @@ export const RuangBacaManualAddModal: React.FC<RuangBacaManualAddModalProps> = (
     reader.readAsDataURL(file);
   };
 
-  const handleUploadPdf = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadPdf = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
       setErrorMsg('File buku digital harus berekstensi .pdf.');
       return;
     }
-    // Limit local upload to 25MB for browser storage safety
+    setIsUploadingPdf(true);
+    try {
+      const { tryAutoUploadToDrive } = await import('../services/googleDriveStorage');
+      const driveUploaded = await tryAutoUploadToDrive({
+        file,
+        fileName: file.name,
+        mimeType: 'application/pdf',
+        category: 'Buku',
+        makePublicReadable: true,
+      });
+      if (driveUploaded?.embedPreviewUrl) {
+        setAttachment(driveUploaded.embedPreviewUrl);
+        setIsUploadingPdf(false);
+        setErrorMsg('');
+        return;
+      }
+    } catch {}
+    // Fallback local upload limit 25MB for browser storage safety
     if (file.size > 25 * 1024 * 1024) {
-      setErrorMsg('Ukuran file PDF lokal melebihi batas 25MB. Untuk dokumen besar, disarankan memasukkan link Google Drive atau tautan web.');
+      setErrorMsg('Ukuran file PDF lokal melebihi batas 25MB. Hubungkan Google Drive di Pengaturan > Backup & Restore untuk mengunggah file besar langsung ke Drive.');
+      setIsUploadingPdf(false);
       return;
     }
-    setIsUploadingPdf(true);
     const reader = new FileReader();
     reader.onload = () => {
       setAttachment(reader.result as string);

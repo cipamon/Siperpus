@@ -32,6 +32,7 @@ export interface VirtualEbookItem {
   isbn?: string;
   curriculum?: string;
   book_type?: string;
+  type?: string;
   source?: 'SIBI' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'ROWLAND' | 'SMADA' | 'UIMEDAN' | 'KEMENDIKDASMEN' | 'SEKOLAH' | 'EBOOK_SUNNAH' | 'CBT_UGM';
   ddc?: string;
   isCustom?: boolean;

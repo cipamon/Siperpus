@@ -176,7 +176,7 @@ export function prewarmPdfUrl(pdfUrl?: string | null, title = 'EBook'): void {
   if (Date.now() - lastWarmed < 5 * 60 * 1000) return;
   prewarmedPdfUrls.set(cleanUrl, Date.now());
 
-  const proxyUrl = cleanUrl.startsWith('/api/')
+  const proxyUrl = cleanUrl.startsWith('/') && !cleanUrl.startsWith('//')
     ? cleanUrl
     : `/api/sibi/pdf?url=${encodeURIComponent(cleanUrl)}&mode=inline&title=${encodeURIComponent(title)}`;
   fetch(proxyUrl, { method: 'HEAD' }).catch(() => {});
@@ -233,7 +233,7 @@ export async function getPdfFirstPageCover(pdfUrl?: string | null): Promise<stri
     let loadingTask: any = null;
     let pdfDoc: any = null;
     try {
-      const proxyFetchUrl = cleanUrl.startsWith('/api/')
+      const proxyFetchUrl = cleanUrl.startsWith('/') && !cleanUrl.startsWith('//')
         ? cleanUrl
         : `/api/sibi/pdf?url=${encodeURIComponent(cleanUrl)}`;
 

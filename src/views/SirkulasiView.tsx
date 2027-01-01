@@ -53,6 +53,7 @@ import { voiceNotifier } from '../utils/voiceNotifier';
 import { MemberPhoto } from '../components/MemberPhoto';
 import { CameraBarcodeScannerModal } from '../components/CameraBarcodeScannerModal';
 import { OverdueWhatsAppCenter } from '../components/OverdueWhatsAppCenter';
+import { normalizeKelasUnitOption, matchesKelasUnitOption } from '../utils/kelasUnitOption';
 
 interface SirkulasiViewProps {
   dbState: DatabaseState;
@@ -108,10 +109,11 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
   } | null>(null);
 
   useEffect(() => {
+    db.pullFromServer(false).catch(() => {});
     if (settings.sirkulasiGasUrl && settings.sirkulasiGasAutoSync !== false) {
       db.pullSirkulasiFromGas({ force: false }).catch(() => {});
     }
-  }, [settings.sirkulasiGasUrl, settings.sirkulasiGasAutoSync]);
+  }, [activeTab, settings.sirkulasiGasUrl, settings.sirkulasiGasAutoSync]);
 
   const handleBidirectionalGasSync = async () => {
     setIsGasSyncing(true);
@@ -255,9 +257,10 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
   const uniqueClasses = useMemo(() => {
     const set = new Set<string>();
     anggota.forEach((a) => {
-      if (a.kelas && a.kelas.trim() && a.kelas !== '-') set.add(a.kelas.trim());
+      const normalized = normalizeKelasUnitOption(a.kelas, a.jenisAnggota);
+      if (normalized) set.add(normalized);
     });
-    return Array.from(set).sort();
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id-ID', { numeric: true, sensitivity: 'base' }));
   }, [anggota]);
 
   // Filtered member suggestions for instant fast search
@@ -273,8 +276,9 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
         if (memberClassFilter === 'GURU_TENDIK') {
           if (a.jenisAnggota !== 'Guru' && a.jenisAnggota !== 'Tenaga Kependidikan') return false;
         } else {
-          const target = memberClassFilter.trim().toLowerCase();
-          if (!classFields.includes(target)) return false;
+          if (!matchesKelasUnitOption(memberClassFilter, a.kelas, a.jenisAnggota, [a.rombel, a.rombelSaatIni])) {
+            return false;
+          }
         }
       }
       if (!q) return true;
@@ -541,7 +545,7 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
           if (loanClass && loanClass !== '-' && !loanClass.includes('guru') && !loanClass.includes('tata')) {
             return false;
           }
-        } else if (loanClass !== returnClassFilter.trim().toLowerCase()) {
+        } else if (!matchesKelasUnitOption(returnClassFilter, loan.kelas)) {
           return false;
         }
       }
@@ -866,7 +870,7 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
           ) {
             return;
           }
-        } else if (loan.kelas !== renewClassFilter) {
+        } else if (!matchesKelasUnitOption(renewClassFilter, loan.kelas)) {
           return;
         }
       }
@@ -1418,7 +1422,7 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
                   <option value="GURU_TENDIK">Guru & Tendik</option>
                   {uniqueClasses.map((kls) => (
                     <option key={kls} value={kls}>
-                      Kelas: {kls}
+                      {kls === 'Guru' || kls === 'Staff' ? kls : `Kelas: ${kls}`}
                     </option>
                   ))}
                 </select>
@@ -2034,7 +2038,7 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
                           <option value="GURU_TENDIK">Guru & Tendik</option>
                           {uniqueClasses.map((kls) => (
                             <option key={kls} value={kls}>
-                              Kelas {kls}
+                              {kls === 'Guru' || kls === 'Staff' ? kls : `Kelas ${kls}`}
                             </option>
                           ))}
                         </select>
@@ -2426,7 +2430,7 @@ export const SirkulasiView: React.FC<SirkulasiViewProps> = ({ dbState }) => {
                   <option value="GURU_TENDIK">Guru & Tenaga Kependidikan</option>
                   {uniqueClasses.map((kls) => (
                     <option key={kls} value={kls}>
-                      Kelas {kls}
+                      {kls === 'Guru' || kls === 'Staff' ? kls : `Kelas ${kls}`}
                     </option>
                   ))}
                 </select>

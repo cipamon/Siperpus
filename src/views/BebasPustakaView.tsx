@@ -27,6 +27,7 @@ import QRCode from 'qrcode';
 import { DatabaseState, db } from '../services/db';
 import { Anggota, PejabatPenandatangan } from '../types';
 import { KopSurat } from '../components/KopSurat';
+import { normalizeKelasUnitOption, matchesKelasUnitOption } from '../utils/kelasUnitOption';
 import {
   InteractiveSignatureBlock,
   SignatoryTransformPatch,
@@ -360,9 +361,10 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
   const uniqueClasses = useMemo(() => {
     const set = new Set<string>();
     anggota.forEach((a) => {
-      if (a.kelas && a.kelas !== '-') set.add(a.kelas);
+      const normalized = normalizeKelasUnitOption(a.kelas, a.jenisAnggota);
+      if (normalized) set.add(normalized);
     });
-    return Array.from(set).sort();
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id-ID', { numeric: true, sensitivity: 'base' }));
   }, [anggota]);
 
   // Calculate clearance status for every member
@@ -398,7 +400,7 @@ export const BebasPustakaView: React.FC<BebasPustakaViewProps> = ({
     const q = searchQuery.trim().toLowerCase();
     return memberClearanceList.filter((item) => {
       const m = item.member;
-      if (filterKelas !== 'ALL' && m.kelas !== filterKelas) return false;
+      if (filterKelas !== 'ALL' && !matchesKelasUnitOption(filterKelas, m.kelas, m.jenisAnggota)) return false;
       if (filterStatusTangggungan === 'BEBAS' && !item.isEligible) return false;
       if (filterStatusTangggungan === 'ADA_TANGGUNGAN' && item.isEligible) return false;
       if (!q) return true;

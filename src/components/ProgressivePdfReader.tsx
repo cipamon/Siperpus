@@ -98,7 +98,7 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
   const onAutoFallbackRef = useRef(onAutoFallback);
   onAutoFallbackRef.current = onAutoFallback;
 
-  const proxyUrl = pdfUrl.startsWith('/api/')
+  const proxyUrl = pdfUrl.startsWith('/') && !pdfUrl.startsWith('//')
     ? pdfUrl
     : `/api/sibi/pdf?url=${encodeURIComponent(pdfUrl)}&mode=inline&title=${encodeURIComponent(title)}`;
 
@@ -198,7 +198,7 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
         const headProbePromise = (async () => {
           try {
             const headController = new AbortController();
-            const headTimer = setTimeout(() => headController.abort(), 14000);
+            const headTimer = setTimeout(() => headController.abort(), 10000);
             const headRes = await fetch(proxyUrl, {
               method: 'HEAD',
               signal: headController.signal,
@@ -231,21 +231,15 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
           throw new Error('Dokumen tidak tersedia sebagai PDF langsung.');
         }
 
-        // Adaptive Byte-Range chunk size (fewer HTTP requests = faster & rate-limit friendly):
-        // - >= 200MB (e.g., 500MB–2GB): 1MB chunks -> 8x fewer HTTP round trips
-        // - >= 40MB: 512KB chunks
-        // - < 40MB: 256KB chunks
-        const chunkSize =
-          knownLength >= 200 * 1024 * 1024
-            ? 1048576
-            : knownLength >= 40 * 1024 * 1024
-            ? 524288
-            : 262144;
+        // Adaptive Byte-Range chunk size (aligned with server 1MB head & XRef tail pre-warm chunks):
+        // - >= 10MB: 1MB chunks -> 2x–4x fewer HTTP round trips & instant RAM hit on head/tail
+        // - < 10MB: 512KB chunks
+        const chunkSize = knownLength >= 10 * 1024 * 1024 ? 1048576 : 524288;
 
-        // CRITICAL FOR 500MB+ PDFs:
-        // When HTTP Range is supported (or file is large), set disableStream: true + disableAutoFetch: true
-        // so PDF.js NEVER opens a full-file 500MB GET stream and ONLY fetches trailer/XRef + active page chunks!
-        const forcePureRange = supportsRange || knownLength >= 20 * 1024 * 1024;
+        // CRITICAL FOR >=10MB / 500MB+ PDFs:
+        // When HTTP Range is supported (or file is >=10MB), set disableStream: true + disableAutoFetch: true
+        // so PDF.js NEVER opens a full-file GET stream and ONLY fetches trailer/XRef + active page chunks!
+        const forcePureRange = supportsRange || knownLength >= 10 * 1024 * 1024;
 
         loadingTask = pdfjs.getDocument({
           url: proxyUrl,
@@ -646,6 +640,7 @@ export const ProgressivePdfReader: React.FC<ProgressivePdfReaderProps> = ({
               {downloadUrl && (
                 <a
                   href={downloadUrl}
+                  download={`${title.replace(/[^a-zA-Z0-9_\-\s]/g, '_')}.pdf`}
                   target="_blank"
                   rel="noreferrer"
                   className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"

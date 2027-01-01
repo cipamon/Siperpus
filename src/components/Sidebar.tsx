@@ -18,6 +18,7 @@ import {
   LogOut,
   MessageSquare,
   MessageSquarePlus,
+  Star,
   FileCheck2,
   ClipboardCheck,
   X,
@@ -146,6 +147,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       shadow: '0 10px 20px -8px rgba(225, 29, 72, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
       accent: '#E11D48',
     },
+    'kritik-saran': {
+      gradient: 'linear-gradient(135deg, #F59E0B 0%, #D97706 55%, #B45309 100%)',
+      shadow: '0 10px 20px -8px rgba(217, 119, 6, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
+      accent: '#D97706',
+    },
     'stock-opname': {
       gradient: 'linear-gradient(135deg, #14B8A6 0%, #0D9488 55%, #0F766E 100%)',
       shadow: '0 10px 20px -8px rgba(13, 148, 136, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
@@ -208,6 +214,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { key: 'ruang-baca', label: 'Ruang Baca Virtual', icon: <BookOpen className="w-[18px] h-[18px]" /> },
     { key: 'karya-siswa-guru', label: 'Karya Siswa & Guru', icon: <Clapperboard className="w-[18px] h-[18px]" /> },
     { key: 'request-buku', label: 'Request / Usulan Buku', icon: <MessageSquarePlus className="w-[18px] h-[18px]" /> },
+    { key: 'kritik-saran', label: 'Kritik & Saran', icon: <Star className="w-[18px] h-[18px]" /> },
     { key: 'stock-opname', label: 'Stock Opname Barcode', icon: <ClipboardCheck className="w-[18px] h-[18px]" /> },
     { key: 'bebas-pustaka', label: 'Surat Bebas Pustaka', icon: <FileCheck2 className="w-[18px] h-[18px]" />, group: 'Pencetakan & Surat Resmi' },
     { key: 'barcode', label: 'Barcode & Label Buku', icon: <Barcode className="w-[18px] h-[18px]" /> },

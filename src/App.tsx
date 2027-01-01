@@ -41,6 +41,7 @@ const PenggunaView = lazyNamed(() => import('./views/PenggunaView'), 'PenggunaVi
 const LogAktivitasView = lazyNamed(() => import('./views/LogAktivitasView'), 'LogAktivitasView');
 const GasCodeView = lazyNamed(() => import('./views/GasCodeView'), 'GasCodeView');
 const RequestBukuView = lazyNamed(() => import('./views/RequestBukuView'), 'RequestBukuView');
+const KritikSaranAdminView = lazyNamed(() => import('./views/KritikSaranAdminView'), 'KritikSaranAdminView');
 const BebasPustakaView = lazyNamed(() => import('./views/BebasPustakaView'), 'BebasPustakaView');
 const StockOpnameView = lazyNamed(() => import('./views/StockOpnameView'), 'StockOpnameView');
 const RuangBacaAdminView = lazyNamed(() => import('./views/RuangBacaAdminView'), 'RuangBacaAdminView');
@@ -146,6 +147,7 @@ export default function App() {
   const tabTransitionClass = 'catalog-enter-fade';
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [preSelectedMemberId, setPreSelectedMemberId] = useState<string | null>(null);
+  const [initialLaporanType, setInitialLaporanType] = useState<string | undefined>(undefined);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
   const activeTheme = DASHBOARD_THEMES[0];
 
@@ -328,6 +330,7 @@ export default function App() {
             onSelectTab={(tab) => {
               setCurrentTab(tab);
               setPreSelectedMemberId(null);
+              if (tab !== 'laporan') setInitialLaporanType(undefined);
             }}
             userRole={userRole}
             isMobileOpen={isMobileOpen}
@@ -407,6 +410,16 @@ export default function App() {
               />
             )}
 
+            {currentTab === 'kritik-saran' && (
+              <KritikSaranAdminView
+                dbState={dbState}
+                onNavigateToLaporan={() => {
+                  setInitialLaporanType('rating_kritik_saran');
+                  setCurrentTab('laporan');
+                }}
+              />
+            )}
+
             {currentTab === 'stock-opname' && <StockOpnameView dbState={dbState} />}
 
             {currentTab === 'bebas-pustaka' && (
@@ -422,7 +435,9 @@ export default function App() {
               <KartuAnggotaView dbState={dbState} preSelectedMemberId={preSelectedMemberId} />
             )}
 
-            {currentTab === 'laporan' && <LaporanView dbState={dbState} />}
+            {currentTab === 'laporan' && (
+              <LaporanView dbState={dbState} initialReportType={initialLaporanType as any} />
+            )}
 
             {currentTab === 'import-export' && <ImportExportView dbState={dbState} />}
 

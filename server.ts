@@ -348,7 +348,9 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
       reservasiBuku: circ.deletedReservasiBuku,
       kunjungan: vis.deletedKunjungan,
       requestBuku: vis.deletedRequestBuku,
+      feedbackLayanan: vis.deletedFeedbackLayanan,
       ulasanBuku: vis.deletedUlasanBuku,
+      chatPesan: vis.deletedChatPesan,
     });
     currentDb.deletedRecords = currentDr;
 
@@ -552,8 +554,22 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
       );
       currentDb.requestBuku = mergedReqs;
     }
+    if (Array.isArray(vis.feedbackLayanan) && (vis.feedbackLayanan.length > 0 || Object.keys(currentDr.feedbackLayanan || {}).length > 0)) {
+      const mergedFb = mergeCollectionWithTombstonesServer(currentDb.feedbackLayanan || [], vis.feedbackLayanan, currentDr.feedbackLayanan, false);
+      mergedFb.sort((a: any, b: any) =>
+        String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+      );
+      currentDb.feedbackLayanan = mergedFb;
+    }
     if (Array.isArray(vis.ulasanBuku) && (vis.ulasanBuku.length > 0 || Object.keys(currentDr.ulasanBuku || {}).length > 0)) {
       currentDb.ulasanBuku = mergeCollectionWithTombstonesServer(currentDb.ulasanBuku || [], vis.ulasanBuku, currentDr.ulasanBuku, false);
+    }
+    if (Array.isArray(vis.chatPesan) && (vis.chatPesan.length > 0 || Object.keys(currentDr.chatPesan || {}).length > 0)) {
+      const mergedChat = mergeCollectionWithTombstonesServer(currentDb.chatPesan || [], vis.chatPesan, currentDr.chatPesan, false);
+      mergedChat.sort((a: any, b: any) =>
+        String(a.timestamp || '').localeCompare(String(b.timestamp || ''))
+      );
+      currentDb.chatPesan = mergedChat;
     }
     const pubLogs = Array.isArray(vis.logs) ? vis.logs : [];
     const locLogs = Array.isArray(currentDb.logs) ? currentDb.logs : [];
@@ -572,11 +588,49 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
     const localSettingsTime = Number(currentDb.settings?._settingsUpdatedAt || 0);
     const cloudSettingsTime = Number(sett?._settingsUpdatedAt || 0);
     const effectiveCloudTime = Math.max(cloudSettingsTime, settDocUpdatedAtMs || 0);
+    const mergeKaryaListsServer = (
+      localList: any[],
+      incomingList: any[],
+      deletedMap: Record<string, number>
+    ): any[] => {
+      const byId = new Map<string, any>();
+      for (const item of Array.isArray(localList) ? localList : []) {
+        if (!item || !item.id) continue;
+        const delTs = Number(deletedMap[item.id] || 0);
+        const itemTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+        if (delTs > 0 && delTs >= itemTs) continue;
+        byId.set(item.id, item);
+      }
+      for (const item of Array.isArray(incomingList) ? incomingList : []) {
+        if (!item || !item.id) continue;
+        const delTs = Number(deletedMap[item.id] || 0);
+        const nextTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+        if (delTs > 0 && delTs >= nextTs) continue;
+        const prev = byId.get(item.id);
+        if (!prev) {
+          byId.set(item.id, item);
+        } else {
+          const prevTs = Date.parse(prev.updatedAt || prev.createdAt || '') || 0;
+          if (nextTs > prevTs) {
+            byId.set(item.id, { ...prev, ...item, coverUrl: item.coverUrl || prev.coverUrl });
+          } else if (!prev.coverUrl && item.coverUrl) {
+            byId.set(item.id, { ...prev, coverUrl: item.coverUrl });
+          }
+        }
+      }
+      return Array.from(byId.values()).sort((a, b) =>
+        String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+      );
+    };
+
     const localKarya = Array.isArray(currentDb.settings?.karyaSiswaGuru)
       ? currentDb.settings.karyaSiswaGuru
       : [];
     const cloudKarya = Array.isArray(sett?.karyaSiswaGuru) ? sett.karyaSiswaGuru : [];
-    const shouldRecoverCloudKarya = localKarya.length === 0 && cloudKarya.length > 0;
+    const preDeletedKarya: Record<string, number> = currentDb.deletedRecords?.karya || {};
+    const mergedSettKarya = mergeKaryaListsServer(localKarya, cloudKarya, preDeletedKarya);
+    const shouldRecoverCloudKarya =
+      cloudKarya.length > 0 && mergedSettKarya.length > localKarya.length;
     if (
       sett &&
       Object.keys(sett).length > 0 &&
@@ -594,13 +648,38 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
             ? incomingVal
             : localVal || '';
       }
+      // Preserve locally stored inline data: blobs inside ruangBacaCustomBooks when cloud copy stripped them
+      const localCustomBooks = Array.isArray(currentDb.settings?.ruangBacaCustomBooks)
+        ? currentDb.settings.ruangBacaCustomBooks
+        : [];
+      const cloudCustomBooks = Array.isArray(sett?.ruangBacaCustomBooks)
+        ? sett.ruangBacaCustomBooks
+        : null;
+      let resolvedCustomBooks = localCustomBooks;
+      if (cloudCustomBooks) {
+        const localById = new Map<string, any>(
+          localCustomBooks.filter((b: any) => b && b.id).map((b: any) => [String(b.id), b])
+        );
+        resolvedCustomBooks = cloudCustomBooks.map((cb: any) => {
+          const lb = cb?.id ? localById.get(String(cb.id)) : undefined;
+          if (!lb) return cb;
+          return {
+            ...lb,
+            ...cb,
+            image: cb.image && String(cb.image).trim() ? cb.image : lb.image,
+            attachment: cb.attachment && String(cb.attachment).trim() ? cb.attachment : lb.attachment,
+            sibiUrl: cb.sibiUrl && String(cb.sibiUrl).trim() ? cb.sibiUrl : lb.sibiUrl,
+            sourceUrl: cb.sourceUrl && String(cb.sourceUrl).trim() ? cb.sourceUrl : lb.sourceUrl,
+          };
+        });
+      }
       currentDb.settings = {
         ...(currentDb.settings || {}),
         ...sett,
         ...preservedMedia,
-        ...(cloudKarya.length === 0 && localKarya.length > 0
-          ? { karyaSiswaGuru: localKarya }
-          : {}),
+        ruangBacaCustomBooks: resolvedCustomBooks,
+        karyaSiswaGuru: mergedSettKarya,
+        karyaPublishedCount: mergedSettKarya.filter((k: any) => k?.status === 'TERBIT').length,
         _settingsUpdatedAt: effectiveCloudTime || localSettingsTime,
         googleAppsScriptUrl:
           sett?.googleAppsScriptUrl ||
@@ -610,7 +689,8 @@ async function syncDatabaseFromFirestoreToServer(forceWrite: boolean = false): P
     } else if (shouldRecoverCloudKarya) {
       currentDb.settings = {
         ...(currentDb.settings || {}),
-        karyaSiswaGuru: cloudKarya,
+        karyaSiswaGuru: mergedSettKarya,
+        karyaPublishedCount: mergedSettKarya.filter((k: any) => k?.status === 'TERBIT').length,
         ...(Array.isArray(sett?.karyaAllowDownloadUserIds) &&
         (!Array.isArray(currentDb.settings?.karyaAllowDownloadUserIds) ||
           currentDb.settings.karyaAllowDownloadUserIds.length === 0)
@@ -1131,6 +1211,14 @@ if (!fs.existsSync(KARYA_HTML_DIR)) {
 // -------------------------------------------------------------
 const sseClients = new Set<any>();
 
+function bumpDbRevision(dbData: any): number {
+  const nextRev = Math.max(Number(dbData?._revision || 0) + 1, Date.now());
+  if (dbData && typeof dbData === 'object') {
+    dbData._revision = nextRev;
+  }
+  return nextRev;
+}
+
 function broadcastDatabaseUpdate(
   source = 'server',
   summary = 'DB_UPDATED',
@@ -1322,6 +1410,26 @@ function buildPublicDatabaseSnapshot(parsed: any): any {
       }))
     : [];
 
+  const compactFeedbackLayanan = Array.isArray(parsed.feedbackLayanan)
+    ? parsed.feedbackLayanan.map((f: any) => ({
+        id: f.id,
+        nomorFeedback: f.nomorFeedback || f.id,
+        nama: f.anonim ? 'Anonim' : String(f.nama || 'Anonim').slice(0, 120),
+        anonim: Boolean(f.anonim),
+        kategoriPemustaka: f.kategoriPemustaka || 'Siswa',
+        kelasUnit: f.anonim ? '-' : String(f.kelasUnit || '-').slice(0, 80),
+        rating: Math.min(5, Math.max(1, Math.round(Number(f.rating) || 5))),
+        aspek: String(f.aspek || 'Pelayanan Umum').slice(0, 80),
+        jenis: f.jenis || 'RATING',
+        pesan: String(f.pesan || '').slice(0, 1500),
+        status: f.status || 'BARU',
+        tanggapanPetugas: String(f.tanggapanPetugas || '').slice(0, 1500),
+        ditanggapiAt: f.ditanggapiAt || undefined,
+        createdAt: f.createdAt || '',
+        updatedAt: f.updatedAt || f.createdAt || '',
+      }))
+    : [];
+
   return {
     ...parsed,
     _partialPublicMode: true,
@@ -1332,6 +1440,7 @@ function buildPublicDatabaseSnapshot(parsed: any): any {
     anggota: compactAnggota,
     eksemplar: compactEksemplar,
     kunjungan: compactKunjungan,
+    feedbackLayanan: compactFeedbackLayanan,
   };
 }
 
@@ -1656,7 +1765,7 @@ app.get('/api/settings', (req, res) => {
     if (!settings) {
       return res.status(404).json({ success: false, error: 'Pengaturan belum tersedia' });
     }
-    const cacheKey = `${Number(settings._settingsUpdatedAt || 0)}:${Number(settings.publikContentRevision || 0)}:${Array.isArray(settings.karyaSiswaGuru) ? settings.karyaSiswaGuru.length : 0}`;
+    const cacheKey = `${Number(settings._settingsUpdatedAt || 0)}:${Number(settings.publikContentRevision || 0)}:${Array.isArray(settings.karyaSiswaGuru) ? settings.karyaSiswaGuru.length : 0}:${Array.isArray(settings.ruangBacaCustomBooks) ? settings.ruangBacaCustomBooks.length : 0}`;
     if (!cachedSettingsResponse || cachedSettingsResponse.key !== cacheKey) {
       const json = JSON.stringify({ success: true, settings });
       const hash = crypto.createHash('md5').update(cacheKey).digest('hex').slice(0, 12);
@@ -1752,6 +1861,24 @@ app.post('/api/settings', (req, res) => {
           String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
         );
       }
+    }
+    if (Array.isArray(sanitizedIncoming.ruangBacaCustomBooks)) {
+      const existingCustom = Array.isArray(current.ruangBacaCustomBooks) ? current.ruangBacaCustomBooks : [];
+      const existingById = new Map<string, any>(
+        existingCustom.filter((b: any) => b && b.id).map((b: any) => [String(b.id), b])
+      );
+      sanitizedIncoming.ruangBacaCustomBooks = sanitizedIncoming.ruangBacaCustomBooks.map((cb: any) => {
+        const lb = cb?.id ? existingById.get(String(cb.id)) : undefined;
+        if (!lb) return cb;
+        return {
+          ...lb,
+          ...cb,
+          image: cb.image && String(cb.image).trim() ? cb.image : lb.image,
+          attachment: cb.attachment && String(cb.attachment).trim() ? cb.attachment : lb.attachment,
+          sibiUrl: cb.sibiUrl && String(cb.sibiUrl).trim() ? cb.sibiUrl : lb.sibiUrl,
+          sourceUrl: cb.sourceUrl && String(cb.sourceUrl).trim() ? cb.sourceUrl : lb.sourceUrl,
+        };
+      });
     }
     const updated: Record<string, any> = {
       ...current,
@@ -2176,6 +2303,324 @@ app.delete('/api/karya/html/:id', (req, res) => {
     return res.json({ success: true });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Gagal menghapus file HTML.' });
+  }
+});
+
+// Bounded in-memory cache for fetched Google Drive HTML apps (max 30 items, 10 min TTL)
+const GDRIVE_HTML_CACHE_MAX = 30;
+const GDRIVE_HTML_CACHE_TTL_MS = 10 * 60 * 1000;
+const gdriveHtmlCache = new Map<string, { html: string; sizeBytes: number; expiresAt: number }>();
+
+function isAllowedGoogleDriveHost(hostname: string): boolean {
+  const h = String(hostname || '').toLowerCase();
+  return (
+    h === 'drive.google.com' ||
+    h === 'drive.usercontent.google.com' ||
+    h === 'docs.google.com' ||
+    h.endsWith('.googleusercontent.com')
+  );
+}
+
+function isLikelyHtmlDocument(text: string): boolean {
+  const head = text.slice(0, 4096).trimStart();
+  if (!head) return false;
+  return (
+    /^<!doctype\s+html\b/i.test(head) ||
+    /<html[\s>]/i.test(head) ||
+    /<head[\s>]/i.test(head) ||
+    /<body[\s>]/i.test(head) ||
+    /<script[\s>]/i.test(head) ||
+    /<style[\s>]/i.test(head) ||
+    /<div[\s>]/i.test(head)
+  );
+}
+
+function isGoogleLoginWallHtml(text: string): boolean {
+  const sample = text.slice(0, 8192);
+  return (
+    /accounts\.google\.com\/ServiceLogin|accounts\.google\.com\/v3\/signin/i.test(sample) &&
+    /<title[^>]*>[^<]*(Sign in|Masuk|Google Drive - Access Denied|Akses Ditolak)/i.test(sample)
+  );
+}
+
+function isGoogleDriveVirusWarningHtml(text: string): boolean {
+  return (
+    /id="download-form"|action="https:\/\/drive\.usercontent\.google\.com\/download"/i.test(text) &&
+    /confirm=/i.test(text)
+  );
+}
+
+function buildDriveConfirmDownloadUrl(html: string, fileId: string): string | null {
+  try {
+    const confirmMatch = html.match(/name="confirm"\s+value="([^"]+)"/i) || html.match(/[?&]confirm=([a-zA-Z0-9_-]+)/i);
+    const uuidMatch = html.match(/name="uuid"\s+value="([^"]+)"/i);
+    const confirm = confirmMatch?.[1] || 't';
+    const uuid = uuidMatch?.[1] || '';
+    const params = new URLSearchParams({
+      id: fileId,
+      export: 'download',
+      confirm,
+    });
+    if (uuid) params.set('uuid', uuid);
+    return `https://drive.usercontent.google.com/download?${params.toString()}`;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchGoogleDriveUrlWithAllowlist(
+  initialUrl: string,
+  maxBytes: number
+): Promise<{ ok: boolean; status: number; contentType: string; text: string; finalHost: string; error?: string }> {
+  let currentUrl = initialUrl;
+  const maxRedirects = 5;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    let parsed: URL;
+    try {
+      parsed = new URL(currentUrl);
+    } catch {
+      return { ok: false, status: 400, contentType: '', text: '', finalHost: '', error: 'URL Google Drive tidak valid.' };
+    }
+    if (parsed.protocol !== 'https:' || !isAllowedGoogleDriveHost(parsed.hostname)) {
+      if (parsed.hostname.toLowerCase() === 'accounts.google.com') {
+        return {
+          ok: false,
+          status: 403,
+          contentType: '',
+          text: '',
+          finalHost: parsed.hostname,
+          error: "File Google Drive belum dibagikan untuk publik. Ubah akses ke 'Siapa saja yang memiliki link'.",
+        };
+      }
+      return { ok: false, status: 403, contentType: '', text: '', finalHost: parsed.hostname, error: 'Redirect ke domain non-Google ditolak.' };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    let res: Response;
+    try {
+      res = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; SIPERPUS-SMASA-KaryaRunner/1.0)',
+          Accept: 'text/html,application/xhtml+xml,text/plain,*/*;q=0.8',
+        },
+      });
+    } catch (err: any) {
+      clearTimeout(timer);
+      return {
+        ok: false,
+        status: 502,
+        contentType: '',
+        text: '',
+        finalHost: parsed.hostname,
+        error: err?.name === 'AbortError' ? 'Waktu koneksi ke Google Drive habis.' : 'Gagal menghubungi Google Drive.',
+      };
+    }
+    clearTimeout(timer);
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) {
+        return { ok: false, status: 502, contentType: '', text: '', finalHost: parsed.hostname, error: 'Redirect Google Drive tidak lengkap.' };
+      }
+      currentUrl = new URL(loc, currentUrl).toString();
+      continue;
+    }
+
+    if (!res.ok) {
+      const msg =
+        res.status === 404
+          ? 'File tidak ditemukan di Google Drive.'
+          : res.status === 403
+          ? "Akses file Google Drive ditolak. Pastikan berbagi diatur ke 'Siapa saja yang memiliki link'."
+          : `Google Drive mengembalikan status ${res.status}.`;
+      return { ok: false, status: res.status, contentType: '', text: '', finalHost: parsed.hostname, error: msg };
+    }
+
+    const contentLength = Number(res.headers.get('content-length') || 0);
+    if (contentLength > maxBytes) {
+      return { ok: false, status: 413, contentType: '', text: '', finalHost: parsed.hostname, error: 'Ukuran file HTML melebihi batas maksimal 5 MB.' };
+    }
+
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      return { ok: false, status: 413, contentType, text: '', finalHost: parsed.hostname, error: 'Ukuran file HTML melebihi batas maksimal 5 MB.' };
+    }
+
+    return {
+      ok: true,
+      status: res.status,
+      contentType,
+      text: buf.toString('utf8'),
+      finalHost: parsed.hostname,
+    };
+  }
+  return { ok: false, status: 508, contentType: '', text: '', finalHost: '', error: 'Terlalu banyak pengalihan dari Google Drive.' };
+}
+
+async function loadGoogleDriveHtmlContent(
+  fileId: string,
+  bypassCache: boolean = false
+): Promise<{ ok: boolean; status: number; html?: string; sizeBytes?: number; error?: string }> {
+  const now = Date.now();
+  if (!bypassCache) {
+    const cached = gdriveHtmlCache.get(fileId);
+    if (cached && cached.expiresAt > now) {
+      return { ok: true, status: 200, html: cached.html, sizeBytes: cached.sizeBytes };
+    }
+  }
+
+  const candidateUrls = [
+    `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`,
+    `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`,
+  ];
+
+  let lastError = 'Gagal memuat file HTML dari Google Drive.';
+  let lastStatus = 502;
+
+  for (const url of candidateUrls) {
+    const fetched = await fetchGoogleDriveUrlWithAllowlist(url, KARYA_HTML_MAX_BYTES);
+    if (!fetched.ok) {
+      lastError = fetched.error || lastError;
+      lastStatus = fetched.status || lastStatus;
+      if (fetched.status === 403 || fetched.status === 404 || fetched.status === 413) {
+        return { ok: false, status: lastStatus, error: lastError };
+      }
+      continue;
+    }
+
+    let htmlText = fetched.text;
+    if (isGoogleLoginWallHtml(htmlText)) {
+      return {
+        ok: false,
+        status: 403,
+        error: "File Google Drive belum dibagikan untuk publik. Ubah akses ke 'Siapa saja yang memiliki link'.",
+      };
+    }
+
+    if (isGoogleDriveVirusWarningHtml(htmlText)) {
+      const confirmUrl = buildDriveConfirmDownloadUrl(htmlText, fileId);
+      if (confirmUrl) {
+        const confirmed = await fetchGoogleDriveUrlWithAllowlist(confirmUrl, KARYA_HTML_MAX_BYTES);
+        if (!confirmed.ok) {
+          return { ok: false, status: confirmed.status, error: confirmed.error || lastError };
+        }
+        htmlText = confirmed.text;
+      }
+    }
+
+    if (
+      /application\/pdf/i.test(fetched.contentType) ||
+      htmlText.slice(0, 8).startsWith('%PDF-')
+    ) {
+      return { ok: false, status: 415, error: 'Tautan Google Drive ini berisi file PDF, bukan file HTML.' };
+    }
+    if (
+      /^(image|video|audio)\//i.test(fetched.contentType) ||
+      /application\/(zip|octet-stream-compressed|vnd\.)/i.test(fetched.contentType)
+    ) {
+      return { ok: false, status: 415, error: 'File di Google Drive bukan dokumen HTML (.html/.htm).' };
+    }
+    if (!isLikelyHtmlDocument(htmlText)) {
+      return {
+        ok: false,
+        status: 415,
+        error: 'Isi file Google Drive tidak terdeteksi sebagai halaman HTML (.html/.htm) yang dapat dijalankan.',
+      };
+    }
+
+    const sizeBytes = Buffer.byteLength(htmlText, 'utf8');
+    if (gdriveHtmlCache.size >= GDRIVE_HTML_CACHE_MAX) {
+      const oldestKey = gdriveHtmlCache.keys().next().value;
+      if (oldestKey !== undefined) gdriveHtmlCache.delete(oldestKey);
+    }
+    gdriveHtmlCache.set(fileId, { html: htmlText, sizeBytes, expiresAt: now + GDRIVE_HTML_CACHE_TTL_MS });
+    return { ok: true, status: 200, html: htmlText, sizeBytes };
+  }
+
+  return { ok: false, status: lastStatus, error: lastError };
+}
+
+function renderSandboxErrorHtml(message: string): string {
+  const escaped = String(message || 'Gagal memuat file HTML.')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  return `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gagal Memuat HTML</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#1e293b;padding:24px;box-sizing:border-box}.card{max-width:460px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;text-align:center;box-shadow:0 8px 24px rgba(15,23,42,.06)}h2{margin:0 0 8px;font-size:16px;color:#0f172a}p{margin:0;font-size:13px;line-height:1.6;color:#475569}</style></head><body><div class="card"><h2>File HTML Google Drive Belum Dapat Dijalankan</h2><p>${escaped}</p></div></body></html>`;
+}
+
+// GET /api/karya/gdrive-html/:fileId - Safely fetch & execute a public HTML file from Google Drive in an opaque CSP sandbox
+app.get('/api/karya/gdrive-html/:fileId', async (req, res) => {
+  try {
+    const fileId = String(req.params.fileId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{10,120}$/.test(fileId)) {
+      if (req.query.check === '1') {
+        return res.status(400).json({ success: false, isHtml: false, error: 'ID file Google Drive tidak valid.' });
+      }
+      return res.status(400).type('text/html; charset=utf-8').send(renderSandboxErrorHtml('ID file Google Drive tidak valid.'));
+    }
+
+    const bypassCache = req.query.refresh === '1';
+    const result = await loadGoogleDriveHtmlContent(fileId, bypassCache);
+
+    if (req.query.check === '1') {
+      if (!result.ok || !result.html) {
+        return res.status(result.status || 400).json({
+          success: false,
+          isHtml: false,
+          error: result.error || 'Gagal memeriksa file HTML di Google Drive.',
+        });
+      }
+      const titleMatch = result.html.match(/<title[^>]*>([^<]{1,120})<\/title>/i);
+      const cleanTitle = titleMatch?.[1]?.trim() || '';
+      return res.json({
+        success: true,
+        isHtml: true,
+        fileId,
+        url: `/api/karya/gdrive-html/${fileId}`,
+        directUrl: `https://drive.google.com/file/d/${fileId}/view`,
+        sizeBytes: result.sizeBytes || 0,
+        title: cleanTitle,
+      });
+    }
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cache-Control', 'private, no-cache');
+    res.setHeader(
+      'Content-Security-Policy',
+      "sandbox allow-scripts allow-forms allow-popups; default-src 'self' https: http: data: blob: 'unsafe-inline' 'unsafe-eval';"
+    );
+
+    if (!result.ok || !result.html) {
+      return res
+        .status(result.status || 502)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(renderSandboxErrorHtml(result.error || 'Gagal memuat file HTML dari Google Drive.'));
+    }
+
+    if (req.query.raw === '1') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(result.html);
+    }
+
+    const storageShim = `<script>(function(){function mk(){var m=Object.create(null);return{getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(m,k)?m[k]:null;},setItem:function(k,v){m[String(k)]=String(v);},removeItem:function(k){delete m[String(k)];},clear:function(){m=Object.create(null);},key:function(i){var ks=Object.keys(m);return i>=0&&i<ks.length?ks[i]:null;},get length(){return Object.keys(m).length;}};}['localStorage','sessionStorage'].forEach(function(n){try{var t=window[n];t.getItem('__t');}catch(e){try{Object.defineProperty(window,n,{configurable:true,value:mk()});}catch(_){}}});})();</script>`;
+    const injectedHtml = /<head(\s[^>]*)?>/i.test(result.html)
+      ? result.html.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${storageShim}`)
+      : `${storageShim}${result.html}`;
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Content-Disposition', 'inline');
+    return res.send(injectedHtml);
+  } catch {
+    if (req.query.check === '1') {
+      return res.status(500).json({ success: false, isHtml: false, error: 'Gagal memuat file HTML dari Google Drive.' });
+    }
+    return res.status(500).type('text/html; charset=utf-8').send(renderSandboxErrorHtml('Terjadi kesalahan server saat memuat file HTML.'));
   }
 });
 
@@ -2659,7 +3104,7 @@ app.post('/api/db', (req, res) => {
         );
       }
       if (Array.isArray(existing.peminjaman) || Array.isArray(payload.peminjaman)) {
-        payload.peminjaman = mergeCollectionWithTombstonesServer(
+        payload.peminjaman = mergeLoansWithTombstonesServer(
           existing.peminjaman || [],
           payload.peminjaman || [],
           mergedDeletedRecords.peminjaman,
@@ -2687,6 +3132,17 @@ app.post('/api/db', (req, res) => {
           existing.requestBuku || [],
           payload.requestBuku || [],
           mergedDeletedRecords.requestBuku,
+          true
+        );
+      }
+      if (Array.isArray(payload.eksemplar) && Array.isArray(payload.peminjaman)) {
+        reconcileExemplarStatusesServer(payload.eksemplar, payload.peminjaman);
+      }
+      if (Array.isArray(existing.feedbackLayanan) || Array.isArray(payload.feedbackLayanan)) {
+        payload.feedbackLayanan = mergeCollectionWithTombstonesServer(
+          existing.feedbackLayanan || [],
+          payload.feedbackLayanan || [],
+          mergedDeletedRecords.feedbackLayanan,
           true
         );
       }
@@ -2742,12 +3198,47 @@ app.post('/api/db', (req, res) => {
         const existingSettingsTime = Number(existingSettings._settingsUpdatedAt || 0);
         const incomingSettingsTime = Number(payload.settings._settingsUpdatedAt || 0);
 
+        const existingKaryaList = Array.isArray(existingSettings.karyaSiswaGuru)
+          ? existingSettings.karyaSiswaGuru
+          : [];
+        const incomingKaryaList = Array.isArray(payload.settings.karyaSiswaGuru)
+          ? payload.settings.karyaSiswaGuru
+          : [];
+        const karyaDelMap: Record<string, number> = mergedDeletedRecords.karya || {};
+        const mergedKaryaMap = new Map<string, any>();
+        for (const item of existingKaryaList) {
+          if (!item || !item.id) continue;
+          const delTs = Number(karyaDelMap[item.id] || 0);
+          const itemTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+          if (delTs > 0 && delTs >= itemTs) continue;
+          mergedKaryaMap.set(item.id, item);
+        }
+        for (const item of incomingKaryaList) {
+          if (!item || !item.id) continue;
+          const delTs = Number(karyaDelMap[item.id] || 0);
+          const nextTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+          if (delTs > 0 && delTs >= nextTs) continue;
+          const prev = mergedKaryaMap.get(item.id);
+          if (!prev) {
+            mergedKaryaMap.set(item.id, item);
+          } else {
+            const prevTs = Date.parse(prev.updatedAt || prev.createdAt || '') || 0;
+            if (nextTs > prevTs) {
+              mergedKaryaMap.set(item.id, { ...prev, ...item, coverUrl: item.coverUrl || prev.coverUrl });
+            } else if (!prev.coverUrl && item.coverUrl) {
+              mergedKaryaMap.set(item.id, { ...prev, coverUrl: item.coverUrl });
+            }
+          }
+        }
+        const mergedKaryaArr = Array.from(mergedKaryaMap.values()).sort((a, b) =>
+          String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+        );
         const preservedKarya =
-          Array.isArray(existingSettings.karyaSiswaGuru) &&
-          existingSettings.karyaSiswaGuru.length > 0 &&
-          (!Array.isArray(payload.settings.karyaSiswaGuru) ||
-            payload.settings.karyaSiswaGuru.length === 0)
-            ? { karyaSiswaGuru: existingSettings.karyaSiswaGuru }
+          mergedKaryaArr.length > 0
+            ? {
+                karyaSiswaGuru: mergedKaryaArr,
+                karyaPublishedCount: mergedKaryaArr.filter((k: any) => k?.status === 'TERBIT').length,
+              }
             : {};
 
         if (isExplicitAdminSettingsSave) {
@@ -2779,6 +3270,7 @@ app.post('/api/db', (req, res) => {
           payload.settings = {
             ...payload.settings,
             ...existingSettings,
+            ...preservedKarya,
             _settingsUpdatedAt: existingSettingsTime,
           };
         }
@@ -2800,8 +3292,14 @@ app.post('/api/db', (req, res) => {
     // Keep all member & staff user accounts strictly synchronized with authoritative `anggota`
     reconcileMemberUsersInDb(payload);
 
+    const syncClientIdHeader = String(req.headers['x-sync-client-id'] || '').trim().slice(0, 80);
     writeDatabase(payload, true);
-    broadcastDatabaseUpdate('client-sync', 'FULL_SYNC', payload._revision);
+    broadcastDatabaseUpdate(
+      'client-sync',
+      'FULL_SYNC',
+      payload._revision,
+      syncClientIdHeader ? { clientId: syncClientIdHeader } : undefined
+    );
 
     return res.json({
       success: true,
@@ -2834,7 +3332,10 @@ app.patch('/api/db/:collection', (req, res) => {
       'denda',
       'kunjungan',
       'requestBuku',
+      'feedbackLayanan',
       'reservasiBuku',
+      'ulasanBuku',
+      'chatPesan',
       'logs',
       'pengarang',
       'penerbit',
@@ -2848,13 +3349,33 @@ app.patch('/api/db/:collection', (req, res) => {
     }
 
     const dbData = readDatabase() || {};
-    dbData[collection] = req.body?.data ?? req.body;
+    const nextData = req.body?.data ?? req.body;
+    dbData[collection] = nextData;
+    const deletedIds = Array.isArray(req.body?.deletedIds) ? req.body.deletedIds : [];
+    if (deletedIds.length > 0) {
+      dbData.deletedRecords = dbData.deletedRecords || {};
+      const colMap: Record<string, number> = { ...(dbData.deletedRecords[collection] || {}) };
+      const nowMs = Date.now();
+      for (const rawId of deletedIds) {
+        const cleanId = String(rawId || '').trim();
+        if (cleanId) colMap[cleanId] = nowMs;
+      }
+      dbData.deletedRecords[collection] = colMap;
+    }
+    if (collection === 'settings' && nextData && typeof nextData === 'object') {
+      dbData.settings = {
+        ...nextData,
+        _settingsUpdatedAt: Math.max(Number(nextData._settingsUpdatedAt || 0), Date.now()),
+      };
+    }
+    const nextRev = bumpDbRevision(dbData);
     writeDatabase(dbData, false);
-    broadcastDatabaseUpdate('patch', `UPDATED_${collection.toUpperCase()}`);
+    broadcastDatabaseUpdate('patch', `UPDATED_${collection.toUpperCase()}`, nextRev);
 
     return res.json({
       success: true,
       collection,
+      revision: nextRev,
       timestamp: new Date().toISOString(),
     });
   } catch (err) {
@@ -3522,6 +4043,136 @@ function getExemplarTombstoneKeysServer(e: any): string[] {
   if (e?.id) keys.push(String(e.id));
   if (e?.barcode && String(e.barcode).trim()) keys.push(`bc:${String(e.barcode).trim()}`);
   return keys;
+}
+
+function mergeLoansWithTombstonesServer(
+  existingArr: any[] = [],
+  incomingArr: any[] = [],
+  deletedMap?: Record<string, number>,
+  preferIncomingOnTie: boolean = true
+): any[] {
+  const getTs = (it: any): number => {
+    const p = (v: any) => {
+      if (!v) return 0;
+      if (typeof v === 'number' && Number.isFinite(v)) return v;
+      const ms = Date.parse(String(v));
+      return Number.isFinite(ms) ? ms : 0;
+    };
+    return Math.max(p(it?.updatedAt), p(it?.createdAt));
+  };
+  const mergeLoanItems = (olderItems: any[] = [], newerItems: any[] = []) => {
+    const byKey = new Map<string, any>();
+    const itemKey = (it: any) =>
+      String(it?.eksemplarId || it?.barcode || it?.idDetail || '').trim().toLowerCase();
+    for (const it of olderItems || []) {
+      const k = itemKey(it);
+      if (k) byKey.set(k, { ...it });
+    }
+    for (const it of newerItems || []) {
+      const k = itemKey(it);
+      if (!k) continue;
+      const prev = byKey.get(k);
+      if (!prev) {
+        byKey.set(k, { ...it });
+      } else {
+        const prevTerm = prev.status === 'KEMBALI' || prev.status === 'HILANG';
+        const nextTerm = it.status === 'KEMBALI' || it.status === 'HILANG';
+        const status = nextTerm ? it.status : prevTerm ? prev.status : it.status || prev.status;
+        const tanggalJatuhTempo =
+          it.tanggalJatuhTempo && it.tanggalJatuhTempo > (prev.tanggalJatuhTempo || '')
+            ? it.tanggalJatuhTempo
+            : prev.tanggalJatuhTempo || it.tanggalJatuhTempo;
+        byKey.set(k, {
+          ...prev,
+          ...it,
+          status,
+          tanggalJatuhTempo,
+          jumlahPerpanjangan: Math.max(
+            Number(prev.jumlahPerpanjangan || 0),
+            Number(it.jumlahPerpanjangan || 0)
+          ),
+          denda: Math.max(Number(prev.denda || 0), Number(it.denda || 0)),
+          ...(it.tanggalKembali || prev.tanggalKembali
+            ? { tanggalKembali: it.tanggalKembali || prev.tanggalKembali }
+            : {}),
+        });
+      }
+    }
+    return Array.from(byKey.values());
+  };
+
+  const m = new Map<string, any>();
+  for (const item of existingArr || []) {
+    const k = getRecordKeyServer(item);
+    if (!k) continue;
+    if (isRecordTombstonedServer(item, deletedMap)) continue;
+    m.set(k, item);
+  }
+  for (const item of incomingArr || []) {
+    const k = getRecordKeyServer(item);
+    if (!k) continue;
+    if (isRecordTombstonedServer(item, deletedMap)) continue;
+    const prev = m.get(k);
+    if (!prev) {
+      m.set(k, item);
+      continue;
+    }
+    const prevTs = getTs(prev);
+    const incTs = getTs(item);
+    const incomingWins = incTs > prevTs || (incTs === prevTs && preferIncomingOnTie);
+    const older = incomingWins ? prev : item;
+    const newer = incomingWins ? item : prev;
+    const mergedItems = mergeLoanItems(older.items, newer.items);
+    const allDone =
+      mergedItems.length > 0 &&
+      mergedItems.every((i: any) => i.status === 'KEMBALI' || i.status === 'HILANG');
+    const latestDue = mergedItems.reduce(
+      (max: string, i: any) => (i?.tanggalJatuhTempo && i.tanggalJatuhTempo > max ? i.tanggalJatuhTempo : max),
+      newer.tanggalJatuhTempo || older.tanggalJatuhTempo || ''
+    );
+    m.set(k, {
+      ...older,
+      ...newer,
+      items: mergedItems,
+      jumlahBuku: mergedItems.length || newer.jumlahBuku,
+      tanggalJatuhTempo: latestDue || newer.tanggalJatuhTempo,
+      status: allDone ? 'SELESAI' : newer.status === 'SELESAI' ? 'SELESAI' : 'AKTIF',
+    });
+  }
+  return Array.from(m.values());
+}
+
+function reconcileExemplarStatusesServer(exemplars: any[], loans: any[]): void {
+  const activeBarcodes = new Set<string>();
+  const activeExIds = new Set<string>();
+  const lostBarcodes = new Set<string>();
+  const lostExIds = new Set<string>();
+  for (const loan of loans || []) {
+    if (!loan || !Array.isArray(loan.items)) continue;
+    for (const it of loan.items) {
+      if (!it) continue;
+      if (it.status === 'DIPINJAM' || it.status === 'TERLAMBAT') {
+        if (it.barcode) activeBarcodes.add(String(it.barcode).trim().toLowerCase());
+        if (it.eksemplarId) activeExIds.add(String(it.eksemplarId).trim());
+      } else if (it.status === 'HILANG') {
+        if (it.barcode) lostBarcodes.add(String(it.barcode).trim().toLowerCase());
+        if (it.eksemplarId) lostExIds.add(String(it.eksemplarId).trim());
+      }
+    }
+  }
+  for (let i = 0; i < exemplars.length; i++) {
+    const ex = exemplars[i];
+    if (!ex) continue;
+    const bc = String(ex.barcode || ex.id || '').trim().toLowerCase();
+    const id = String(ex.id || '').trim();
+    const isBorrowed = (bc && activeBarcodes.has(bc)) || (id && activeExIds.has(id));
+    const isLost = (bc && lostBarcodes.has(bc)) || (id && lostExIds.has(id));
+    if (isBorrowed && ex.status !== 'DIPINJAM') {
+      exemplars[i] = { ...ex, status: 'DIPINJAM' };
+    } else if (!isBorrowed && !isLost && ex.status === 'DIPINJAM') {
+      exemplars[i] = { ...ex, status: 'TERSEDIA' };
+    }
+  }
 }
 
 function mergeCollectionWithTombstonesServer(
@@ -6206,7 +6857,8 @@ app.post('/api/visits/checkin', (req, res) => {
     const now = new Date();
     const tglStr = now.toISOString().split('T')[0];
     const waktuStr = now.toTimeString().split(' ')[0];
-    const kjId = `KJ-${tglStr.replace(/-/g, '')}-${String(kunjunganList.length + 1).padStart(4, '0')}`;
+    const randSuffix = Math.random().toString(36).slice(2, 5).toUpperCase();
+    const kjId = `KJ-${tglStr.replace(/-/g, '')}-${String(kunjunganList.length + 1).padStart(4, '0')}-${randSuffix}`;
 
     const newVisit = {
       id: kjId,
@@ -6226,8 +6878,9 @@ app.post('/api/visits/checkin', (req, res) => {
 
     kunjunganList.unshift(newVisit);
     dbData.kunjungan = kunjunganList;
+    const nextRev = bumpDbRevision(dbData);
     writeDatabase(dbData, false);
-    broadcastDatabaseUpdate('kiosk-checkin', `CHECKIN_${newVisit.id}`);
+    broadcastDatabaseUpdate('kiosk-checkin', `CHECKIN_${newVisit.id}`, nextRev);
 
     return res.json({
       success: true,
@@ -6236,6 +6889,134 @@ app.post('/api/visits/checkin', (req, res) => {
     });
   } catch (err) {
     return res.status(500).json({ success: false, error: err?.message });
+  }
+});
+
+// Basic in-memory rate limiter for public service feedback submissions
+const feedbackRateBuckets = new Map<string, number[]>();
+
+// POST /api/feedback - Submit public service rating, kritik & saran
+app.post('/api/feedback', (req, res) => {
+  try {
+    const clientIp = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown')
+      .split(',')[0]
+      .trim();
+    const nowMs = Date.now();
+    const recent = (feedbackRateBuckets.get(clientIp) || []).filter((ts) => nowMs - ts < 60_000);
+    if (recent.length >= 8) {
+      return res.status(429).json({
+        success: false,
+        error: 'Terlalu banyak pengiriman dalam waktu singkat. Silakan coba lagi sebentar.',
+      });
+    }
+    recent.push(nowMs);
+    feedbackRateBuckets.set(clientIp, recent);
+    if (feedbackRateBuckets.size > 500) {
+      for (const [key, arr] of feedbackRateBuckets.entries()) {
+        if (!arr.length || nowMs - arr[arr.length - 1] > 120_000) {
+          feedbackRateBuckets.delete(key);
+        }
+      }
+    }
+
+    const body = req.body || {};
+    const anonim = Boolean(body.anonim);
+    const cleanNama = anonim ? 'Anonim' : String(body.nama || '').trim().slice(0, 120);
+    if (!anonim && !cleanNama) {
+      return res.status(400).json({
+        success: false,
+        error: 'Nama pengirim wajib diisi (atau aktifkan opsi Anonim).',
+      });
+    }
+
+    const rating = Math.round(Number(body.rating));
+    if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
+      return res.status(400).json({
+        success: false,
+        error: 'Nilai rating harus antara 1 sampai 5 bintang.',
+      });
+    }
+
+    const allowedJenis = ['RATING', 'APRESIASI', 'SARAN', 'KRITIK'];
+    const rawJenis = String(body.jenis || 'RATING').toUpperCase();
+    const jenis = allowedJenis.includes(rawJenis) ? rawJenis : 'RATING';
+
+    const cleanPesan = String(body.pesan || '').trim().slice(0, 1500);
+    if ((jenis === 'KRITIK' || jenis === 'SARAN') && cleanPesan.length < 3) {
+      return res.status(400).json({
+        success: false,
+        error: 'Mohon tuliskan isi kritik atau saran Anda (minimal 3 karakter).',
+      });
+    }
+
+    const allowedKategori = ['Siswa', 'Guru', 'Tenaga Kependidikan', 'Umum'];
+    const rawKategori = String(body.kategoriPemustaka || 'Siswa').trim();
+    const kategoriPemustaka = allowedKategori.includes(rawKategori) ? rawKategori : 'Siswa';
+    const rawRealNama = String(body.namaAsli || (anonim ? '' : body.nama) || '').trim().slice(0, 120);
+    const rawRealKelasUnit = String(body.kelasUnitAsli || (anonim ? '' : body.kelasUnit) || '').trim().slice(0, 80);
+    const cleanKelasUnit = anonim ? '-' : rawRealKelasUnit || '-';
+    const cleanAspek = String(body.aspek || 'Pelayanan Umum').trim().slice(0, 80) || 'Pelayanan Umum';
+    const cleanAnggotaId = String(body.anggotaId || '').trim().slice(0, 80) || undefined;
+    const cleanUserIdAsli = String(body.userIdAsli || '').trim().slice(0, 80) || undefined;
+
+    const dbData = readDatabase() || {};
+    const list = Array.isArray(dbData.feedbackLayanan) ? dbData.feedbackLayanan : [];
+    const now = new Date();
+    const ymd = now.toISOString().split('T')[0].replace(/-/g, '');
+    const seq = String(list.length + 1).padStart(4, '0');
+    const rand = Math.random().toString(36).slice(2, 5).toUpperCase();
+    const id = `FB-${ymd}-${seq}-${rand}`;
+
+    const newItem = {
+      id,
+      nomorFeedback: id,
+      nama: anonim ? 'Anonim' : cleanNama || 'Anonim',
+      anonim,
+      ...(rawRealNama ? { namaAsli: rawRealNama } : {}),
+      ...(rawRealKelasUnit && rawRealKelasUnit !== '-' ? { kelasUnitAsli: rawRealKelasUnit } : {}),
+      ...(cleanUserIdAsli ? { userIdAsli: cleanUserIdAsli } : {}),
+      kategoriPemustaka,
+      kelasUnit: cleanKelasUnit,
+      ...(cleanAnggotaId ? { anggotaId: cleanAnggotaId } : {}),
+      rating,
+      aspek: cleanAspek,
+      jenis,
+      pesan: cleanPesan,
+      status: 'BARU',
+      tanggapanPetugas: '',
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    };
+
+    list.unshift(newItem);
+    dbData.feedbackLayanan = list;
+    const nextRev = bumpDbRevision(dbData);
+    writeDatabase(dbData, false);
+    broadcastDatabaseUpdate('feedback-submit', `FEEDBACK_${newItem.id}`, nextRev);
+
+    const publicFeedback = {
+      id: newItem.id,
+      nomorFeedback: newItem.nomorFeedback,
+      nama: newItem.anonim ? 'Anonim' : newItem.nama,
+      anonim: newItem.anonim,
+      kategoriPemustaka: newItem.kategoriPemustaka,
+      kelasUnit: newItem.anonim ? '-' : newItem.kelasUnit,
+      rating: newItem.rating,
+      aspek: newItem.aspek,
+      jenis: newItem.jenis,
+      pesan: newItem.pesan,
+      status: newItem.status,
+      tanggapanPetugas: newItem.tanggapanPetugas,
+      createdAt: newItem.createdAt,
+      updatedAt: newItem.updatedAt,
+    };
+
+    return res.json({
+      success: true,
+      feedback: publicFeedback,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Gagal menyimpan masukan.' });
   }
 });
 
@@ -6311,8 +7092,9 @@ app.post('/api/backups/restore', (req, res) => {
 
     const content = fs.readFileSync(targetPath, 'utf-8');
     const parsed = JSON.parse(content);
+    const nextRev = bumpDbRevision(parsed);
     writeDatabase(parsed, false);
-    broadcastDatabaseUpdate('backup-restore', `RESTORED_${filename}`);
+    broadcastDatabaseUpdate('backup-restore', `RESTORED_${filename}`, nextRev);
 
     return res.json({
       success: true,
@@ -6539,6 +7321,7 @@ interface SibiBookItem {
   type: string;
   category: string;
   book_type: string;
+  ddc?: string;
   sibiUrl: string;
   source?: 'SIBI' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'DRIVE_EBOOK' | 'DRIVE_EBOOK_INTL' | 'ROWLAND' | 'SMADA' | 'UIMEDAN' | 'SEKOLAH';
 }
@@ -7901,36 +8684,231 @@ async function fetchSejarahDriveBooks(): Promise<SibiBookItem[]> {
 const KUMPULAN_EBOOK_DRIVE_FOLDER_ID = '1ZS-DCvwtD2SIG9g4jmKZRRagjRxu-y0Y';
 const KUMPULAN_EBOOK_CACHE_FILE = path.join(DATA_DIR, 'drive_ebook_novel_cache.json');
 
-function classifyDriveEbookSubject(title: string, writer: string): string {
+function classifyDetailedDriveEbook(
+  title: string,
+  writer: string,
+  fallbackCategory = 'Novel & Bacaan Umum'
+): { category: string; subject: string; ddc: string } {
   const txt = `${title} ${writer}`.toLowerCase();
-  if (/\b(novel|cerpen|puisi|antologi|cerkak|dongeng|roman|kisah cinta|tere liye|pramoedya|andrea hirata|fiersa besari|dee lestari|boychandra|boy chandra|habiburrahman|sapardi|nh\.? dini|eka kurniawan|agatha christie|sherlock|harry potter|dilan|raditya dika|pidi baiq)\b/i.test(txt)) {
-    return 'Novel & Sastra';
+
+  // High-precedence domain overrides (prevent false positives from ambiguous words like "law", "hukum", "prancis", "mystery")
+  if (/\b(quranic law of attraction|law of attraction.*quran|hukum haid|hukum haids|hukum islam|hukum syariah|fikih|fiqih|fiqh)\b/i.test(txt)) {
+    return { category: 'Agama Islam', subject: 'Agama Islam & Fiqih', ddc: '297' };
   }
-  if (/\b(islam|rasulullah|nabi|allah|quran|al-qur|hadis|hadits|fiqih|fiqh|tafsir|shalat|sholat|puasa|ramadhan|hijrah|tauhid|tasawuf|zuhud|akhlak|dakwah|muslim|muslimah|syariah|doa|dzikir|sunnah|pesantren|kyai|ustadz|buya hamka|quraish shihab|ibnu)\b/i.test(txt)) {
-    return 'Agama & Spiritualitas';
+  if (/\b(48 hukum kekuasaan|48 laws of power|robert greene)\b/i.test(txt)) {
+    return { category: 'Psikologi', subject: 'Psikologi & Strategi Sosial', ddc: '158' };
   }
-  if (/\b(bisnis|saham|investasi|keuangan|finansial|marketing|pemasaran|penjualan|wirausaha|entrepreneur|startup|omzet|rupiah|uang|kaya|manajemen|kepemimpinan|leadership|strategi|akuntansi|pajak|e-spt|trading|crypto|properti|negosiasi)\b/i.test(txt)) {
-    return 'Bisnis & Keuangan';
+  if (/\b(dostoevsky|dostoyevsky|crime and punishment|brothers karamazov|tolstoy|shakespeare|jane austen|charles dickens|kafka|hemingway|orwell|f\.? scott fitzgerald|moby dick|war and peace)\b/i.test(txt)) {
+    return { category: 'Novel & Sastra Klasik/Dunia', subject: 'Sastra Klasik & Dunia', ddc: '808.83' };
   }
-  if (/\b(hukum|pidana|perdata|undang|uu |notaris|akta|perjanjian|korupsi|advokat|pengacara|pengadilan|hak asasi|ham|konstitusi|kebijakan|pemerintah|politik|demokrasi|negara|pancasila)\b/i.test(txt)) {
-    return 'Hukum & Politik';
+  if (/\b(misteri dna|genetika|biologi molekuler|neuroscience|biokimia|mikrobiologi)\b/i.test(txt)) {
+    return { category: 'Fisika, Kimia & Biologi', subject: 'Sains & Biologi', ddc: '570' };
   }
-  if (/\b(kesehatan|penyakit|kanker|diabetes|jantung|diet|nutrisi|medis|dokter|dr\.|kehamilan|bayi|parenting|keluarga|pernikahan|psikologi|mental|depresi|kecemasan|terapi|hypnotherapy|hipnotis|otak|memori|migrain|hiv|aids|parkinson|infertilitas)\b/i.test(txt)) {
-    return 'Kesehatan & Psikologi';
+  if (/\b(sejarah prancis|sejarah jerman|sejarah jepang|sejarah korea|sejarah eropa|sejarah amerika|sejarah rusia|sejarah cina|sejarah tiongkok|sejarah arab|sejarah dunia|sejarah islam)\b/i.test(txt)) {
+    return { category: 'Sejarah & Kebudayaan', subject: 'Sejarah Dunia & Peradaban', ddc: '909' };
   }
-  if (/\b(komputer|pemrograman|coding|python|javascript|php|java|html|css|excel|word|photoshop|wordpress|facebook|youtube|seo|website|internet|media sosial|aplikasi|android|teknologi|informatika|database|jaringan|ai|digital)\b/i.test(txt)) {
-    return 'Teknologi & Komputer';
+
+  // Specific authors / Indonesian novels
+  if (/\b(tere liye)\b/i.test(txt)) {
+    return { category: 'Novel Tere Liye', subject: 'Novel & Fiksi Indonesia', ddc: '899.2213' };
   }
-  if (/\b(sejarah|kerajaan|nusantara|hindia belanda|kolonial|kemerdekaan|soekarno|hatta|biografi|memoar|tokoh|peradaban|filsafat|filosofi|sosiologi|budaya|antropologi|geografi|indonesia|dunia|perang|revolusi)\b/i.test(txt)) {
-    return 'Sejarah & Humaniora';
+  if (/\b(agatha christie|sherlock holmes|arthur conan doyle|dan brown|stephen king|thriller|misteri|mystery|detektif|detective|horror|horor|pembunuhan|murder|crime)\b/i.test(txt)) {
+    return { category: 'Novel Misteri, Thriller & Horor', subject: 'Fiksi Misteri & Thriller', ddc: '808.8387' };
   }
-  if (/\b(matematika|fisika|kimia|biologi|sains|penelitian|metode penelitian|skripsi|tesis|disertasi|statistik|spss|pembelajaran|pendidikan|guru|kurikulum|bahasa inggris|toefl|ielts|kamus|tata bahasa|gramatika|catur|olahraga)\b/i.test(txt)) {
-    return 'Pendidikan & Sains';
+  if (/\b(pramoedya|andrea hirata|fiersa besari|dee lestari|dewi lestari|boychandra|boy chandra|habiburrahman|asama nadia|asma nadia|sapardi|nh\.? dini|eka kurniawan|dilan|pidi baiq|raditya dika|ahmad fuadi|leila s\.? chudori|okky madasari|w\.?s\.? rendra|chairil anwar|novel|cerpen|puisi|antologi|cerkak|roman|kisah cinta|wattpad|fiksi)\b/i.test(txt)) {
+    return { category: 'Novel & Fiksi Indonesia', subject: 'Novel & Sastra Indonesia', ddc: '899.2213' };
   }
-  if (/\b(sukses|motivasi|pengembangan diri|produktivitas|kebiasaan|mindset|percaya diri|komunikasi|public speaking|presentasi|karir|karier|bahagia|bijak|inspirasi|inspiring|life|hidup|mempengaruhi|memengaruhi|membaca wajah|dale carnegie)\b/i.test(txt)) {
-    return 'Pengembangan Diri';
+
+  // Religion & Spirituality
+  if (/\b(islam|rasulullah|nabi|allah|quran|al-qur|hadis|hadits|tafsir|shalat|sholat|puasa|ramadhan|hijrah|tauhid|tasawuf|zuhud|akhlak|dakwah|muslim|muslimah|syariah|doa|dzikir|sunnah|pesantren|kyai|ustadz|buya hamka|quraish shihab|ibnu|khazanah islam|salaf|sirah|aqidah|akidah|zakat|haji|umrah|imam ghazali|jalaluddin rumi|sufi|tarbiyah|tazkiyatun|munajat)\b/i.test(txt)) {
+    return { category: 'Agama Islam', subject: 'Agama Islam & Dakwah', ddc: '297' };
   }
-  return 'Literasi & Umum';
+  if (/\b(kristen|katolik|alkitab|yesus|gereja|hindu|buddha|bhagavad|dhamma|spiritualitas|spiritual|renungan)\b/i.test(txt)) {
+    return { category: 'Agama & Spiritualitas', subject: 'Agama & Spiritualitas', ddc: '200' };
+  }
+
+  // Test Prep
+  if (/\b(utbk|snbt|sbmptn|tns\s*snbt|literasi bahasa|penalaran matematika|pengetahuan kuantitatif)\b/i.test(txt)) {
+    return { category: 'Persiapan UTBK / SNBT', subject: 'Latihan UTBK & SNBT', ddc: '371.26' };
+  }
+  if (/\b(cpns|skd|skb|twk|tiu|tkp|pppk)\b/i.test(txt)) {
+    return { category: 'Persiapan SKD, SKB & CPNS', subject: 'Seleksi ASN & CPNS', ddc: '351.076' };
+  }
+
+  // Technology, AI & Programming
+  if (/\b(artificial intelligence|kecerdasan buatan|machine learning|deep learning|chatgpt|prompt engineering|data science|big data|\bai\b)\b/i.test(txt)) {
+    return { category: 'AI & Teknologi Digital', subject: 'Kecerdasan Buatan & Data', ddc: '006.3' };
+  }
+  if (/\b(komputer|pemrograman|programming|coding|python|javascript|typescript|php|java|html|css|sql|react|node\.?js|laravel|flutter|kotlin|golang|excel|word|powerpoint|photoshop|coreldraw|wordpress|seo|website|internet|aplikasi|android|informatika|database|jaringan|cyber|linux|microsoft|adobe|autocad)\b/i.test(txt)) {
+    return { category: 'Pemrograman & Komputer', subject: 'Informatika & Komputer', ddc: '005' };
+  }
+
+  // Finance, Trading & Business
+  if (/\b(crypto|bitcoin|blockchain|ethereum|web3|nft|altcoin|defi)\b/i.test(txt)) {
+    return { category: 'Keuangan, Crypto & Investasi', subject: 'Aset Digital & Investasi', ddc: '332.6' };
+  }
+  if (/\b(forex|trading|candlestick|technical analysis|analisis teknikal|price action|scalping|swing trade)\b/i.test(txt)) {
+    return { category: 'Keuangan, Forex & Trading', subject: 'Trading & Pasar Keuangan', ddc: '332.64' };
+  }
+  if (/\b(bisnis|saham|investasi|keuangan|finansial|marketing|pemasaran|penjualan|wirausaha|entrepreneur|startup|omzet|rupiah|uang|kaya|manajemen|kepemimpinan|leadership|strategi bisnis|akuntansi|pajak|e-spt|properti|negosiasi|ekonomi|copywriting|branding|jualan|freelance|business|finance|investing|rich dad)\b/i.test(txt)) {
+    return { category: 'Bisnis & Ekonomi', subject: 'Bisnis, Ekonomi & Manajemen', ddc: '330' };
+  }
+
+  // Law & Politics
+  if (/\b(hukum|pidana|perdata|undang-undang|\buu\s*\d+|notaris|akta|perjanjian|korupsi|advokat|pengacara|pengadilan|hak asasi|konstitusi|kebijakan publik|politik|demokrasi|negara|pancasila|geopolitik|hukum tata negara|kuhp|kuhap)\b/i.test(txt)) {
+    return { category: 'Hukum & Politik', subject: 'Hukum, Politik & Kewarganegaraan', ddc: '340' };
+  }
+
+  // Psychology & Health
+  if (/\b(psikologi|psychology|mental|depresi|kecemasan|anxiety|trauma|terapi|hypnotherapy|hipnotis|otak|memori|neuro|kepribadian|introvert|extrovert|stoikisme|stoic|emosi|manipulasi|body language|bahasa tubuh|membaca wajah|cognitive|terapi jiwa|healing|overthinking|inner child|toxic)\b/i.test(txt)) {
+    return { category: 'Psikologi', subject: 'Psikologi & Kesehatan Mental', ddc: '150' };
+  }
+  if (/\b(kesehatan|penyakit|kanker|diabetes|jantung|diet|nutrisi|gizi|medis|kedokteran|dokter|\bdr\.\b|kehamilan|resep sehat|farmasi|obat|anatomi|fisiologi|hipertensi|kolesterol|herbal|akupunktur|olahraga|fitness|kebugaran|yoga|tidur|migrain|hiv|aids|parkinson|infertilitas)\b/i.test(txt)) {
+    return { category: 'Kesehatan & Medis', subject: 'Kesehatan & Kedokteran', ddc: '610' };
+  }
+
+  // Parenting & Education
+  if (/\b(parenting|anak usia dini|balita|pola asuh|mendidik anak|tumbuh kembang|mengasuh)\b/i.test(txt)) {
+    return { category: 'Pendidikan & Parenting', subject: 'Parenting & Pendidikan Keluarga', ddc: '649.1' };
+  }
+  if (/\b(metode penelitian|metodologi penelitian|skripsi|tesis|disertasi|karya ilmiah|jurnal|spss|riset|research method|kuantitatif|kualitatif|bibliografi)\b/i.test(txt)) {
+    return { category: 'Metodologi Penelitian & Akademik', subject: 'Metodologi & Penulisan Ilmiah', ddc: '001.4' };
+  }
+
+  // Languages
+  if (/\b(bahasa jepang|japanese|jlpt|kanji|hiragana|katakana|minna no nihongo)\b/i.test(txt)) {
+    return { category: 'Bahasa Asing & Jepang', subject: 'Bahasa Jepang', ddc: '495.6' };
+  }
+  if (/\b(bahasa korea|korean|topik|hangul|hangeul)\b/i.test(txt)) {
+    return { category: 'Bahasa Asing & Korea', subject: 'Bahasa Korea', ddc: '495.7' };
+  }
+  if (/\b(bahasa mandarin|mandarin|chinese|hsk|hanzi|pinyin)\b/i.test(txt)) {
+    return { category: 'Bahasa Asing & Mandarin', subject: 'Bahasa Mandarin', ddc: '495.1' };
+  }
+  if (/\b(bahasa jerman|german|deutsch|goethe)\b/i.test(txt)) {
+    return { category: 'Bahasa Asing & Jerman', subject: 'Bahasa Jerman', ddc: '438' };
+  }
+  if (/\b(bahasa prancis|french|français|delf|dalf)\b/i.test(txt)) {
+    return { category: 'Bahasa Asing & Prancis', subject: 'Bahasa Prancis', ddc: '448' };
+  }
+  if (/\b(bahasa arab|arabic|nahwu|shorof|sharaf|durusul lughah|al-arabiyah)\b/i.test(txt)) {
+    return { category: 'Bahasa Asing & Arab', subject: 'Bahasa Arab', ddc: '492.7' };
+  }
+  if (/\b(bahasa spanyol|spanish|español|dele)\b/i.test(txt)) {
+    return { category: 'Bahasa Asing & Spanyol', subject: 'Bahasa Spanyol', ddc: '468' };
+  }
+  if (/\b(bahasa inggris|toefl|ielts|toeic|grammar|vocabulary|tenses|english|speaking|reading comprehension|idiom|phrasal verb)\b/i.test(txt)) {
+    return { category: 'Bahasa Asing & Inggris', subject: 'Bahasa Inggris', ddc: '428' };
+  }
+  if (/\b(kamus|linguistik|tata bahasa|ejaan|eyd|puebi|bahasa indonesia|bahasa jawa|aksara jawa)\b/i.test(txt)) {
+    return { category: 'Bahasa & Linguistik', subject: 'Bahasa & Linguistik', ddc: '400' };
+  }
+
+  // Science, Math & Engineering
+  if (/\b(matematika|kalkulus|aljabar|geometri|trigonometri|statistika|statistik|probabilitas|olimpiade matematika|combinatorics)\b/i.test(txt)) {
+    return { category: 'Matematika & Statistika', subject: 'Matematika & Statistika', ddc: '510' };
+  }
+  if (/\b(fisika|kimia|biologi|astronomi|kosmologi|kuantum|sains|science|ekologi|geologi|botani|zoologi)\b/i.test(txt)) {
+    return { category: 'Fisika, Kimia & Biologi', subject: 'Ilmu Pengetahuan Alam', ddc: '500' };
+  }
+  if (/\b(teknik sipil|rekayasa|arsitektur|struktur beton|geoteknik|hidrologi|elektro|mesin|industri|energi|manufaktur|engineering)\b/i.test(txt)) {
+    return { category: 'Teknik & Rekayasa Sipil', subject: 'Teknik & Rekayasa', ddc: '620' };
+  }
+
+  // History, Biography, Philosophy, Sociology
+  if (/\b(filsafat|filosofi|philosophy|socrates|plato|aristoteles|nietzsche|kant|hegel|descartes|epistemologi|logika|etika|estetika|eksistensialisme)\b/i.test(txt)) {
+    return { category: 'Filsafat & Pemikiran', subject: 'Filsafat & Etika', ddc: '100' };
+  }
+  if (/\b(sejarah|kerajaan|nusantara|hindia belanda|kolonial|kemerdekaan|soekarno|hatta|biografi|memoar|otobiografi|peradaban|babad|perang dunia|revolusi|majapahit|sriwijaya|mataram)\b/i.test(txt)) {
+    return { category: 'Sejarah & Kebudayaan', subject: 'Sejarah & Biografi', ddc: '900' };
+  }
+  if (/\b(sosiologi|antropologi|budaya|kebudayaan|masyarakat|pendidikan|guru|kurikulum|sekolah|literasi|perpustakaan|komunikasi|jurnalistik|media)\b/i.test(txt)) {
+    return { category: 'Sosial & Pendidikan', subject: 'Ilmu Sosial & Pendidikan', ddc: '300' };
+  }
+
+  // Arts, Design, Cooking, Hobbies
+  if (/\b(desain|design|seni|lukis|fotografi|musik|film|komik|manga|resep|masak|kuliner|kopi|catur|berkebun|pertanian|peternakan|perjalanan|travel|wisata|craft|hobi|fashion|interior|tipografi|ilustrasi)\b/i.test(txt)) {
+    return { category: 'Seni, Desain & Hobi', subject: 'Seni, Desain & Gaya Hidup', ddc: '700' };
+  }
+
+  // Self-Development & Productivity
+  if (/\b(sukses|motivasi|pengembangan diri|self help|self-help|produktivitas|kebiasaan|habit|mindset|percaya diri|public speaking|presentasi|karir|karier|bahagia|bijak|inspirasi|atomic habits|dale carnegie|fokus|disiplin|time management|manajemen waktu|komunikasi efektif|influencer)\b/i.test(txt)) {
+    return { category: 'Pengembangan Diri & Motivasi', subject: 'Pengembangan Diri', ddc: '158.1' };
+  }
+
+  return { category: fallbackCategory, subject: fallbackCategory, ddc: '800' };
+}
+
+const RAW_SIBI_CATEGORY_MAP: Record<string, string> = {
+  dbuku_isparmo_merdeka: 'Buku Teks Kurikulum Merdeka',
+  buku_sekolah_penggerak: 'Buku Teks Kurikulum Merdeka',
+  buku_kurikulum_merdeka: 'Buku Teks Kurikulum Merdeka',
+  dbuku_isparmo_k13: 'Buku Teks Kurikulum 2013',
+  buku_teks_k13: 'Buku Teks Kurikulum 2013',
+  buku_teks: 'Buku Teks Kurikulum 2013',
+  buku_non_teks: 'Buku Non-Teks & Pengayaan',
+  rowland_karya_penting: 'Karya Penting & Kajian Indonesia',
+  rowland_karya_anak_bangsa: 'Karya Anak Bangsa',
+  rowland_mereka_bicara_mengenai_indonesia: 'Kajian Indonesia (Penulis Asing)',
+  rowland_karya_terjemahan: 'Karya Terjemahan',
+  rowland_forest_peoples_programme: 'Masyarakat Adat & Lingkungan',
+  uimedan_fiksi_novel_: 'Novel & Fiksi Indonesia',
+  uimedan_bahasa_inggris: 'Bahasa Asing & Inggris',
+  uimedan_agama_kristen: 'Agama Kristen',
+  uimedan_bahasa_indonesia: 'Bahasa Indonesia',
+  uimedan_pancasila_dan_kewarganegaraan: 'Hukum & Kewarganegaraan',
+  uimedan_agama_islam: 'Agama Islam',
+  uimedan_komputer: 'Pemrograman & Komputer',
+  uimedan_kewirausahaan: 'Bisnis & Ekonomi',
+  uimedan_psikologi: 'Psikologi',
+  uimedan_komunikasi: 'Ilmu Komunikasi',
+  'Pengembangan Diri': 'Pengembangan Diri & Motivasi',
+  'Pengembangan Diri & Mindset': 'Pengembangan Diri & Motivasi',
+  'Bahasa Mandarin': 'Bahasa Asing & Mandarin',
+  'Novel & Sastra Indonesia': 'Novel & Fiksi Indonesia',
+  'Bahasa Daerah & Jawa': 'Bahasa & Aksara Jawa',
+  'Bahasa Inggris & ELT': 'Bahasa Asing & Inggris',
+  Matematika: 'Matematika & Statistika',
+  'Komputer & Teknologi': 'Pemrograman & Komputer',
+};
+
+const GENERIC_SIBI_CATEGORIES = new Set<string>([
+  '',
+  'Kumpulan Ebook dan Novel',
+  'Koleksi Umum & Sastra',
+  'Koleksi Bahasa & Studi Internasional',
+  'E-Book Internasional (EPUB/MOBI/PDF)',
+  'Literasi & Umum',
+]);
+
+function normalizeSibiBookRecord(book: SibiBookItem): SibiBookItem {
+  const rawCat = String(book.category || '').trim();
+  const mappedCat = RAW_SIBI_CATEGORY_MAP[rawCat];
+  if (mappedCat) {
+    return mappedCat === rawCat ? book : { ...book, category: mappedCat };
+  }
+  if (GENERIC_SIBI_CATEGORIES.has(rawCat)) {
+    const fallback =
+      book.source === 'DRIVE_EBOOK_INTL'
+        ? 'Literatur Internasional & Umum'
+        : rawCat === 'Koleksi Bahasa & Studi Internasional'
+        ? 'Bahasa & Studi Internasional'
+        : rawCat === 'Koleksi Umum & Sastra'
+        ? 'Wawasan Umum & Bacaan Pilihan'
+        : 'Novel & Bacaan Umum';
+    const cls = classifyDetailedDriveEbook(book.title || '', book.writer || '', fallback);
+    return {
+      ...book,
+      category: cls.category,
+      subject: book.subject && !GENERIC_SIBI_CATEGORIES.has(book.subject) ? book.subject : cls.subject,
+      ddc: book.ddc || cls.ddc,
+    };
+  }
+  return book;
+}
+
+function classifyDriveEbookSubject(title: string, writer: string): string {
+  return classifyDetailedDriveEbook(title, writer, 'Novel & Bacaan Umum').subject;
 }
 
 function loadKumpulanEbookDiskCache(): SibiBookItem[] {
@@ -7962,6 +8940,12 @@ async function fetchKumpulanEbookDriveBooks(): Promise<SibiBookItem[]> {
     kumpulanEbookDriveCache.books.length > 0
   ) {
     return kumpulanEbookDriveCache.books;
+  }
+  const diskCached = loadKumpulanEbookDiskCache();
+  if (diskCached.length > 0) {
+    const normalized = diskCached.map(normalizeSibiBookRecord);
+    kumpulanEbookDriveCache = { timestamp: Date.now(), books: normalized };
+    return normalized;
   }
   if (kumpulanEbookInFlight) {
     return kumpulanEbookInFlight;
@@ -8014,14 +8998,14 @@ async function fetchKumpulanEbookDriveBooks(): Promise<SibiBookItem[]> {
           if (right) writer = right;
         }
 
-        const subject = classifyDriveEbookSubject(title, writer);
+        const classified = classifyDetailedDriveEbook(title, writer, 'Novel & Bacaan Umum');
         books.push({
           id: `DRIVE-${fileId}`,
           title,
           slug: `drive-${fileId}`,
           image: `https://drive.google.com/thumbnail?id=${fileId}&sz=w600`,
           attachment: `https://drive.google.com/uc?id=${fileId}&export=download`,
-          description: `E-Book PDF "${title}" karya ${writer} (${subject}). Tersedia untuk dibaca langsung maupun diunduh.`,
+          description: `E-Book PDF "${title}" karya ${writer} (${classified.category}). Tersedia untuk dibaca langsung maupun diunduh.`,
           published_year: '',
           class: 'Umum',
           level: 'Umum',
@@ -8030,12 +9014,13 @@ async function fetchKumpulanEbookDriveBooks(): Promise<SibiBookItem[]> {
           ilustrator: '',
           editor: '',
           publisher: 'Kumpulan Ebook dan Novel (Google Drive)',
-          subject,
+          subject: classified.subject,
           isbn: '-',
           curriculum: 'Umum',
           type: 'pdf',
-          category: 'Kumpulan Ebook dan Novel',
+          category: classified.category,
           book_type: 'umum',
+          ddc: classified.ddc,
           sibiUrl: `https://drive.google.com/file/d/${fileId}/view`,
           source: 'DRIVE_EBOOK',
         });
@@ -8107,7 +9092,7 @@ function loadExtraDriveEbooksDiskCache(): SibiBookItem[] {
     if (!fs.existsSync(EXTRA_DRIVE_EBOOKS_CACHE_FILE)) return [];
     const parsed = JSON.parse(fs.readFileSync(EXTRA_DRIVE_EBOOKS_CACHE_FILE, 'utf-8'));
     if (Array.isArray(parsed) && parsed.length > 0) {
-      return applyEbookCoverProxyUrls(parsed);
+      return applyEbookCoverProxyUrls(parsed.slice().reverse());
     }
   } catch {}
   return [];
@@ -8138,8 +9123,8 @@ async function fetchAllSibiBooks(): Promise<SibiBookItem[]> {
       fetchUiMedanBooks(),
     ]);
     return [
-      ...sejarahDriveBooks,
       ...extraDriveBooks,
+      ...sejarahDriveBooks,
       ...kumpulanEbookBooks,
       ...ebookPhp3Books,
       ...dbukuIsparmoBooks,
@@ -8148,7 +9133,7 @@ async function fetchAllSibiBooks(): Promise<SibiBookItem[]> {
       ...uiMedanBooks,
       ...rowlandBooks,
       ...getEbookSunnahServerBooks(),
-    ];
+    ].map(normalizeSibiBookRecord);
   }
 
   const endpoints = [
@@ -8312,8 +9297,8 @@ async function fetchAllSibiBooks(): Promise<SibiBookItem[]> {
   }
   const effectiveSibiBooks = sibiBooksOnly.length > 0 ? sibiBooksOnly : sibiCache?.books || [];
   return [
-    ...sejarahDriveBooks,
     ...extraDriveBooks,
+    ...sejarahDriveBooks,
     ...kumpulanEbookBooks,
     ...ebookPhp3Books,
     ...dbukuIsparmoBooks,
@@ -8322,13 +9307,13 @@ async function fetchAllSibiBooks(): Promise<SibiBookItem[]> {
     ...uiMedanBooks,
     ...rowlandBooks,
     ...getEbookSunnahServerBooks(),
-  ];
+  ].map(normalizeSibiBookRecord);
 }
 
 // In-memory LRU cover cache for /api/sibi/image-raw (bounded count + strict 16MB RAM cap + dedup + concurrency limit + 429 cooldown)
-const IMAGE_RAW_CACHE_MAX = 60;
+const IMAGE_RAW_CACHE_MAX = 180;
 const IMAGE_RAW_CACHE_MAX_BYTES = 350 * 1024; // max 350KB per cover in RAM
-const IMAGE_RAW_CACHE_TOTAL_MAX_BYTES = 16 * 1024 * 1024; // hard 16MB total RAM ceiling
+const IMAGE_RAW_CACHE_TOTAL_MAX_BYTES = 24 * 1024 * 1024; // hard 24MB total RAM ceiling
 const IMAGE_RAW_CACHE_TTL_MS = 60 * 60 * 1000;
 const IMAGE_RAW_NEG_TTL_MS = 2 * 60 * 1000;
 const IMAGE_RAW_MAX_CONCURRENT = 4;
@@ -8550,14 +9535,43 @@ let sibiBooksPayloadCache: {
   ts: number;
 } | null = null;
 
+const LOCAL_RENDERED_COVER_OVERRIDES: Record<string, string> = {
+  '738': '/assets/ebooks/sibi-738.jpg',
+  '700': '/assets/ebooks/sibi-700.jpg',
+  'BABAD-1l3r0JuTpYqnFNu3wxI_7AiW0d5a0OffG': '/assets/ebooks/babad-diponagoro.jpg',
+  'HIKAYAT-1g5_Fhsp5n_Ug4dKZ4Mj-sgRmDZT3b6Xw': '/assets/ebooks/hikayat-amir-hamzah-1.jpg',
+  'BABAD-1W1D58PvrHSosp38ewJa--lfSg3O48VNE': '/assets/ebooks/babad-demak-1.jpg',
+  'KITAB-1JsNmV5zmcR2Vk4IunHd_h8LVBlhxO8Cj': '/assets/ebooks/kitab-ramayana-vol2.jpg',
+  'KITAB-1ByHJp_FEVy54YAmk9iP7-716Lnw3hrrJ': '/assets/ebooks/kitab-ramayana-indonesia.jpg',
+  'CME_KIDS-12rDt20Vt_sjJPL1CH3YpylGguyyhrg7j': '/assets/ebooks/cme-kids-tb2.jpg',
+  'CME_KIDS-1zV-ntzBmve7_CThPW5vmnRbbMcBHvhLb': '/assets/ebooks/cme-kids-wb1.jpg',
+  'PEND_KOMIK-16v3ITdEC6tITXHQ-vHvngoUSZZ-zFhn_': '/assets/ebooks/pend-kesatria-bumantara.jpg',
+  'PEND_B-1l6z_ZqhHXFe28KgVpvk6eEkwRXp2T6rf': '/assets/ebooks/pend-apa-lebih-seru.jpg',
+  'PEND_C-1mxZES4icXmQVTI40KQr7n8DbPhryr2-K': '/assets/ebooks/pend-lari-gajah-kurcaci.jpg',
+  'CAMBRIDGE_IELTS-1U-SLlHZ_K7A-ucUTAtt61Mt7RuXWkUPH': '/assets/ebooks/cambridge-ielts-11.jpg',
+  'CAMBRIDGE_IELTS-1r5Z1mycIhYG_CkICnLsCNu5aEHEhfvim': '/assets/ebooks/cambridge-ielts-18.jpg',
+  'CAMBRIDGE_IELTS-1D7ysS49nat7y0INGF8-nJ3-KtI1927eG': '/assets/ebooks/cambridge-ielts-12.jpg',
+  'OXFORD_VSI-1RBQGj7vMNnk-JMpKWLftgmdGXR4ENwHC': '/assets/ebooks/oxford-buddhist-ethics.jpg',
+  'OXFORD_VSI-1cKbd6OwWu2WCqPK8hlXQ9Q2aBZmPbdtW': '/assets/ebooks/oxford-classics.jpg',
+  'HIMPUNAN_KITAB-1560zc3GU7A6eKOAGNMCNw4OXVv9POJWf': '/assets/ebooks/kitab-al-ghayah-taqrib.jpg',
+  'HIMPUNAN_KITAB-10BIHt4hXkaU7Vyz3-WhaYgFJywmIyRh8': '/assets/ebooks/kitab-syarh-tashrif-izzi.jpg',
+  'HIMPUNAN_KITAB-17doFlTEiX6VwtvlQJgFYfDnJLmM2Bpfk': '/assets/ebooks/kitab-ihya-ulumuddin-1.jpg',
+  'HIMPUNAN_KITAB-1GqM1F8YPO4us9GuXGoAdI-3fhd9GkQKI': '/assets/ebooks/kitab-ihya-ulumuddin-2.jpg',
+};
+
 function buildSibiBooksPayloadCache(books: SibiBookItem[]) {
   // Strip fake inline SVG placeholder covers (BookCover.tsx skips data:image/svg+xml and renders PDF Page 1 instead)
-  const compactBooks = books.map((b) =>
-    typeof b.image === 'string' && b.image.startsWith('data:image/svg+xml')
+  // Apply verified local Page-1 rendered covers where upstream thumbnail generation failed (404/missing)
+  const compactBooks = books.map((b) => {
+    const localOverride = LOCAL_RENDERED_COVER_OVERRIDES[String(b.id || '')];
+    if (localOverride) {
+      return { ...b, image: localOverride };
+    }
+    return typeof b.image === 'string' && b.image.startsWith('data:image/svg+xml')
       ? { ...b, image: '' }
-      : b
-  );
-  const cacheKey = `${compactBooks.length}:${compactBooks[0]?.id || ''}:${compactBooks[compactBooks.length - 1]?.id || ''}`;
+      : b;
+  });
+  const cacheKey = `v5:${Object.keys(LOCAL_RENDERED_COVER_OVERRIDES).length}:${compactBooks.length}:${compactBooks[0]?.id || ''}:${compactBooks[compactBooks.length - 1]?.id || ''}`;
   const json = JSON.stringify({
     success: true,
     sources: [
@@ -8571,6 +9585,11 @@ function buildSibiBooksPayloadCache(books: SibiBookItem[]) {
       'https://drive.google.com/drive/folders/1FrGMle9o7bSW_0Lg7pUUSQX9QXEt2nW1',
       'https://drive.google.com/drive/u/0/folders/1ayaMIwqL0D92zhAHtuy3YcJ0pfAlZPOQ',
       'https://drive.google.com/drive/u/0/folders/1hHefiAfgtMB1CDrVgvIOpQWqbOPUOyGC',
+      'https://drive.google.com/drive/folders/1FMYn0Z08ZIzZkxwokzXY4NWBXcuiIdVb',
+      'https://drive.google.com/drive/folders/1X2FgjOZUo8Tyg7z_hdY62Zl9Xlke_8ho',
+      'https://drive.google.com/drive/folders/1GHJKCq1629O7W_L-WvQF7EBUxAX9QY69?usp=drive_link',
+      'https://drive.google.com/drive/folders/1dWOTHDeDQsq0haUtSelI-JUGThzCXJee',
+      'https://drive.google.com/drive/folders/1S-T1ynhtxWDpL65r_5gWCcdQXPLtsRaR',
       'https://dedewijaya.wordpress.com/',
       'https://sites.google.com/smada-ppu.sch.id/perpustakaansman2ppu/e-book',
       'https://ebook.uimedan.ac.id/home/bidangilmu/fiksi-novel/2',
@@ -8616,7 +9635,7 @@ app.get('/api/sibi/books', async (req, res) => {
     }
 
     res.setHeader('ETag', payload.etag);
-    res.setHeader('Cache-Control', 'public, max-age=600, stale-while-revalidate=3600');
+    res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Vary', 'Accept-Encoding');
 
     if (!forceRefresh && req.headers['if-none-match'] === payload.etag) {
@@ -8665,13 +9684,138 @@ interface PdfHotChunkEntry {
 
 const PDF_META_TTL_MS = 8 * 60 * 1000; // 8 minutes (safe for signed Google Drive URLs)
 const PDF_META_MAX_ENTRIES = 120;
-const PDF_CHUNK_CACHE_MAX_BYTES = 24 * 1024 * 1024; // 24 MB strict RAM cap
+const PDF_CHUNK_CACHE_MAX_BYTES = 32 * 1024 * 1024; // 32 MB strict RAM cap
 const PDF_CHUNK_CACHE_MAX_SINGLE = 1536 * 1024; // Cache individual Range chunks up to 1.5 MB
+const PDF_WARM_CHUNK_SIZE = 1024 * 1024; // 1 MB head & XRef tail pre-warm chunks
 
 const pdfResolvedMetaCache = new Map<string, PdfResolvedMeta>();
 const pdfResolveInFlight = new Map<string, Promise<PdfResolvedMeta | null>>();
 const pdfHotChunkCache = new Map<string, PdfHotChunkEntry>();
+const pdfWarmChunkInFlight = new Map<string, Promise<void>>();
 let pdfHotChunkCacheTotalBytes = 0;
+
+function parseByteRangeHeader(rangeHeader: string): { start: number; end: number } | null {
+  const m = rangeHeader.trim().match(/^bytes=(\d+)-(\d+)$/i);
+  if (!m) return null;
+  const start = Number(m[1]);
+  const end = Number(m[2]);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start) return null;
+  return { start, end };
+}
+
+function parseContentRangeHeader(contentRange: string): { start: number; end: number; total: string } | null {
+  const m = contentRange.trim().match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
+  if (!m) return null;
+  const start = Number(m[1]);
+  const end = Number(m[2]);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start) return null;
+  return { start, end, total: m[3] };
+}
+
+function getCachedPdfChunkOrSlice(
+  rawUrl: string,
+  rangeHeader: string
+): { buffer: Buffer; contentRange: string; contentType: string; etag: string; lastModified: string } | null {
+  const exactKey = `${rawUrl}::${rangeHeader}`;
+  const exact = getCachedPdfChunk(exactKey);
+  if (exact) return exact;
+
+  const reqRange = parseByteRangeHeader(rangeHeader);
+  if (!reqRange) return null;
+
+  const prefix = `${rawUrl}::bytes=`;
+  for (const [key, entry] of pdfHotChunkCache.entries()) {
+    if (!key.startsWith(prefix)) continue;
+    const cr = parseContentRangeHeader(entry.contentRange);
+    if (!cr) continue;
+    if (reqRange.start >= cr.start && reqRange.end <= cr.end) {
+      const sliceStart = reqRange.start - cr.start;
+      const sliceEnd = reqRange.end - cr.start + 1;
+      if (sliceStart >= 0 && sliceEnd <= entry.buffer.length) {
+        // Refresh LRU order
+        pdfHotChunkCache.delete(key);
+        pdfHotChunkCache.set(key, entry);
+        return {
+          buffer: entry.buffer.subarray(sliceStart, sliceEnd),
+          contentRange: `bytes ${reqRange.start}-${reqRange.end}/${cr.total}`,
+          contentType: entry.contentType,
+          etag: entry.etag,
+          lastModified: entry.lastModified,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function warmPdfSingleRangeChunk(rawUrl: string, meta: PdfResolvedMeta, start: number, end: number): Promise<void> {
+  const rangeStr = `bytes=${start}-${end}`;
+  const cacheKey = `${rawUrl}::${rangeStr}`;
+  if (pdfHotChunkCache.has(cacheKey)) return Promise.resolve();
+  const existing = pdfWarmChunkInFlight.get(cacheKey);
+  if (existing) return existing;
+
+  const expectedLen = end - start + 1;
+  if (expectedLen <= 0 || expectedLen > PDF_CHUNK_CACHE_MAX_SINGLE) return Promise.resolve();
+
+  const warmPromise = (async () => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 16000);
+    try {
+      const headers: Record<string, string> = {
+        'User-Agent': PDF_PROXY_UA,
+        Accept: 'application/pdf,*/*',
+        Range: rangeStr,
+      };
+      if (meta.cookieHeader) headers['Cookie'] = meta.cookieHeader;
+      const res = await fetch(meta.finalUrl, {
+        method: 'GET',
+        headers,
+        redirect: 'follow',
+        signal: ctrl.signal,
+      });
+      if (res.status !== 206) {
+        try {
+          await res.body?.cancel();
+        } catch {}
+        return;
+      }
+      const arr = await res.arrayBuffer();
+      const buf = Buffer.from(arr);
+      if (buf.length > 0 && buf.length <= PDF_CHUNK_CACHE_MAX_SINGLE) {
+        const contentRange = res.headers.get('content-range') || `bytes ${start}-${start + buf.length - 1}/${meta.contentLength || '*'}`;
+        const ct = res.headers.get('content-type') || meta.contentType || 'application/pdf';
+        setCachedPdfChunk(cacheKey, {
+          buffer: buf,
+          contentRange,
+          contentType: ct.includes('pdf') ? ct : 'application/pdf',
+          etag: res.headers.get('etag') || meta.etag || '',
+          lastModified: res.headers.get('last-modified') || meta.lastModified || '',
+          size: buf.length,
+        });
+      }
+    } catch {
+      // Best-effort warm; client request will fetch normally if warm fails
+    } finally {
+      clearTimeout(timer);
+      pdfWarmChunkInFlight.delete(cacheKey);
+    }
+  })();
+
+  pdfWarmChunkInFlight.set(cacheKey, warmPromise);
+  return warmPromise;
+}
+
+function warmPdfHeadAndTailChunks(rawUrl: string, meta: PdfResolvedMeta): void {
+  if (!meta.acceptRanges || meta.isHtml || meta.contentLength <= 0) return;
+  const headEnd = Math.min(PDF_WARM_CHUNK_SIZE - 1, meta.contentLength - 1);
+  void warmPdfSingleRangeChunk(rawUrl, meta, 0, headEnd);
+  if (meta.contentLength >= 2 * PDF_WARM_CHUNK_SIZE) {
+    const tailStart = Math.max(0, meta.contentLength - PDF_WARM_CHUNK_SIZE);
+    const tailEnd = meta.contentLength - 1;
+    void warmPdfSingleRangeChunk(rawUrl, meta, tailStart, tailEnd);
+  }
+}
 
 function getCachedPdfMeta(key: string): PdfResolvedMeta | null {
   const entry = pdfResolvedMetaCache.get(key);
@@ -8942,6 +10086,8 @@ async function resolvePdfUpstreamMeta(normalizedRawUrl: string): Promise<PdfReso
         expiresAt: Date.now() + PDF_META_TTL_MS,
       };
       setCachedPdfMeta(normalizedRawUrl, meta);
+      // Pre-warm first 1MB (PDF header/Page 1) AND last 1MB (XRef trailer) in parallel without blocking HEAD!
+      warmPdfHeadAndTailChunks(normalizedRawUrl, meta);
       return meta;
     } catch {
       return null;
@@ -8997,10 +10143,25 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
         : 'application/pdf';
     const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
 
-    // 1. Instant Hot Byte-Range Chunk Cache Hit (<2ms response for header, XRef trailer, Page 1 & recent pages!)
+    // 1. Instant Hot Byte-Range Chunk Cache Hit (exact or subrange slice of pre-warmed head/tail 1MB chunks!)
     if (!isHead && mode !== 'download' && rangeHeader) {
-      const chunkCacheKey = `${rawUrl}::${rangeHeader}`;
-      const cachedChunk = getCachedPdfChunk(chunkCacheKey);
+      let cachedChunk = getCachedPdfChunkOrSlice(rawUrl, rangeHeader);
+      // If a matching pre-warm request is currently in-flight, wait for it once instead of issuing a duplicate slow upstream fetch
+      if (!cachedChunk) {
+        const reqRange = parseByteRangeHeader(rangeHeader);
+        if (reqRange) {
+          const prefix = `${rawUrl}::bytes=`;
+          for (const [warmKey, warmPromise] of pdfWarmChunkInFlight.entries()) {
+            if (!warmKey.startsWith(prefix)) continue;
+            const warmRange = parseByteRangeHeader(warmKey.slice(rawUrl.length + 2));
+            if (warmRange && reqRange.start >= warmRange.start && reqRange.end <= warmRange.end) {
+              await warmPromise;
+              cachedChunk = getCachedPdfChunkOrSlice(rawUrl, rangeHeader);
+              break;
+            }
+          }
+        }
+      }
       if (cachedChunk) {
         clearTimeout(connectTimeout);
         res.status(206);
@@ -9049,10 +10210,12 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
       clearTimeout(connectTimeout);
       const idMatch = rawUrl.match(/\/d\/([^/?#]+)/i) || rawUrl.match(/[?&]id=([^&#]+)/i);
       if (idMatch && idMatch[1] && (rawUrl.includes('drive.google.com') || rawUrl.includes('googleusercontent.com'))) {
+        const rkMatch = rawUrl.match(/[?&]resourcekey=([^&#]+)/i);
+        const rkParam = rkMatch ? `resourcekey=${encodeURIComponent(decodeURIComponent(rkMatch[1]))}` : '';
         return res.redirect(
           mode === 'download'
-            ? `https://drive.usercontent.google.com/download?id=${idMatch[1]}&export=download&confirm=t`
-            : `https://drive.google.com/file/d/${idMatch[1]}/preview`
+            ? `https://drive.usercontent.google.com/download?id=${idMatch[1]}${rkParam ? `&${rkParam}` : ''}&export=download&confirm=t`
+            : `https://drive.google.com/file/d/${idMatch[1]}/preview${rkParam ? `?${rkParam}` : ''}`
         );
       }
       return res.redirect(rawUrl);
@@ -9100,10 +10263,12 @@ async function handleSibiPdfProxy(req: express.Request, res: express.Response, i
       } catch {}
       const idMatch = rawUrl.match(/\/d\/([^/?#]+)/i) || rawUrl.match(/[?&]id=([^&#]+)/i);
       if (idMatch && idMatch[1] && (rawUrl.includes('drive.google.com') || rawUrl.includes('googleusercontent.com'))) {
+        const rkMatch = rawUrl.match(/[?&]resourcekey=([^&#]+)/i);
+        const rkParam = rkMatch ? `resourcekey=${encodeURIComponent(decodeURIComponent(rkMatch[1]))}` : '';
         return res.redirect(
           mode === 'download'
-            ? `https://drive.usercontent.google.com/download?id=${idMatch[1]}&export=download&confirm=t`
-            : `https://drive.google.com/file/d/${idMatch[1]}/preview`
+            ? `https://drive.usercontent.google.com/download?id=${idMatch[1]}${rkParam ? `&${rkParam}` : ''}&export=download&confirm=t`
+            : `https://drive.google.com/file/d/${idMatch[1]}/preview${rkParam ? `?${rkParam}` : ''}`
         );
       }
       return res.redirect(rawUrl);
@@ -9234,8 +10399,10 @@ const EBOOK_COVER_EXTS: Array<{ ext: string; mime: string }> = [
   { ext: 'webp', mime: 'image/webp' },
   { ext: 'gif', mime: 'image/gif' },
 ];
-const MAX_EBOOK_COVER_CONCURRENCY = 3;
+const MAX_EBOOK_COVER_CONCURRENCY = 2;
+const MAX_EBOOK_COVER_QUEUE = 12;
 let activeEbookCoverJobs = 0;
+let ebookCoverRateLimitedUntil = 0;
 const ebookCoverQueue: Array<() => void> = [];
 const ebookCoverInFlight = new Map<string, Promise<{ data: Buffer; mime: string; ext: string } | null>>();
 
@@ -9549,6 +10716,10 @@ async function downloadBoundedBuffer(url: string, cookieHeader: string): Promise
     if (cookieHeader) headers['Cookie'] = cookieHeader;
 
     const resp = await fetch(url, { headers, redirect: 'follow', signal: controller.signal });
+    if (resp.status === 429) {
+      ebookCoverRateLimitedUntil = Date.now() + 45_000;
+      return null;
+    }
     if (!resp.ok || !resp.body) return null;
 
     const ct = (resp.headers.get('content-type') || '').toLowerCase();
@@ -9609,6 +10780,14 @@ app.get('/api/sibi/ebook-cover', async (req, res) => {
 
   let job = ebookCoverInFlight.get(hash);
   if (!job) {
+    if (Date.now() < ebookCoverRateLimitedUntil) {
+      res.setHeader('Cache-Control', 'public, max-age=60');
+      return res.status(404).send('Cover sementara dilewati (rate cooldown).');
+    }
+    if (ebookCoverQueue.length >= MAX_EBOOK_COVER_QUEUE) {
+      res.setHeader('Cache-Control', 'public, max-age=30');
+      return res.status(404).send('Antrean cover sedang penuh.');
+    }
     job = (async () => {
       await acquireEbookCoverSlot();
       try {
@@ -12372,8 +13551,9 @@ function mergeGasVisitsIntoServerDb(incomingVisits: Array<Record<string, any>>):
       return bKey.localeCompare(aKey);
     });
     dbData.kunjungan = existing;
+    const nextRev = bumpDbRevision(dbData);
     writeDatabase(dbData, false);
-    broadcastDatabaseUpdate('buku-tamu-gas-sync', `BUKU_TAMU_SYNC_${addedCount}_${updatedCount}`);
+    broadcastDatabaseUpdate('buku-tamu-gas-sync', `BUKU_TAMU_SYNC_${addedCount}_${updatedCount}`, nextRev);
   }
 
   return {
@@ -13402,6 +14582,7 @@ function mergeGasSirkulasiIntoServerDb(incomingPayload: any): {
           sisaDenda: nextStatus === 'LUNAS' ? 0 : nextSisa,
           status: nextStatus,
           ...(tanggalBayar || cur.tanggalBayar ? { tanggalBayar: tanggalBayar || cur.tanggalBayar } : {}),
+          updatedAt: new Date().toISOString(),
         };
         result.finesUpdated += 1;
         result.changed = true;
@@ -13484,10 +14665,12 @@ function mergeGasSirkulasiIntoServerDb(incomingPayload: any): {
     dbData.pengembalian = existingReturns;
     dbData.denda = existingFines;
     dbData.eksemplar = exemplars;
+    const nextRev = bumpDbRevision(dbData);
     writeDatabase(dbData, false);
     broadcastDatabaseUpdate(
       'sirkulasi-gas-sync',
-      `SIRKULASI_GAS_${result.loansAdded}_${result.loansUpdated}_${result.returnsAdded}`
+      `SIRKULASI_GAS_${result.loansAdded}_${result.loansUpdated}_${result.returnsAdded}`,
+      nextRev
     );
   }
 
@@ -13956,7 +15139,7 @@ app.get('/api/health', (req, res) => {
   if (hasDb) {
     try {
       fileSize = fs.statSync(DB_FILE).size;
-      const dbData = readDatabase();
+      const dbData = inMemoryDb;
       if (dbData) {
         counts = {
           buku: Array.isArray(dbData.buku) ? dbData.buku.length : 0,
@@ -14129,6 +15312,9 @@ self.addEventListener('activate', (event) => {
       '.woff': 'font/woff',
       '.woff2': 'font/woff2',
       '.ttf': 'font/ttf',
+      '.pdf': 'application/pdf',
+      '.epub': 'application/epub+zip',
+      '.mobi': 'application/x-mobipocket-ebook',
     };
     const distAssetsDir = path.join(distPath, 'assets');
     app.get('/assets/*', async (req, res) => {
@@ -14139,6 +15325,39 @@ self.addEventListener('activate', (event) => {
       }
       const ext = path.extname(resolvedAsset).toLowerCase();
       const mime = ASSET_MIME_BY_EXT[ext] || 'application/octet-stream';
+
+      // Stream PDF / EPUB / MOBI files directly from disk with HTTP Byte-Range (206) support
+      if (ext === '.pdf' || ext === '.epub' || ext === '.mobi') {
+        let stat: fs.Stats | null = null;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          try {
+            stat = await fs.promises.stat(resolvedAsset);
+            break;
+          } catch (err: any) {
+            if (err?.code === 'ENOENT') {
+              if (attempt < 3) {
+                await new Promise((resolve) => setTimeout(resolve, 250));
+                continue;
+              }
+              return res.status(404).type('text/plain').send('Asset not found');
+            }
+            return res.status(500).type('text/plain').send('Failed to load asset');
+          }
+        }
+        if (!stat || !stat.isFile()) {
+          return res.status(404).type('text/plain').send('Asset not found');
+        }
+        const rawFilename = path.basename(resolvedAsset).replace(/[\r\n"]/g, '_');
+        const forceDownload = req.query.mode === 'download' || req.query.download === '1';
+        res.setHeader('Content-Type', mime);
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader(
+          'Content-Disposition',
+          `${forceDownload ? 'attachment' : 'inline'}; filename="${rawFilename}"`
+        );
+        return res.sendFile(resolvedAsset, { acceptRanges: true, dotfiles: 'ignore' });
+      }
 
       // Retry briefly on ENOENT so mid-build dist/ refreshes never emit raw open/stat ENOENT errors
       let buf: Buffer | null = null;
@@ -14504,8 +15723,8 @@ self.addEventListener('activate', (event) => {
     console.log(`  ➜  Local:   http://localhost:${PORT}/`);
     console.log(`  ➜  Network: http://0.0.0.0:${PORT}/`);
     console.log(`[SIPERPUS SMASA FULL-STACK] Server running at http://localhost:${PORT}\n`);
-    // Pre-warm database JSON & gzip buffer asynchronously right after port bind so the very first visitor gets <5ms RAM delivery
-    setImmediate(() => {
+    // Pre-warm database JSON & gzip buffer asynchronously after port bind so health probes always respond in <5ms
+    setTimeout(() => {
       try {
         const warmed = readDatabase();
         if (warmed) {
@@ -14517,18 +15736,23 @@ self.addEventListener('activate', (event) => {
             );
           }
           if (cachedDbResponseJson === null) {
-            cachedDbResponseJson = JSON.stringify({
+            const jsonStr = JSON.stringify({
               success: true,
               data: warmed,
               connectedClients: sseClients.size,
               timestamp: new Date().toISOString(),
             });
-            cachedDbResponseGzip = zlib.gzipSync(Buffer.from(cachedDbResponseJson, 'utf-8'), { level: 5 });
+            cachedDbResponseJson = jsonStr;
+            zlib.gzip(Buffer.from(jsonStr, 'utf-8'), { level: 5 }, (err, buf) => {
+              if (!err && buf && cachedDbResponseJson === jsonStr) {
+                cachedDbResponseGzip = buf;
+              }
+            });
           }
         }
       } catch {}
-    });
-    // Pre-warm Ruang Baca Virtual catalog gzip buffer in background so the very first visitor gets <10ms RAM delivery
+    }, 300);
+    // Pre-warm Ruang Baca Virtual catalog gzip buffer in background after initial health check window
     setTimeout(() => {
       fetchAllSibiBooks()
         .then((books) => {
@@ -14538,7 +15762,7 @@ self.addEventListener('activate', (event) => {
           }
         })
         .catch(() => {});
-    }, 800);
+    }, 3500);
 
     // Rekonsiliasi metadata-only dengan Cloud Firestore saat boot & tiap 5 menit HANYA saat ada pengunjung aktif
     // (hemat kuota baca harian gratis Firestore; tab aktif juga tetap tersambung real-time via onSnapshot).

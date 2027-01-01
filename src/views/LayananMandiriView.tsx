@@ -41,6 +41,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Clapperboard,
+  Star,
 } from 'lucide-react';
 import { DatabaseState, db, formatMasaBerlakuDisplay } from '../services/db';
 import { User, Anggota, Buku, Eksemplar, Peminjaman, PeminjamanItem, UserRole, Settings } from '../types';
@@ -55,6 +56,7 @@ import { BookDetailModal } from '../components/BookDetailModal';
 import { ChangePasswordModal } from '../components/ChangePasswordModal';
 import { RuangBacaVirtualSibi } from '../components/RuangBacaVirtualSibi';
 import { KaryaSiswaGuruGallery } from '../components/KaryaSiswaGuruGallery';
+import { RatingKritikSaranSection } from '../components/RatingKritikSaranSection';
 import { FloatingChatButton } from '../components/FloatingChatButton';
 import { MemberPhoto } from '../components/MemberPhoto';
 import {
@@ -88,6 +90,7 @@ export type MandiriTab =
   | 'perpanjang'
   | 'riwayat'
   | 'request'
+  | 'kritiksaran'
   | 'reservasi';
 
 interface LayananMandiriViewProps {
@@ -108,7 +111,7 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
   theme = DASHBOARD_THEMES[0],
   onChangeTheme,
 }) => {
-  const { anggota, buku, eksemplar, peminjaman, denda, kunjungan, settings } = dbState;
+  const { anggota, buku, eksemplar, peminjaman, denda, kunjungan, settings, feedbackLayanan = [] } = dbState;
   const isDark = theme.isDark;
   const ruangBacaAktif = settings?.ruangBacaAktif !== false;
   const isRegisteredMemberForKarya = currentUser.role !== 'TAMU';
@@ -137,6 +140,16 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
       setActiveTab('dashboard');
     }
   }, [ruangBacaAktif, karyaAktif, activeTab]);
+
+  useEffect(() => {
+    const syncTabs: MandiriTab[] = ['dashboard', 'pinjam', 'perpanjang', 'reservasi', 'profil'];
+    if (syncTabs.includes(activeTab)) {
+      db.pullFromServer(false).catch(() => {});
+      if (settings.sirkulasiGasUrl && settings.sirkulasiGasAutoSync !== false) {
+        db.pullSirkulasiFromGas({ force: false }).catch(() => {});
+      }
+    }
+  }, [activeTab, settings.sirkulasiGasUrl, settings.sirkulasiGasAutoSync]);
 
   const toggleDesktopSidebar = () => {
     setIsDesktopCollapsed((prev) => {
@@ -178,13 +191,24 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
     [settings]
   );
 
-  // Find linked member record
+  // Find linked member record (normalized, excluding '-' placeholders)
+  const normKey = (v?: string | null) => String(v || '').trim().toLowerCase();
+  const hasRealId = (v?: string | null) => {
+    const s = normKey(v);
+    return Boolean(s && s !== '-');
+  };
+  const userNisNipNorm = normKey(currentUser.nisNip);
+  const userNisnNorm = normKey(currentUser.nisn);
+  const userUsernameNorm = normKey(currentUser.username);
+  const userNamaNorm = normKey(currentUser.nama);
+
   const rawFoundMember = anggota.find(
     (a) =>
       (currentUser.anggotaId && a.id === currentUser.anggotaId) ||
-      (currentUser.nisNip && a.nisNip === currentUser.nisNip) ||
-      a.nomorAnggota.toLowerCase() === currentUser.username.toLowerCase() ||
-      a.nama.toLowerCase() === currentUser.nama.toLowerCase()
+      (hasRealId(userNisNipNorm) && normKey(a.nisNip) === userNisNipNorm) ||
+      (hasRealId(userNisnNorm) && normKey(a.nisn) === userNisnNorm) ||
+      (hasRealId(userUsernameNorm) && normKey(a.nomorAnggota) === userUsernameNorm) ||
+      (Boolean(userNamaNorm) && normKey(a.nama) === userNamaNorm)
   );
 
   const currentMember: Anggota = rawFoundMember
@@ -328,18 +352,29 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
 
   const roleLabel = roleMeta.label;
 
-  // Active loans for this user
+  const memberIdStr = String(currentMember.id || '').trim();
+  const memberNomorNorm = normKey(currentMember.nomorAnggota);
+  const memberNisNipNorm = normKey(currentMember.nisNip);
+  const memberNisnNorm = normKey(currentMember.nisn);
+  const memberNamaNorm = normKey(currentMember.nama);
+
+  // Active loans for this user (case-insensitive & trimmed matching with fallbacks)
   const userLoans = peminjaman.filter(
     (p) =>
-      p.anggotaId === currentMember.id ||
-      p.nomorAnggota === currentMember.nomorAnggota ||
-      (currentMember.nisNip && currentMember.nisNip !== '-' && p.nisNip === currentMember.nisNip)
+      (Boolean(memberIdStr) && p.anggotaId === memberIdStr) ||
+      (hasRealId(memberNomorNorm) && normKey(p.nomorAnggota) === memberNomorNorm) ||
+      (hasRealId(memberNisNipNorm) && normKey(p.nisNip) === memberNisNipNorm) ||
+      (hasRealId(memberNisnNorm) && normKey((p as any).nisn) === memberNisnNorm) ||
+      (Boolean(memberNamaNorm) &&
+        normKey(p.namaAnggota) === memberNamaNorm &&
+        (!rawFoundMember || !p.anggotaId || String(p.anggotaId).startsWith('AGT-')))
   );
+  const userLoanIdSet = new Set(userLoans.map((l) => l.id));
 
   const activeBorrowedItems: { loan: Peminjaman; item: PeminjamanItem; book?: Buku }[] = [];
   userLoans.forEach((loan) => {
-    loan.items.forEach((item) => {
-      if (item.status === 'DIPINJAM') {
+    (loan.items || []).forEach((item) => {
+      if (item.status === 'DIPINJAM' || item.status === 'TERLAMBAT') {
         const book = buku.find((b) => b.id === item.bukuId);
         activeBorrowedItems.push({ loan, item, book });
       }
@@ -371,8 +406,12 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
   // Unpaid fines for this member
   const memberFines = denda.filter(
     (d) =>
-      (d.anggotaId === currentMember.id || d.namaAnggota === currentMember.nama) &&
-      d.status !== 'LUNAS'
+      d.status !== 'LUNAS' &&
+      ((Boolean(memberIdStr) && d.anggotaId === memberIdStr) ||
+        (Boolean(d.peminjamanId) && userLoanIdSet.has(d.peminjamanId)) ||
+        (hasRealId(memberNomorNorm) && normKey((d as any).nomorAnggota) === memberNomorNorm) ||
+        (hasRealId(memberNisNipNorm) && normKey((d as any).nisNip) === memberNisNipNorm) ||
+        (Boolean(memberNamaNorm) && normKey(d.namaAnggota) === memberNamaNorm))
   );
   const totalUnpaidFines = memberFines.reduce((sum, d) => sum + d.sisaDenda, 0);
   const isEligibleBebasPustaka = totalBorrowed === 0 && totalUnpaidFines === 0;
@@ -386,10 +425,10 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
   // Active book reservations for this member/student
   const myReservations = (dbState.reservasiBuku || []).filter(
     (r) =>
-      r.anggotaId === currentMember.id ||
-      r.nomorAnggota.toLowerCase() === currentMember.nomorAnggota.toLowerCase() ||
-      (currentMember.nisNip && currentMember.nisNip !== '-' && r.nisNip.toLowerCase() === currentMember.nisNip.toLowerCase()) ||
-      r.namaAnggota.toLowerCase() === currentMember.nama.toLowerCase()
+      (Boolean(memberIdStr) && r.anggotaId === memberIdStr) ||
+      (hasRealId(memberNomorNorm) && normKey(r.nomorAnggota) === memberNomorNorm) ||
+      (hasRealId(memberNisNipNorm) && normKey(r.nisNip) === memberNisNipNorm) ||
+      (Boolean(memberNamaNorm) && normKey(r.namaAnggota) === memberNamaNorm)
   );
 
   const readyReservations = myReservations.filter((r) => r.status === 'SIAP_DIAMBIL');
@@ -476,6 +515,7 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
     perpanjang: 'Perpanjangan & Pengembalian Mandiri',
     riwayat: 'Riwayat Transaksi Peminjaman',
     request: 'Request / Usulan Pengadaan Buku',
+    kritiksaran: 'Kritik & Saran',
     profil: 'Data Diri & Foto Profil Anggota',
     kartu: 'Kartu Anggota Digital (KTA)',
   };
@@ -853,6 +893,11 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
       shadow: '0 10px 20px -8px rgba(217, 119, 6, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
       accent: '#D97706',
     },
+    kritiksaran: {
+      gradient: 'linear-gradient(135deg, #FB923C 0%, #EA580C 55%, #C2410C 100%)',
+      shadow: '0 10px 20px -8px rgba(234, 88, 12, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
+      accent: '#EA580C',
+    },
     profil: {
       gradient: 'linear-gradient(135deg, #14B8A6 0%, #0D9488 55%, #0F766E 100%)',
       shadow: '0 10px 20px -8px rgba(13, 148, 136, 0.56), inset 0 1px 0 rgba(255,255,255,0.35)',
@@ -944,6 +989,13 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
       shortLabel: 'Request',
       icon: <MessageSquarePlus className="w-[18px] h-[18px]" />,
       badge: myBookRequests.length > 0 ? myBookRequests.length : undefined,
+    },
+    {
+      key: 'kritiksaran',
+      label: 'Kritik & Saran',
+      shortLabel: 'Kritik & Saran',
+      icon: <Star className="w-[18px] h-[18px]" />,
+      badge: feedbackLayanan.length > 0 ? feedbackLayanan.length : undefined,
     },
     {
       key: 'profil',
@@ -3661,6 +3713,18 @@ export const LayananMandiriView: React.FC<LayananMandiriViewProps> = ({
               </div>
             </div>
           </div>
+        )}
+
+        {/* ----------------------------------------------------------------- */}
+        {/* TAB: KRITIK & SARAN (RATING PELAYANAN, KRITIK & SARAN)            */}
+        {/* ----------------------------------------------------------------- */}
+        {activeTab === 'kritiksaran' && (
+          <RatingKritikSaranSection
+            feedbackList={feedbackLayanan}
+            currentUser={currentUser}
+            anggotaList={anggota}
+            namaPerpustakaan={settings?.namaPerpustakaan}
+          />
         )}
 
         {/* ----------------------------------------------------------------- */}

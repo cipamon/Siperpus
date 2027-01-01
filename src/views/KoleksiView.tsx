@@ -40,6 +40,8 @@ import { BookDetailModal } from '../components/BookDetailModal';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { resolveBookKategoriId, resolveBookKategoriName } from '../utils/kategoriHelper';
 import { HorizontalSubmenuBar } from '../components/HorizontalSubmenuBar';
+import { recordBookSearch } from '../utils/searchTracker';
+import { prepareSensitiveQuery, scoreSensitiveMatch } from '../utils/sensitiveSearch';
 
 interface KoleksiViewProps {
   dbState: DatabaseState;
@@ -171,32 +173,53 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
   const selectedBookIdSet = useMemo(() => new Set(selectedBookIds), [selectedBookIds]);
   const selectedExemplarIdSet = useMemo(() => new Set(selectedExemplarIds), [selectedExemplarIds]);
 
-  // Filtering Books
+  // Filtering Books (Sensitive & Multi-field)
   const filteredBuku = useMemo(() => {
-    const q = searchQuery.toLowerCase();
-    return buku.filter((b) => {
-      const matchQuery =
-        !q ||
-        b.judul.toLowerCase().includes(q) ||
-        b.isbn.toLowerCase().includes(q) ||
-        b.klasifikasiDdc.includes(searchQuery);
-      const matchKat = !filterKategori || resolveBookKategoriId(b, kategori) === filterKategori;
-      return matchQuery && matchKat;
-    });
-  }, [buku, searchQuery, filterKategori, kategori]);
+    const prepared = prepareSensitiveQuery(searchQuery);
+    const authorMap = new Map(pengarang.map((p) => [p.id, p.nama]));
+    const pubMap = new Map(penerbit.map((p) => [p.id, p.nama]));
+    const scores = new Map<string, number>();
 
-  // Filtering Exemplars
+    const list = buku.filter((b) => {
+      const matchKat = !filterKategori || resolveBookKategoriId(b, kategori) === filterKategori;
+      if (!matchKat) return false;
+      if (!prepared) return true;
+      const author = authorMap.get(b.pengarangId) || '';
+      const pub = pubMap.get(b.penerbitId) || '';
+      const katName = resolveBookKategoriName(b, kategori);
+      const score = scoreSensitiveMatch(
+        prepared,
+        `${b.judul || ''} ${b.subjudul || ''}`,
+        `${author} ${pub} ${b.isbn || ''} ${b.klasifikasiDdc || ''} ${katName} ${b.tahunTerbit || ''}`,
+        true
+      );
+      if (score > 0) {
+        scores.set(b.id, score);
+        return true;
+      }
+      return false;
+    });
+    if (prepared) {
+      list.sort((a, b) => (scores.get(b.id) || 0) - (scores.get(a.id) || 0));
+    }
+    return list;
+  }, [buku, searchQuery, filterKategori, kategori, pengarang, penerbit]);
+
+  // Filtering Exemplars (Sensitive)
   const filteredEksemplar = useMemo(() => {
-    const q = searchQuery.toLowerCase();
+    const prepared = prepareSensitiveQuery(searchQuery);
     return eksemplar.filter((e) => {
-      const book = bukuMap.get(e.bukuId);
-      const matchQuery =
-        !q ||
-        e.barcode.toLowerCase().includes(q) ||
-        e.nomorInduk.toLowerCase().includes(q) ||
-        Boolean(book && book.judul.toLowerCase().includes(q));
       const matchSelectedBuku = !selectedBukuId || e.bukuId === selectedBukuId;
-      return matchQuery && matchSelectedBuku;
+      if (!matchSelectedBuku) return false;
+      if (!prepared) return true;
+      const book = bukuMap.get(e.bukuId);
+      const score = scoreSensitiveMatch(
+        prepared,
+        `${e.barcode || ''} ${e.nomorInduk || ''} ${book?.judul || ''}`,
+        `${book?.isbn || ''} ${book?.klasifikasiDdc || ''}`,
+        true
+      );
+      return score > 0;
     });
   }, [eksemplar, bukuMap, searchQuery, selectedBukuId]);
 
@@ -204,6 +227,20 @@ export const KoleksiView: React.FC<KoleksiViewProps> = ({ dbState, onNavigateToB
     setBookPage(1);
     setExemplarPage(1);
   }, [searchQuery, filterKategori, selectedBukuId]);
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 3) return;
+    const t = setTimeout(() => {
+      recordBookSearch({
+        query: q,
+        source: 'KOLEKSI',
+        resultCount: filteredBuku.length,
+        readerName: dbState.currentUser?.nama,
+      });
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [searchQuery, filteredBuku.length, dbState.currentUser?.nama]);
 
   const totalBookPages = Math.max(1, Math.ceil(filteredBuku.length / KOLEKSI_PAGE_SIZE));
   const safeBookPage = Math.min(bookPage, totalBookPages);

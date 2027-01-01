@@ -49,6 +49,7 @@ import {
 import { db } from '../services/db';
 import {
   captureVideoFrameAndDims,
+  extractDriveFileId,
   formatAspectRatioFromDims,
   parseRatioNumber,
   resolveKaryaMedia,
@@ -645,7 +646,19 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [isSubmittingForm, setIsSubmittingForm] = useState(false);
 
+  const formDraftKey = `siperpus_karya_form_draft_v1_${currentUser?.id || 'guest'}`;
+  const hasRestoredFormDraftRef = useRef(false);
+
+  const clearFormDraft = () => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(formDraftKey);
+      }
+    } catch {}
+  };
+
   const closeFormModal = () => {
+    clearFormDraft();
     setShowFormModal(false);
     setEditingId(null);
     setFormError('');
@@ -664,12 +677,140 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
   // Local HTML (index.html) upload state for TAUTAN_KARYA
   const htmlFileInputRef = useRef<HTMLInputElement | null>(null);
   const [isUploadingHtml, setIsUploadingHtml] = useState(false);
+  const [isCheckingGdriveHtml, setIsCheckingGdriveHtml] = useState(false);
   const [htmlUploadedFileName, setHtmlUploadedFileName] = useState('');
   const [htmlUploadedSizeKb, setHtmlUploadedSizeKb] = useState<number | null>(null);
   const [htmlUploadNotice, setHtmlUploadNotice] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  // Restore saved Karya form draft automatically if user did not close or save it
+  useEffect(() => {
+    if (hasRestoredFormDraftRef.current) return;
+    if (!canSubmit && !isAdmin) return;
+    hasRestoredFormDraftRef.current = true;
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return;
+      const raw = window.localStorage.getItem(formDraftKey);
+      if (!raw) return;
+      const draft = JSON.parse(raw);
+      if (!draft || draft.isOpen !== true) return;
+      if (draft.editingId && !isAdmin) return;
+      if (typeof draft.editingId === 'string' || draft.editingId === null) {
+        setEditingId(draft.editingId);
+      }
+      if (typeof draft.formJudul === 'string') setFormJudul(draft.formJudul);
+      if (typeof draft.formPenulis === 'string') setFormPenulis(draft.formPenulis);
+      if (typeof draft.formPeran === 'string') setFormPeran(draft.formPeran as KaryaCreatorRole);
+      if (typeof draft.formPeranCustom === 'string') setFormPeranCustom(draft.formPeranCustom);
+      if (Array.isArray(draft.formPembimbingList)) setFormPembimbingList(draft.formPembimbingList);
+      if (Array.isArray(draft.formKelasList)) setFormKelasList(draft.formKelasList);
+      if (typeof draft.formMapel === 'string') setFormMapel(draft.formMapel);
+      if (typeof draft.formMapelCustom === 'string') setFormMapelCustom(draft.formMapelCustom);
+      if (typeof draft.formInstansi === 'string') setFormInstansi(draft.formInstansi);
+      if (typeof draft.formInstansiCustom === 'string') setFormInstansiCustom(draft.formInstansiCustom);
+      if (typeof draft.formTipeMedia === 'string') setFormTipeMedia(draft.formTipeMedia as KaryaMediaType);
+      if (typeof draft.formKategori === 'string') setFormKategori(draft.formKategori);
+      if (typeof draft.formKategoriCustom === 'string') setFormKategoriCustom(draft.formKategoriCustom);
+      if (typeof draft.formMediaUrl === 'string') setFormMediaUrl(draft.formMediaUrl);
+      if (typeof draft.formCoverUrl === 'string') setFormCoverUrl(draft.formCoverUrl);
+      if (typeof draft.formAspectRatio === 'string') setFormAspectRatio(draft.formAspectRatio);
+      if (typeof draft.formVideoWidth === 'number') setFormVideoWidth(draft.formVideoWidth);
+      if (typeof draft.formVideoHeight === 'number') setFormVideoHeight(draft.formVideoHeight);
+      if (typeof draft.formTahun === 'string') setFormTahun(draft.formTahun);
+      if (typeof draft.formTahunCustom === 'string') setFormTahunCustom(draft.formTahunCustom);
+      if (typeof draft.formDeskripsi === 'string') setFormDeskripsi(draft.formDeskripsi);
+      if (typeof draft.formFeatured === 'boolean') setFormFeatured(draft.formFeatured);
+      if (typeof draft.htmlUploadedFileName === 'string') setHtmlUploadedFileName(draft.htmlUploadedFileName);
+      if (typeof draft.htmlUploadedSizeKb === 'number') setHtmlUploadedSizeKb(draft.htmlUploadedSizeKb);
+      setShowFormModal(true);
+    } catch {}
+  }, [canSubmit, isAdmin, formDraftKey]);
+
+  // Auto-save Karya form state whenever modal is open so reload/tab-switch never loses input
+  useEffect(() => {
+    if (!showFormModal) return;
+    if (!hasRestoredFormDraftRef.current) return;
+    const draftPayload = {
+      isOpen: true,
+      editingId,
+      formJudul,
+      formPenulis,
+      formPeran,
+      formPeranCustom,
+      formPembimbingList,
+      formKelasList,
+      formMapel,
+      formMapelCustom,
+      formInstansi,
+      formInstansiCustom,
+      formTipeMedia,
+      formKategori,
+      formKategoriCustom,
+      formMediaUrl,
+      formCoverUrl,
+      formAspectRatio,
+      formVideoWidth,
+      formVideoHeight,
+      formTahun,
+      formTahunCustom,
+      formDeskripsi,
+      formFeatured,
+      htmlUploadedFileName,
+      htmlUploadedSizeKb,
+      savedAt: Date.now(),
+    };
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(formDraftKey, JSON.stringify(draftPayload));
+      }
+    } catch {
+      // Fallback: save draft without oversized base64 cover image so text fields never get lost
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(
+            formDraftKey,
+            JSON.stringify({
+              ...draftPayload,
+              formCoverUrl:
+                typeof draftPayload.formCoverUrl === 'string' && draftPayload.formCoverUrl.startsWith('data:')
+                  ? ''
+                  : draftPayload.formCoverUrl,
+            })
+          );
+        }
+      } catch {}
+    }
+  }, [
+    showFormModal,
+    editingId,
+    formJudul,
+    formPenulis,
+    formPeran,
+    formPeranCustom,
+    formPembimbingList,
+    formKelasList,
+    formMapel,
+    formMapelCustom,
+    formInstansi,
+    formInstansiCustom,
+    formTipeMedia,
+    formKategori,
+    formKategoriCustom,
+    formMediaUrl,
+    formCoverUrl,
+    formAspectRatio,
+    formVideoWidth,
+    formVideoHeight,
+    formTahun,
+    formTahunCustom,
+    formDeskripsi,
+    formFeatured,
+    htmlUploadedFileName,
+    htmlUploadedSizeKb,
+    formDraftKey,
+  ]);
 
   // Delete confirmation modal
   const [pendingDelete, setPendingDelete] = useState<KaryaSiswaGuru | null>(null);
@@ -965,6 +1106,8 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
     setCaptureNotice(null);
     if (/^\/api\/karya\/html\/[a-zA-Z0-9_-]{4,80}$/.test((item.mediaUrl || '').trim())) {
       setHtmlUploadedFileName('File HTML tersimpan (index.html)');
+    } else if (/^\/api\/karya\/gdrive-html\/[a-zA-Z0-9_-]{10,120}$/.test((item.mediaUrl || '').trim())) {
+      setHtmlUploadedFileName('HTML Google Drive');
     } else {
       setHtmlUploadedFileName('');
     }
@@ -1168,6 +1311,38 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
         return;
       }
 
+      // Prefer direct Google Drive upload (HTML/ subfolder) when Drive is connected to offload web storage
+      try {
+        const { tryAutoUploadToDrive } = await import('../services/googleDriveStorage');
+        const driveUploaded = await tryAutoUploadToDrive({
+          file,
+          fileName: file.name,
+          mimeType: 'text/html',
+          category: 'HTML',
+          rootFolderId: settings?.googleDriveFolderId || settings?.googleDriveFolderUrl,
+          autoOrganize: settings?.googleDriveAutoOrganize !== false,
+          makePublicReadable: true,
+        });
+        if (driveUploaded?.htmlRunnerUrl) {
+          setFormMediaUrl(driveUploaded.htmlRunnerUrl);
+          setHtmlUploadedFileName(driveUploaded.name || file.name);
+          setHtmlUploadedSizeKb(Math.max(1, Math.round((driveUploaded.size || file.size) / 1024)));
+          setHtmlUploadNotice({
+            type: 'success',
+            text: `File "${driveUploaded.name}" otomatis disimpan ke Google Drive (subfolder HTML/) & siap dijalankan di Draf maupun Deploy.`,
+          });
+          if (!formJudul.trim()) {
+            const titleMatch = htmlContent.match(/<title[^>]*>([^<]{1,120})<\/title>/i);
+            if (titleMatch?.[1]?.trim()) {
+              setFormJudul(titleMatch[1].trim());
+            } else {
+              setFormJudul(file.name.replace(/\.(html|htm)$/i, '').replace(/[_-]+/g, ' ').trim());
+            }
+          }
+          return;
+        }
+      } catch {}
+
       const res = await fetch('/api/karya/upload-html', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1225,6 +1400,55 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
       if (htmlFileInputRef.current) {
         htmlFileInputRef.current.value = '';
       }
+    }
+  };
+
+  const handleConvertGdriveToHtml = async () => {
+    const raw = formMediaUrl.trim();
+    const driveId =
+      extractDriveFileId(raw) ||
+      raw.match(/^\/api\/karya\/gdrive-html\/([a-zA-Z0-9_-]{10,120})$/)?.[1] ||
+      null;
+    if (!driveId) {
+      setHtmlUploadNotice({
+        type: 'error',
+        text: 'Tautan Google Drive tidak valid. Pastikan memakai link berbagi file Google Drive.',
+      });
+      return;
+    }
+
+    setIsCheckingGdriveHtml(true);
+    setHtmlUploadNotice(null);
+    try {
+      const res = await fetch(`/api/karya/gdrive-html/${encodeURIComponent(driveId)}?check=1&refresh=1`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.isHtml) {
+        setHtmlUploadNotice({
+          type: 'error',
+          text:
+            json?.error ||
+            "File Google Drive belum dapat dijalankan sebagai HTML. Pastikan format .html/.htm dan akses 'Siapa saja yang memiliki link'.",
+        });
+        return;
+      }
+
+      setFormMediaUrl(json.url || `/api/karya/gdrive-html/${driveId}`);
+      setHtmlUploadedFileName('HTML Google Drive');
+      setHtmlUploadedSizeKb(Math.max(1, Math.round((json.sizeBytes || 0) / 1024)));
+      setHtmlUploadNotice({
+        type: 'success',
+        text: 'File HTML Google Drive terverifikasi & siap dijalankan langsung di sini (dan sinkron di Draf maupun Deploy).',
+      });
+      if (!formJudul.trim() && json.title) {
+        setFormJudul(String(json.title).trim());
+      }
+    } catch {
+      setHtmlUploadNotice({
+        type: 'error',
+        text: 'Gagal memeriksa file HTML di Google Drive. Periksa koneksi jaringan.',
+      });
+    } finally {
+      setIsCheckingGdriveHtml(false);
     }
   };
 
@@ -1430,12 +1654,12 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
   };
 
   useEffect(() => {
-    if (!activeItem && !showFormModal && !infoItem) return;
+    if (!activeItem && !infoItem) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (showFormModal) {
-        closeFormModal();
-      } else if (activeItem) {
+      // Keep Tambah/Edit Karya form open until user explicitly clicks X, Batal, or Simpan
+      if (showFormModal) return;
+      if (activeItem) {
         setActiveItem(null);
       } else if (infoItem) {
         setInfoItem(null);
@@ -2729,14 +2953,8 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
 
       {/* ADD / EDIT KARYA MODAL (ADMIN & PERMITTED USERS FOR CREATE) */}
       {(editingId ? isAdmin : canSubmit) && showFormModal && (
-        <div
-          className="fixed inset-0 z-[95] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
-          onClick={closeFormModal}
-        >
-          <div
-            className="bg-white w-full max-w-2xl max-h-[92dvh] rounded-3xl shadow-2xl overflow-hidden flex flex-col"
-            onClick={(e) => e.stopPropagation()}
-          >
+        <div className="fixed inset-0 z-[95] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
+          <div className="bg-white w-full max-w-2xl max-h-[92dvh] rounded-3xl shadow-2xl overflow-hidden flex flex-col">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
               <div>
                 <h3 className="text-base font-black text-slate-900">
@@ -3063,7 +3281,10 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
                         <div className="flex items-center gap-2 min-w-0">
                           <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
                           <span className="font-bold text-slate-800 truncate">
-                            {htmlUploadedFileName || 'File HTML tersimpan'}
+                            {htmlUploadedFileName ||
+                              (formMediaUrl.trim().startsWith('/api/karya/gdrive-html/')
+                                ? 'HTML Google Drive'
+                                : 'File HTML tersimpan')}
                           </span>
                           {htmlUploadedSizeKb !== null && (
                             <span className="text-[10px] text-slate-500 shrink-0">
@@ -3071,18 +3292,35 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
                             </span>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFormMediaUrl('');
-                            setHtmlUploadedFileName('');
-                            setHtmlUploadedSizeKb(null);
-                            setHtmlUploadNotice(null);
-                          }}
-                          className="text-rose-600 hover:text-rose-700 font-bold text-[10px] cursor-pointer shrink-0"
-                        >
-                          Hapus
-                        </button>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          {formMediaUrl.trim().startsWith('/api/karya/gdrive-html/') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const id = formMediaUrl.trim().replace('/api/karya/gdrive-html/', '');
+                                setFormMediaUrl(`https://drive.google.com/file/d/${id}/view`);
+                                setHtmlUploadedFileName('');
+                                setHtmlUploadedSizeKb(null);
+                                setHtmlUploadNotice(null);
+                              }}
+                              className="text-blue-700 hover:text-blue-800 font-bold text-[10px] cursor-pointer"
+                            >
+                              Preview Drive
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormMediaUrl('');
+                              setHtmlUploadedFileName('');
+                              setHtmlUploadedSizeKb(null);
+                              setHtmlUploadNotice(null);
+                            }}
+                            className="text-rose-600 hover:text-rose-700 font-bold text-[10px] cursor-pointer"
+                          >
+                            Hapus
+                          </button>
+                        </div>
                       </div>
                     )}
 
@@ -3109,7 +3347,7 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
                       ? 'Link Video (.mp4 / YouTube / Shorts / Vimeo / TikTok / Drive) atau Kode <iframe> *'
                       : formTipeMedia === 'BUKU_PDF'
                       ? 'Link File PDF / Google Drive E-Book *'
-                      : 'Atau Tempel Link Web / Canva / Flipbook / Embed <iframe> *'}
+                      : 'Atau Tempel Link Google Drive (.html) / Web / Canva / Flipbook / Embed <iframe> *'}
                   </label>
                   <input
                     type="text"
@@ -3117,7 +3355,8 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
                     value={formMediaUrl}
                     onChange={(e) => {
                       setFormMediaUrl(e.target.value);
-                      if (!/^\/api\/karya\/html\//.test(e.target.value.trim())) {
+                      const v = e.target.value.trim();
+                      if (!/^\/api\/karya\/(?:html|gdrive-html)\//.test(v)) {
                         setHtmlUploadedFileName('');
                         setHtmlUploadedSizeKb(null);
                       }
@@ -3126,11 +3365,31 @@ export const KaryaSiswaGuruGallery: React.FC<KaryaSiswaGuruGalleryProps> = ({
                       formTipeMedia === 'VIDEO_EMBED'
                         ? 'https://www.youtube.com/watch?v=... atau /shorts/... atau https://.../video.mp4'
                         : formTipeMedia === 'TAUTAN_KARYA'
-                        ? 'https://heyzine.com/... atau otomatis terisi saat unggah index.html'
+                        ? 'https://drive.google.com/file/d/... (HTML) atau https://heyzine.com/...'
                         : 'https://drive.google.com/file/d/... atau https://.../karya.pdf'
                     }
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono text-[11px] text-slate-900 focus:bg-white focus:outline-blue-600"
                   />
+                  {formTipeMedia === 'TAUTAN_KARYA' && previewResolvedMedia?.kind === 'gdrive' && (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-teal-50 border border-teal-200 text-[11px]">
+                      <span className="text-teal-900 font-medium">
+                        Jika file Google Drive ini berformat <strong>.html/.htm</strong> (akses publik), klik tombol di samping agar langsung dijalankan.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isCheckingGdriveHtml}
+                        onClick={handleConvertGdriveToHtml}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-[11px] font-bold cursor-pointer transition-colors shrink-0"
+                      >
+                        {isCheckingGdriveHtml ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                        )}
+                        <span>{isCheckingGdriveHtml ? 'Memeriksa...' : 'Jalankan sebagai HTML'}</span>
+                      </button>
+                    </div>
+                  )}
                   {previewResolvedMedia && (
                     <p
                       className={`mt-1 text-[11px] font-semibold ${

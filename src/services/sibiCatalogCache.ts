@@ -7,9 +7,10 @@
 
 const IDB_NAME = 'siperpus_sibi_catalog_v1';
 const IDB_STORE = 'catalog';
-const IDB_KEY = 'latest';
-const MEMORY_TTL_MS = 10 * 60 * 1000; // 10 min fresh in RAM
-const IDB_STALE_MS = 10 * 60 * 1000;  // 10 min before silent background refresh
+const IDB_KEY = 'latest_v13';
+const LEGACY_IDB_KEYS = ['latest_v8', 'latest_v9', 'latest_v10', 'latest_v11', 'latest_v12'];
+const MEMORY_TTL_MS = 60 * 1000; // 1 min fresh in RAM before silent ETag check
+const IDB_STALE_MS = 15 * 1000;  // 15 sec before silent ETag revalidation
 const IDB_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 h max offline fallback
 
 interface CachedPayload {
@@ -69,7 +70,11 @@ async function writeToIdb(payload: CachedPayload): Promise<void> {
   if (!db) return;
   try {
     const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.objectStore(IDB_STORE).put(payload, IDB_KEY);
+    const store = tx.objectStore(IDB_STORE);
+    store.put(payload, IDB_KEY);
+    for (const oldKey of LEGACY_IDB_KEYS) {
+      store.delete(oldKey);
+    }
   } catch {
     // Best-effort cache write
   }
@@ -80,8 +85,8 @@ async function fetchFromServer(forceRefresh: boolean, knownEtag?: string): Promi
   if (!forceRefresh && knownEtag) {
     headers['If-None-Match'] = knownEtag;
   }
-  const url = forceRefresh ? '/api/sibi/books?refresh=true' : '/api/sibi/books';
-  const res = await fetch(url, { headers });
+  const url = forceRefresh ? '/api/sibi/books?refresh=true' : '/api/sibi/books?v=13';
+  const res = await fetch(url, { headers, cache: 'no-cache' });
 
   if (res.status === 304 && memoryCache?.books?.length) {
     memoryCache = { ...memoryCache, ts: Date.now() };

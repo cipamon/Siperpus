@@ -25,6 +25,7 @@ import {
 import { db } from '../services/db';
 import { Anggota, ChatPesan, ChatSession, User as UserType } from '../types';
 import { MemberPhoto } from '../components/MemberPhoto';
+import { normalizeKelasUnitOption, matchesKelasUnitOption } from '../utils/kelasUnitOption';
 
 interface ChatAdminViewProps {
   currentUser?: UserType | null;
@@ -361,7 +362,7 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
     for (const m of members) {
       const role = mapJenisToRole(m.jenisAnggota);
       if (roleFilter !== 'ALL' && role !== roleFilter) continue;
-      const k = (m.kelas || '').trim();
+      const k = normalizeKelasUnitOption(m.kelas, m.jenisAnggota);
       if (k) set.add(k);
     }
     return Array.from(set).sort((a, b) =>
@@ -435,9 +436,17 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
       if (roleFilter !== 'ALL' && s.senderRole !== roleFilter) return false;
       const linkedMember = memberBySessionId.get(s.sessionId);
       if (kelasFilter !== 'ALL') {
-        const sessKelas = (linkedMember?.kelas || '').trim();
         const identityText = (s.senderIdentity || '').toLowerCase();
-        if (sessKelas !== kelasFilter && !identityText.includes(kelasFilter.toLowerCase())) {
+        const isExactMatch = matchesKelasUnitOption(
+          kelasFilter,
+          linkedMember?.kelas,
+          linkedMember?.jenisAnggota || mapRoleToJenis(s.senderRole)
+        );
+        const isIdentityMatch =
+          kelasFilter !== 'Guru' &&
+          kelasFilter !== 'Staff' &&
+          identityText.includes(kelasFilter.toLowerCase());
+        if (!isExactMatch && !isIdentityMatch) {
           return false;
         }
       }
@@ -454,8 +463,7 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
 
   const { filteredMembers, isClassSearchActive } = useMemo(() => {
     const qCompact = normalizedQuery.replace(/[\s\-_./]+/g, '');
-    const targetKelas = kelasFilter === 'ALL' ? '' : kelasFilter.trim().toLowerCase();
-    let hasClassMatch = Boolean(targetKelas);
+    let hasClassMatch = kelasFilter !== 'ALL';
     const list = members
       .filter((m) => {
         const classFields = [m.kelas, m.rombel, m.rombelSaatIni]
@@ -463,7 +471,12 @@ export const ChatAdminView: React.FC<ChatAdminViewProps> = ({ currentUser }) => 
           .map((v) => v.trim().toLowerCase());
         const role = mapJenisToRole(m.jenisAnggota);
         if (roleFilter !== 'ALL' && role !== roleFilter) return false;
-        if (targetKelas && !classFields.includes(targetKelas)) return false;
+        if (
+          kelasFilter !== 'ALL' &&
+          !matchesKelasUnitOption(kelasFilter, m.kelas, m.jenisAnggota, [m.rombel, m.rombelSaatIni])
+        ) {
+          return false;
+        }
         if (!normalizedQuery) return true;
         const byClass = classFields.some(
           (c) => c.includes(normalizedQuery) || (qCompact.length >= 2 && c.replace(/[\s\-_./]+/g, '').includes(qCompact))

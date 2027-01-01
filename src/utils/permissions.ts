@@ -150,6 +150,7 @@ export type AdminNavTabKey =
   | 'ruang-baca'
   | 'karya-siswa-guru'
   | 'request-buku'
+  | 'kritik-saran'
   | 'stock-opname'
   | 'bebas-pustaka'
   | 'barcode'
@@ -171,6 +172,7 @@ export const ADMIN_TAB_TITLES: Record<AdminNavTabKey, string> = {
   'ruang-baca': 'Ruang Baca Virtual',
   'karya-siswa-guru': 'Karya Siswa & Guru',
   'request-buku': 'Request / Usulan Buku Pemustaka',
+  'kritik-saran': 'Rating Pelayanan, Kritik & Saran',
   'stock-opname': 'Stock Opname Barcode Koleksi',
   'bebas-pustaka': 'Surat Keterangan Bebas Pustaka',
   barcode: 'Barcode & Label Buku',
@@ -220,6 +222,7 @@ export function canAccessAdminTab(
     case 'karya-siswa-guru':
       return hasPermission(role, 'view_catalog');
     case 'request-buku':
+    case 'kritik-saran':
       return hasPermission(role, 'view_catalog');
     default:
       return false;

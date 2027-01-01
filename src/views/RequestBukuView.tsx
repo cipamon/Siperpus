@@ -50,7 +50,7 @@ export const RequestBukuView: React.FC<RequestBukuViewProps> = ({
   const [showAddModal, setShowAddModal] = useState(false);
   const [newNama, setNewNama] = useState('');
   const [newIdentitas, setNewIdentitas] = useState('');
-  const [newJenis, setNewJenis] = useState<'SISWA' | 'GURU' | 'TENDIK' | 'UMUM'>('SISWA');
+  const [newJenis, setNewJenis] = useState<'Siswa' | 'Guru' | 'Tenaga Kependidikan' | 'Umum'>('Siswa');
   const [newKelas, setNewKelas] = useState('');
   const [newJudul, setNewJudul] = useState('');
   const [newPengarang, setNewPengarang] = useState('');
@@ -680,10 +680,10 @@ export const RequestBukuView: React.FC<RequestBukuViewProps> = ({
                     onChange={(e) => setNewJenis(e.target.value as any)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
                   >
-                    <option value="SISWA">Siswa</option>
-                    <option value="GURU">Guru</option>
-                    <option value="TENDIK">Tendik</option>
-                    <option value="UMUM">Umum</option>
+                    <option value="Siswa">Siswa</option>
+                    <option value="Guru">Guru</option>
+                    <option value="Tenaga Kependidikan">Tendik</option>
+                    <option value="Umum">Umum</option>
                   </select>
                 </div>
                 <div>

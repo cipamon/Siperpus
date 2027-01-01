@@ -56,6 +56,7 @@ import {
   formatKategoriRingkas,
   formatTanggalJamRiwayat,
 } from '../utils/formatNamaEYD';
+import { resolveLoggedInIdentity } from '../utils/loggedInIdentity';
 
 interface BukuTamuKioskProps {
   dbState: DatabaseState;
@@ -176,6 +177,11 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
   const isAdmin = propIsAdmin !== undefined
     ? propIsAdmin
     : (currentUser?.role === 'ADMIN' || isAdminOrPetugas);
+  const loggedInIdentity = useMemo(
+    () => (currentUser && !isAdminOrPetugas ? resolveLoggedInIdentity(currentUser, anggota) : null),
+    [currentUser, isAdminOrPetugas, anggota]
+  );
+  const isIdentityLocked = Boolean(loggedInIdentity);
 
   // --- STATE 1: PRESENSI MANDIRI ---
   const [mandiriIdentifier, setMandiriIdentifier] = useState('');
@@ -222,6 +228,37 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
   const [tamuInstansi, setTamuInstansi] = useState('');
   const [tamuAktivitas, setTamuAktivitas] = useState('');
   const [tamuAktivitasLainnya, setTamuAktivitasLainnya] = useState('');
+
+  const applyLockedIdentityToForms = () => {
+    if (!loggedInIdentity) return;
+    setMandiriIdentifier(loggedInIdentity.identitas);
+    setMandiriNama(loggedInIdentity.nama);
+    setMandiriKategori(loggedInIdentity.jenisAnggota);
+    setMandiriKelasUnit(loggedInIdentity.kelasUnit === '-' ? loggedInIdentity.jenisAnggota : loggedInIdentity.kelasUnit);
+    setMatchedMember(loggedInIdentity.matchedMember);
+    setIsMandiriDropdownOpen(false);
+    setLookupFeedback({
+      type: 'found',
+      text: `Identitas terkunci otomatis sesuai akun login Anda: ${loggedInIdentity.nama} (${loggedInIdentity.jenisAnggota}${
+        loggedInIdentity.kelasUnit && loggedInIdentity.kelasUnit !== '-'
+          ? ` • ${loggedInIdentity.kelasUnit}`
+          : ''
+      }).`,
+    });
+    setTamuNama(loggedInIdentity.nama);
+    setTamuGender(loggedInIdentity.jenisKelamin || '');
+    setTamuNoHp(loggedInIdentity.noHp || '');
+    setTamuInstansi(
+      loggedInIdentity.kelasUnit && loggedInIdentity.kelasUnit !== '-'
+        ? `${settings?.namaSekolah || 'SMA Negeri 1 Kudus'} (${loggedInIdentity.kelasUnit})`
+        : settings?.namaSekolah || 'SMA Negeri 1 Kudus'
+    );
+  };
+
+  useEffect(() => {
+    if (!loggedInIdentity) return;
+    applyLockedIdentityToForms();
+  }, [loggedInIdentity, settings?.namaSekolah]);
 
   // Audio, Voice Over, Admin Tools & Fullscreen controls
   const [isAudioEnabled, setIsAudioEnabled] = useState<boolean>(() => voiceNotifier.getAudioEnabled());
@@ -547,6 +584,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
   };
 
   const handleSelectMandiriSuggestion = (member: Anggota) => {
+    if (isIdentityLocked) return;
     const formattedName = formatNamaGelarEYD(member.nama);
     setMandiriIdentifier(formattedName);
     setIsMandiriDropdownOpen(false);
@@ -554,6 +592,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
   };
 
   const handleClearMandiriSearch = () => {
+    if (isIdentityLocked) return;
     setMandiriIdentifier('');
     setMatchedMember(null);
     setMandiriNama('');
@@ -564,6 +603,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
   };
 
   const handleMandiriIdentifierChange = (val: string) => {
+    if (isIdentityLocked) return;
     setMandiriIdentifier(val);
     const trimmed = val.trim();
     if (!trimmed) {
@@ -603,6 +643,7 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
   };
 
   const handleClickCariMandiri = () => {
+    if (isIdentityLocked) return;
     if (!mandiriIdentifier.trim()) {
       voiceNotifier.notify({
         type: 'warning',
@@ -875,14 +916,18 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
       voiceNotifier.welcomeVisitor(newVisit.nama, namaSekolahAtauPerpus);
     }
 
-    setMandiriIdentifier('');
-    setMandiriNama('');
-    setMandiriKategori('');
-    setMandiriKelasUnit('');
+    if (isIdentityLocked && loggedInIdentity) {
+      applyLockedIdentityToForms();
+    } else {
+      setMandiriIdentifier('');
+      setMandiriNama('');
+      setMandiriKategori('');
+      setMandiriKelasUnit('');
+      setMatchedMember(null);
+      setLookupFeedback(null);
+    }
     setMandiriAktivitas('');
     setMandiriAktivitasLainnya('');
-    setMatchedMember(null);
-    setLookupFeedback(null);
 
     setTimeout(() => setSuccessModalInfo(null), 5000);
   };
@@ -1004,10 +1049,14 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
       voiceNotifier.welcomeVisitor(newVisit.nama, namaSekolahAtauPerpus);
     }
 
-    setTamuNama('');
-    setTamuNoHp('');
-    setTamuInstansi('');
-    setTamuGender('');
+    if (isIdentityLocked && loggedInIdentity) {
+      applyLockedIdentityToForms();
+    } else {
+      setTamuNama('');
+      setTamuNoHp('');
+      setTamuInstansi('');
+      setTamuGender('');
+    }
     setTamuAktivitas('');
     setTamuAktivitasLainnya('');
 
@@ -2106,17 +2155,24 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                     <span>Scan / Input NIS / NIP / NISN</span>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={toggleCameraScanner}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-blue-50/70 hover:bg-blue-100 text-blue-700 border border-blue-200 transition-all cursor-pointer"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>{isCameraOpen ? 'Tutup Kamera' : 'Buka Kamera'}</span>
-                  </button>
+                  {isIdentityLocked ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                      <Lock className="w-3 h-3" />
+                      <span>Terkunci ke Akun Login</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={toggleCameraScanner}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-blue-50/70 hover:bg-blue-100 text-blue-700 border border-blue-200 transition-all cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>{isCameraOpen ? 'Tutup Kamera' : 'Buka Kamera'}</span>
+                    </button>
+                  )}
                 </div>
 
-                {isCameraOpen && (
+                {!isIdentityLocked && isCameraOpen && (
                   <div className="p-3 bg-slate-900 rounded-2xl text-white space-y-2">
                     <video
                       ref={videoRef}
@@ -2135,19 +2191,22 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                 )}
 
                 <div ref={mandiriSearchContainerRef} className="relative">
-                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                    NOMOR ANGGOTA / NIS / NIP / NISN
+                  <label className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                    <span>NOMOR ANGGOTA / NIS / NIP / NISN</span>
+                    {isIdentityLocked && <Lock className="w-3 h-3 text-slate-400" aria-hidden="true" />}
                   </label>
                   <div className="flex items-center gap-2">
                     <div className="relative flex-1 min-w-0">
                       <input
                         type="text"
                         value={mandiriIdentifier}
+                        readOnly={isIdentityLocked}
                         onFocus={() => {
-                          if (mandiriIdentifier.trim()) setIsMandiriDropdownOpen(true);
+                          if (!isIdentityLocked && mandiriIdentifier.trim()) setIsMandiriDropdownOpen(true);
                         }}
                         onChange={(e) => handleMandiriIdentifierChange(e.target.value)}
                         onKeyDown={(e) => {
+                          if (isIdentityLocked) return;
                           if (e.key === 'Escape') {
                             setIsMandiriDropdownOpen(false);
                           } else if (e.key === 'Enter') {
@@ -2156,9 +2215,13 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                           }
                         }}
                         placeholder="Scan Barcode Kartu / Ketik Nama, NIS, NIP, NISN..."
-                        className="w-full pl-3.5 pr-9 py-2.5 bg-white border-2 border-slate-200 focus:border-[#2563eb] rounded-2xl text-xs sm:text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:ring-2 focus:ring-blue-100 transition-all"
+                        className={`w-full pl-3.5 pr-9 py-2.5 border-2 rounded-2xl text-xs sm:text-sm font-semibold placeholder:text-slate-400 placeholder:font-normal focus:outline-none transition-all ${
+                          isIdentityLocked
+                            ? 'bg-slate-100/90 border-slate-200 text-slate-700 cursor-not-allowed'
+                            : 'bg-white border-slate-200 focus:border-[#2563eb] text-slate-900 focus:ring-2 focus:ring-blue-100'
+                        }`}
                       />
-                      {mandiriIdentifier && (
+                      {!isIdentityLocked && mandiriIdentifier && (
                         <button
                           type="button"
                           onClick={handleClearMandiriSearch}
@@ -2169,13 +2232,15 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                         </button>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleClickCariMandiri}
-                      className="px-5 py-2.5 bg-gradient-to-r from-[#1e3a8a] to-[#2563eb] hover:brightness-110 text-white font-extrabold text-xs sm:text-sm rounded-2xl shadow-xs transition-all cursor-pointer shrink-0"
-                    >
-                      Cari
-                    </button>
+                    {!isIdentityLocked && (
+                      <button
+                        type="button"
+                        onClick={handleClickCariMandiri}
+                        className="px-5 py-2.5 bg-gradient-to-r from-[#1e3a8a] to-[#2563eb] hover:brightness-110 text-white font-extrabold text-xs sm:text-sm rounded-2xl shadow-xs transition-all cursor-pointer shrink-0"
+                      >
+                        Cari
+                      </button>
+                    )}
                   </div>
 
                   {/* Live Autocomplete Dropdown (Identik Referensi: Foto Proporsional + Nama EYD + • Kategori (Unit)) */}
@@ -2496,28 +2561,46 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
             {activeMode === 'umum' && (
               <form onSubmit={handleSubmitUmum} className="space-y-3.5">
                 <div>
-                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                    NAMA LENGKAP TAMU <span className="text-rose-500">*</span>
+                  <label className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                    <span>NAMA LENGKAP TAMU <span className="text-rose-500">*</span></span>
+                    {isIdentityLocked && <Lock className="w-3 h-3 text-slate-400" />}
                   </label>
                   <input
                     type="text"
                     required
+                    readOnly={isIdentityLocked}
                     value={tamuNama}
-                    onChange={(e) => setTamuNama(e.target.value)}
+                    onChange={(e) => {
+                      if (isIdentityLocked) return;
+                      setTamuNama(e.target.value);
+                    }}
                     placeholder="Contoh: Drs. Ahmad Fauzi, M.Pd."
-                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100 transition-all"
+                    className={`w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold placeholder:text-slate-400 placeholder:font-normal focus:outline-none transition-all ${
+                      isIdentityLocked
+                        ? 'bg-slate-100/90 text-slate-700 cursor-not-allowed'
+                        : 'bg-white text-slate-900 focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100'
+                    }`}
                   />
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                      JENIS KELAMIN
+                    <label className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                      <span>JENIS KELAMIN</span>
+                      {isIdentityLocked && <Lock className="w-3 h-3 text-slate-400" />}
                     </label>
                     <select
                       value={tamuGender}
-                      onChange={(e) => setTamuGender(e.target.value as '' | 'L' | 'P')}
-                      className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none focus:border-[#2563eb] cursor-pointer"
+                      disabled={isIdentityLocked}
+                      onChange={(e) => {
+                        if (isIdentityLocked) return;
+                        setTamuGender(e.target.value as '' | 'L' | 'P');
+                      }}
+                      className={`w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold focus:outline-none ${
+                        isIdentityLocked
+                          ? 'bg-slate-100/90 text-slate-700 cursor-not-allowed disabled:opacity-100'
+                          : 'bg-white text-slate-800 focus:border-[#2563eb] cursor-pointer'
+                      }`}
                     >
                       <option value="">-- Pilih Jenis Kelamin --</option>
                       <option value="L">Laki-laki (L)</option>
@@ -2525,30 +2608,48 @@ export const BukuTamuKiosk: React.FC<BukuTamuKioskProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                      NOMOR KONTAK / HP
+                    <label className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                      <span>NOMOR KONTAK / HP</span>
+                      {isIdentityLocked && <Lock className="w-3 h-3 text-slate-400" />}
                     </label>
                     <input
                       type="text"
+                      readOnly={isIdentityLocked}
                       value={tamuNoHp}
-                      onChange={(e) => setTamuNoHp(e.target.value)}
+                      onChange={(e) => {
+                        if (isIdentityLocked) return;
+                        setTamuNoHp(e.target.value);
+                      }}
                       placeholder="08xxxxxxxxxx"
-                      className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:border-[#2563eb]"
+                      className={`w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold placeholder:text-slate-400 placeholder:font-normal focus:outline-none ${
+                        isIdentityLocked
+                          ? 'bg-slate-100/90 text-slate-700 cursor-not-allowed'
+                          : 'bg-white text-slate-900 focus:border-[#2563eb]'
+                      }`}
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                    ASAL INSTANSI / ALAMAT <span className="text-rose-500">*</span>
+                  <label className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                    <span>ASAL INSTANSI / ALAMAT <span className="text-rose-500">*</span></span>
+                    {isIdentityLocked && <Lock className="w-3 h-3 text-slate-400" />}
                   </label>
                   <input
                     type="text"
                     required
+                    readOnly={isIdentityLocked}
                     value={tamuInstansi}
-                    onChange={(e) => setTamuInstansi(e.target.value)}
+                    onChange={(e) => {
+                      if (isIdentityLocked) return;
+                      setTamuInstansi(e.target.value);
+                    }}
                     placeholder="Contoh: Dinas Pendidikan / Alumni / Umum"
-                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100 transition-all"
+                    className={`w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold placeholder:text-slate-400 placeholder:font-normal focus:outline-none transition-all ${
+                      isIdentityLocked
+                        ? 'bg-slate-100/90 text-slate-700 cursor-not-allowed'
+                        : 'bg-white text-slate-900 focus:border-[#2563eb] focus:ring-2 focus:ring-blue-100'
+                    }`}
                   />
                 </div>
 

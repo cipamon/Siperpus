@@ -182,17 +182,17 @@ export function classifyBookDetails(book: {
   const subjudul = (book.subjudul || '').toLowerCase();
   const text = `${title} ${subjudul}`;
 
-  // 1. Fiction / Novel / Sastra check (even if misclassified into 000, 004, 400 in raw data)
-  const isFictionKeywords =
-    /\b(novel|cerpen|antologi puisi|kumpulan puisi|sajak|prosa|dongeng|roman|detektif|misteri|kisah kasih|cinta)\b/.test(text) ||
+  // 1. Fiction / Novel / Sastra check (never let ambiguous words like 'misteri'/'cinta'/'kisah' override valid non-fiction DDC classes)
+  const hasExplicitNonFictionDdc = /^[12345679]/.test(ddc);
+  const isStrictLiteraryFormat =
+    /\b(novel|cerpen|antologi puisi|kumpulan puisi|kumpulan cerpen|sajak|prosa|dongeng|roman)\b/.test(text);
+  const isKnownNovelTitle =
     title.includes('laskar pelangi') ||
     title.includes('tenggelamnya kapal van der') ||
     title.includes('hafalan shalat delisa') ||
     title.includes('marmut merah jambu') ||
     title.includes('manusia setengah salmon') ||
     title.includes('air mata ayah') ||
-    title.includes('tentara langit') ||
-    title.includes('the last lecture') ||
     title.includes('fountains of silence') ||
     title.includes('pelarian romantis') ||
     title.includes('yang menari dalam bayangan') ||
@@ -200,13 +200,22 @@ export function classifyBookDetails(book: {
     title.includes('misteri sebutir safir') ||
     title.includes('janji langit') ||
     title.includes('kereta lemar lembu');
+  const isLooseFictionKeywords =
+    /\b(detektif|misteri|kisah kasih|cinta)\b/.test(text);
 
   if (
     ddc.startsWith('8') ||
-    (isFictionKeywords &&
+    ((isStrictLiteraryFormat || isKnownNovelTitle || (!hasExplicitNonFictionDdc && isLooseFictionKeywords)) &&
       !text.includes('bahasa') &&
       !text.includes('pelajaran') &&
-      !text.includes('kurikulum'))
+      !text.includes('kurikulum') &&
+      !text.includes('shalat') &&
+      !text.includes('fiqih') &&
+      !text.includes('islam') &&
+      !text.includes('quran') &&
+      !text.includes('snbt') &&
+      !text.includes('utbk') &&
+      !text.includes('biografi'))
   ) {
     const def = STANDARD_KATEGORI.find((k) => k.id === 'KAT-01')!;
     return {

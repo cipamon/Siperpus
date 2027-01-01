@@ -16,6 +16,9 @@ import {
   Pengembalian,
   Rak,
   RequestBuku,
+  FeedbackLayanan,
+  JenisFeedbackLayanan,
+  StatusFeedbackLayanan,
   ReservasiBuku,
   Settings,
   StatusAnggota,
@@ -327,6 +330,7 @@ export interface DatabaseState {
   denda: Denda[];
   kunjungan: Kunjungan[];
   requestBuku: RequestBuku[];
+  feedbackLayanan?: FeedbackLayanan[];
   reservasiBuku: ReservasiBuku[];
   ulasanBuku: UlasanBuku[];
   chatPesan?: ChatPesan[];
@@ -547,6 +551,11 @@ const DEFAULT_SETTINGS: Settings = {
     'https://script.google.com/macros/s/AKfycbyyUkp4iFyzY0JR-G_bZGkKxsf0OeUKGqhDZuX98QV930zfHah081QmkO0sQ1A-wm-_FA/exec',
   sirkulasiGasToken: '',
   sirkulasiGasAutoSync: true,
+  // Integrasi Penyimpanan & Pencadangan Otomatis Google Drive
+  googleDriveFolderId: '1nTBUeScfV969tCkI_nb8Aru4lviVKDxL',
+  googleDriveFolderUrl: 'https://drive.google.com/drive/folders/1nTBUeScfV969tCkI_nb8Aru4lviVKDxL?usp=sharing',
+  googleDriveAutoBackup: true,
+  googleDriveAutoOrganize: true,
 };
 
 export const DEFAULT_BUKU_TAMU_GAS_URL =
@@ -1143,6 +1152,8 @@ class DatabaseService {
   private isFullDatabaseLoaded: boolean = false;
   private hasAuthoritativeServerEmbedVisits: boolean = false;
   private fullDatabaseLoadPromise: Promise<boolean> | null = null;
+  private pendingRemotePull: boolean = false;
+  private pendingRemotePullTimer: any = null;
   private syncChannel: BroadcastChannel | null = null;
   private readonly syncClientId: string = `tab_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
   private isApplyingRemotePortalSync: boolean = false;
@@ -1308,7 +1319,19 @@ class DatabaseService {
         const tx = idb.transaction('state_store', 'readwrite');
         const store = tx.objectStore('state_store');
         store.put({ state: { ...stateData, currentUser: null }, revision, savedAt: Date.now() }, 'authoritative_state');
-        tx.oncomplete = () => resolve();
+        tx.oncomplete = () => {
+          resolve();
+          if (this.syncChannel && this.isFullDatabaseLoaded && !(this.state as any)._partialPublicMode) {
+            try {
+              this.syncChannel.postMessage({
+                type: 'DB_MUTATED',
+                clientId: this.syncClientId,
+                timestamp: Date.now(),
+                revision,
+              });
+            } catch {}
+          }
+        };
         tx.onerror = () => reject(tx.error);
       });
     } catch {}
@@ -1367,6 +1390,36 @@ class DatabaseService {
     const lastBook = st.buku?.[0]?.updatedAt || st.buku?.[st.buku.length - 1]?.updatedAt || '';
     const lastMember = st.anggota?.[0]?.updatedAt || st.anggota?.[st.anggota.length - 1]?.updatedAt || '';
     const lastLoan = st.peminjaman?.[0]?.createdAt || st.peminjaman?.[0]?.id || '';
+    let maxLoanUpdated = '';
+    let activeLoanItems = 0;
+    for (const p of st.peminjaman || []) {
+      const lu = String((p as any)?.updatedAt || '');
+      if (lu > maxLoanUpdated) maxLoanUpdated = lu;
+      if (Array.isArray(p?.items)) {
+        for (const it of p.items) {
+          if (it?.status === 'DIPINJAM' || it?.status === 'TERLAMBAT') activeLoanItems++;
+        }
+      }
+    }
+    const lastReturn = `${st.pengembalian?.[0]?.id || ''}:${st.pengembalian?.[0]?.updatedAt || st.pengembalian?.[0]?.createdAt || ''}`;
+    let unpaidFines = 0;
+    let maxFineUpdated = '';
+    for (const d of st.denda || []) {
+      if (d?.status !== 'LUNAS') unpaidFines++;
+      const fu = String(d?.updatedAt || d?.tanggalBayar || d?.createdAt || '');
+      if (fu > maxFineUpdated) maxFineUpdated = fu;
+    }
+    let activeReservations = 0;
+    let maxResUpdated = '';
+    for (const r of st.reservasiBuku || []) {
+      if (r?.status === 'MENUNGGU' || r?.status === 'SIAP_DIAMBIL') activeReservations++;
+      const ru = String((r as any)?.updatedAt || r?.createdAt || '');
+      if (ru > maxResUpdated) maxResUpdated = ru;
+    }
+    let borrowedExemplars = 0;
+    for (const e of st.eksemplar || []) {
+      if (e?.status === 'DIPINJAM') borrowedExemplars++;
+    }
     const lastVisit = `${st.kunjungan?.[0]?.tanggal || ''}:${st.kunjungan?.[0]?.id || ''}`;
     const lastLog = st.logs?.[0]?.id || '';
     return [
@@ -1374,14 +1427,23 @@ class DatabaseService {
       settTs,
       st.buku?.length || 0,
       st.eksemplar?.length || 0,
+      borrowedExemplars,
       st.anggota?.length || 0,
       st.users?.length || 0,
       st.peminjaman?.length || 0,
+      activeLoanItems,
+      maxLoanUpdated,
       st.pengembalian?.length || 0,
+      lastReturn,
       st.denda?.length || 0,
+      unpaidFines,
+      maxFineUpdated,
       st.kunjungan?.length || 0,
       st.requestBuku?.length || 0,
+      st.feedbackLayanan?.length || 0,
       st.reservasiBuku?.length || 0,
+      activeReservations,
+      maxResUpdated,
       st.ulasanBuku?.length || 0,
       lastBook,
       lastMember,
@@ -1568,6 +1630,160 @@ class DatabaseService {
       }
     }
     return Array.from(map.values());
+  }
+
+  private getLoanItemKey(item: Partial<PeminjamanItem> | any): string {
+    return String(item?.eksemplarId || item?.barcode || item?.idDetail || '').trim();
+  }
+
+  private mergeLoansCollection(
+    localList: Peminjaman[] = [],
+    incomingList: Peminjaman[] = [],
+    deletedMap?: Record<string, number>,
+    preferIncomingOnTie: boolean = true
+  ): Peminjaman[] {
+    const map = new Map<string, Peminjaman>();
+    const isTerminal = (st?: string) => st === 'KEMBALI' || st === 'HILANG';
+
+    const mergeLoanPair = (existing: Peminjaman, incoming: Peminjaman): Peminjaman => {
+      const existingTime = this.getRecordTimestampMs(existing);
+      const incomingTime = this.getRecordTimestampMs(incoming);
+      const incomingWins =
+        incomingTime > existingTime
+          ? true
+          : existingTime > incomingTime
+          ? false
+          : preferIncomingOnTie;
+      const base = incomingWins ? { ...existing, ...incoming } : { ...incoming, ...existing };
+      const newer = incomingWins ? incoming : existing;
+      const older = incomingWins ? existing : incoming;
+      const strictlyNewer = Math.abs(incomingTime - existingTime) > 0;
+
+      const olderMap = new Map<string, PeminjamanItem>();
+      const newerMap = new Map<string, PeminjamanItem>();
+      (Array.isArray(older.items) ? older.items : []).forEach((it) => {
+        const k = this.getLoanItemKey(it);
+        if (k) olderMap.set(k, it);
+      });
+      (Array.isArray(newer.items) ? newer.items : []).forEach((it) => {
+        const k = this.getLoanItemKey(it);
+        if (k) newerMap.set(k, it);
+      });
+
+      const allKeys = new Set<string>([...newerMap.keys(), ...olderMap.keys()]);
+      const mergedItems: PeminjamanItem[] = [];
+      allKeys.forEach((k) => {
+        const nIt = newerMap.get(k);
+        const oIt = olderMap.get(k);
+        if (nIt && !oIt) {
+          mergedItems.push(nIt);
+        } else if (oIt && !nIt) {
+          if (!strictlyNewer || isTerminal(oIt.status)) {
+            mergedItems.push(oIt);
+          }
+        } else if (nIt && oIt) {
+          const nTerm = isTerminal(nIt.status);
+          const oTerm = isTerminal(oIt.status);
+          const mergedStatus: PeminjamanItem['status'] =
+            nTerm ? nIt.status : oTerm ? oIt.status : nIt.status || oIt.status;
+          const nExt = Number(nIt.jumlahPerpanjangan || 0);
+          const oExt = Number(oIt.jumlahPerpanjangan || 0);
+          const nDue = String(nIt.tanggalJatuhTempo || '');
+          const oDue = String(oIt.tanggalJatuhTempo || '');
+          const nFine = Number(nIt.denda || 0);
+          const oFine = Number(oIt.denda || 0);
+          mergedItems.push({
+            ...oIt,
+            ...nIt,
+            status: mergedStatus,
+            jumlahPerpanjangan: Math.max(nExt, oExt),
+            tanggalJatuhTempo:
+              nExt > oExt
+                ? nDue
+                : oExt > nExt
+                ? oDue
+                : strictlyNewer
+                ? nDue || oDue
+                : nDue >= oDue
+                ? nDue || oDue
+                : oDue,
+            tanggalKembali: nIt.tanggalKembali || oIt.tanggalKembali,
+            denda: Math.max(nFine, oFine),
+          });
+        }
+      });
+
+      const hasActive = mergedItems.some((it) => it.status === 'DIPINJAM' || it.status === 'TERLAMBAT');
+      const nextStatus: Peminjaman['status'] =
+        mergedItems.length > 0
+          ? hasActive
+            ? base.status === 'TERLAMBAT'
+              ? 'TERLAMBAT'
+              : 'AKTIF'
+            : 'SELESAI'
+          : base.status;
+      const latestDue = mergedItems.reduce(
+        (max, curr) => (String(curr.tanggalJatuhTempo || '') > max ? String(curr.tanggalJatuhTempo) : max),
+        String(base.tanggalPinjam || '')
+      );
+      const maxUpdatedAtMs = Math.max(existingTime, incomingTime);
+
+      return {
+        ...base,
+        items: mergedItems,
+        jumlahBuku: mergedItems.length,
+        status: nextStatus,
+        tanggalJatuhTempo: latestDue || base.tanggalJatuhTempo,
+        ...(maxUpdatedAtMs > 0 ? { updatedAt: new Date(maxUpdatedAtMs).toISOString() } : {}),
+      };
+    };
+
+    for (const loan of localList || []) {
+      const key = this.getRecordKey(loan);
+      if (!key) continue;
+      if (this.isRecordTombstoned(loan, deletedMap)) continue;
+      map.set(key, loan);
+    }
+    for (const loan of incomingList || []) {
+      const key = this.getRecordKey(loan);
+      if (!key) continue;
+      if (this.isRecordTombstoned(loan, deletedMap)) continue;
+      const existing = map.get(key);
+      map.set(key, existing ? mergeLoanPair(existing, loan) : loan);
+    }
+    return Array.from(map.values());
+  }
+
+  private reconcileExemplarStatuses(exemplars: Eksemplar[] = [], loans: Peminjaman[] = []): Eksemplar[] {
+    const activeBarcodes = new Set<string>();
+    const activeExIds = new Set<string>();
+    for (const p of loans || []) {
+      if (!p || p.status === 'SELESAI' || !Array.isArray(p.items)) continue;
+      for (const item of p.items) {
+        if (item && (item.status === 'DIPINJAM' || item.status === 'TERLAMBAT')) {
+          if (item.barcode) activeBarcodes.add(item.barcode);
+          if (item.eksemplarId) activeExIds.add(item.eksemplarId);
+        }
+      }
+    }
+    return (exemplars || []).map((e) => {
+      const bc = e.barcode || e.id;
+      const isBorrowed = activeBarcodes.has(bc) || activeExIds.has(e.id);
+      const nextStatus: StatusEksemplar = isBorrowed
+        ? 'DIPINJAM'
+        : e.status === 'DIPINJAM'
+        ? 'TERSEDIA'
+        : e.status;
+      if (e.barcode === bc && e.nomorInduk === bc && e.status === nextStatus) {
+        return e;
+      }
+      return {
+        ...e,
+        barcode: bc,
+        nomorInduk: bc,
+        status: nextStatus,
+      };
+    });
   }
 
   private mergeBooksCollection(
@@ -1868,7 +2084,7 @@ class DatabaseService {
         isIdbNewer,
         this.hasAuthoritativeServerEmbedVisits ? 'local_authoritative_embed' : 'union'
       );
-      const mergedPeminjaman = this.mergeCollectionsById(
+      const mergedPeminjaman = this.mergeLoansCollection(
         this.state.peminjaman,
         idbSaved.state.peminjaman || [],
         mergedDeletedRecords.peminjaman,
@@ -1892,6 +2108,12 @@ class DatabaseService {
         mergedDeletedRecords.requestBuku,
         isIdbNewer
       );
+      const mergedFeedbackLayanan = this.mergeCollectionsById(
+        this.state.feedbackLayanan || [],
+        idbSaved.state.feedbackLayanan || [],
+        mergedDeletedRecords.feedbackLayanan,
+        isIdbNewer
+      );
       const mergedReservasiBuku = this.mergeCollectionsById(
         this.state.reservasiBuku || [],
         idbSaved.state.reservasiBuku || [],
@@ -1912,7 +2134,7 @@ class DatabaseService {
         deletedRecords: mergedDeletedRecords,
         settings: resolvedSettings,
         buku: mergedBuku,
-        eksemplar: mergedEksemplar,
+        eksemplar: this.reconcileExemplarStatuses(mergedEksemplar, mergedPeminjaman),
         anggota: mergedAnggota,
         users: mergedUsers,
         kunjungan: mergedKunjungan,
@@ -1920,6 +2142,7 @@ class DatabaseService {
         pengembalian: mergedPengembalian,
         denda: mergedDenda,
         requestBuku: mergedRequestBuku,
+        feedbackLayanan: mergedFeedbackLayanan,
         reservasiBuku: mergedReservasiBuku,
         ulasanBuku: mergedUlasanBuku,
         logs: this.mergeCollectionsById(this.state.logs, idbSaved.state.logs || [], undefined, isIdbNewer),
@@ -2146,7 +2369,7 @@ class DatabaseService {
       absorbTombstones('reservasiBuku', payload.deletedReservasiBuku);
 
       if (Array.isArray(payload.peminjaman) && (payload.peminjaman.length > 0 || Object.keys(dr.peminjaman || {}).length > 0)) {
-        const mergedLoans = this.mergeCollectionsById(
+        const mergedLoans = this.mergeLoansCollection(
           this.state.peminjaman,
           payload.peminjaman as Peminjaman[],
           dr.peminjaman,
@@ -2154,6 +2377,11 @@ class DatabaseService {
         );
         if (JSON.stringify(mergedLoans) !== JSON.stringify(this.state.peminjaman)) {
           this.state.peminjaman = mergedLoans;
+          changed = true;
+        }
+        const reconciledEx = this.reconcileExemplarStatuses(this.state.eksemplar, this.state.peminjaman);
+        if (reconciledEx.some((ex, idx) => ex !== this.state.eksemplar[idx])) {
+          this.state.eksemplar = reconciledEx;
           changed = true;
         }
       }
@@ -2203,28 +2431,7 @@ class DatabaseService {
           dr.eksemplar,
           false
         );
-        const activeBarcodes = new Set<string>();
-        const activeExIds = new Set<string>();
-        this.state.peminjaman.forEach((p) => {
-          if (p.status === 'AKTIF' && Array.isArray(p.items)) {
-            p.items.forEach((item) => {
-              if (item.status === 'DIPINJAM') {
-                if (item.barcode) activeBarcodes.add(item.barcode);
-                if (item.eksemplarId) activeExIds.add(item.eksemplarId);
-              }
-            });
-          }
-        });
-        const normalizedEx = mergedRawEx.map((e) => {
-          const bc = e.barcode || e.id;
-          const isBorrowed = activeBarcodes.has(bc) || activeExIds.has(e.id);
-          return {
-            ...e,
-            barcode: bc,
-            nomorInduk: bc,
-            status: (isBorrowed ? 'DIPINJAM' : e.status === 'DIPINJAM' ? 'TERSEDIA' : e.status) as StatusEksemplar,
-          };
-        });
+        const normalizedEx = this.reconcileExemplarStatuses(mergedRawEx, this.state.peminjaman);
         if (this.computeShardFingerprint(normalizedEx) !== prevFp) {
           this.state.eksemplar = normalizedEx;
           changed = true;
@@ -2287,7 +2494,9 @@ class DatabaseService {
     } else if (shardId === 'visits') {
       absorbTombstones('kunjungan', payload.deletedKunjungan);
       absorbTombstones('requestBuku', payload.deletedRequestBuku);
+      absorbTombstones('feedbackLayanan', payload.deletedFeedbackLayanan);
       absorbTombstones('ulasanBuku', payload.deletedUlasanBuku);
+      absorbTombstones('chatPesan', payload.deletedChatPesan);
 
       if (Array.isArray(payload.kunjungan) && (payload.kunjungan.length > 0 || Object.keys(dr.kunjungan || {}).length > 0)) {
         const prevFp = this.computeShardFingerprint(this.state.kunjungan);
@@ -2318,6 +2527,19 @@ class DatabaseService {
           changed = true;
         }
       }
+      if (Array.isArray(payload.feedbackLayanan) && (payload.feedbackLayanan.length > 0 || Object.keys(dr.feedbackLayanan || {}).length > 0)) {
+        const prevFp = this.computeShardFingerprint(this.state.feedbackLayanan || []);
+        const mergedFb = this.mergeCollectionsById(
+          this.state.feedbackLayanan || [],
+          payload.feedbackLayanan as FeedbackLayanan[],
+          dr.feedbackLayanan,
+          false
+        ).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        if (this.computeShardFingerprint(mergedFb) !== prevFp) {
+          this.state.feedbackLayanan = mergedFb;
+          changed = true;
+        }
+      }
       if (Array.isArray(payload.ulasanBuku) && (payload.ulasanBuku.length > 0 || Object.keys(dr.ulasanBuku || {}).length > 0)) {
         const prevFp = this.computeShardFingerprint(this.state.ulasanBuku || []);
         const mergedRev = this.mergeCollectionsById(
@@ -2328,6 +2550,19 @@ class DatabaseService {
         );
         if (this.computeShardFingerprint(mergedRev) !== prevFp) {
           this.state.ulasanBuku = mergedRev;
+          changed = true;
+        }
+      }
+      if (Array.isArray(payload.chatPesan) && (payload.chatPesan.length > 0 || Object.keys(dr.chatPesan || {}).length > 0)) {
+        const prevFp = this.computeShardFingerprint(this.state.chatPesan || []);
+        const mergedChat = this.mergeCollectionsById(
+          this.state.chatPesan || [],
+          payload.chatPesan as ChatPesan[],
+          dr.chatPesan,
+          false
+        ).sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')));
+        if (this.computeShardFingerprint(mergedChat) !== prevFp) {
+          this.state.chatPesan = mergedChat;
           changed = true;
         }
       }
@@ -2376,11 +2611,36 @@ class DatabaseService {
                 : localVal || '';
           }
 
+          // Preserve locally uploaded inline data: PDF/cover blobs inside ruangBacaCustomBooks when cloud copy stripped them
+          const localCustomBooks = Array.isArray(this.state.settings?.ruangBacaCustomBooks)
+            ? this.state.settings.ruangBacaCustomBooks
+            : [];
+          const cloudCustomBooks = Array.isArray(incomingSettings.ruangBacaCustomBooks)
+            ? incomingSettings.ruangBacaCustomBooks
+            : null;
+          let resolvedCustomBooks = localCustomBooks;
+          if (cloudCustomBooks) {
+            const localById = new Map(localCustomBooks.filter((b) => b && b.id).map((b) => [b.id, b]));
+            resolvedCustomBooks = cloudCustomBooks.map((cb) => {
+              const lb = cb?.id ? localById.get(cb.id) : undefined;
+              if (!lb) return cb;
+              return {
+                ...lb,
+                ...cb,
+                image: cb.image && String(cb.image).trim() ? cb.image : lb.image,
+                attachment: cb.attachment && String(cb.attachment).trim() ? cb.attachment : lb.attachment,
+                sibiUrl: cb.sibiUrl && String(cb.sibiUrl).trim() ? cb.sibiUrl : lb.sibiUrl,
+                sourceUrl: cb.sourceUrl && String(cb.sourceUrl).trim() ? cb.sourceUrl : lb.sourceUrl,
+              };
+            });
+          }
+
           this.state.settings = {
             ...DEFAULT_SETTINGS,
             ...this.state.settings,
             ...incomingSettings,
             ...preservedMedia,
+            ruangBacaCustomBooks: resolvedCustomBooks,
             ...(cloudKarya.length === 0 && localKarya.length > 0
               ? { karyaSiswaGuru: localKarya }
               : {}),
@@ -2768,9 +3028,23 @@ class DatabaseService {
         }));
       }
 
-      // Guard any other unexpectedly huge base64 values inside settings (e.g., custom book covers)
-      if (Array.isArray(compactSettings.ruangBacaReadLogs) && compactSettings.ruangBacaReadLogs.length > 150) {
-        compactSettings.ruangBacaReadLogs = compactSettings.ruangBacaReadLogs.slice(0, 150);
+      // Guard any other unexpectedly huge base64 values inside settings (e.g., custom book covers / local PDF uploads)
+      if (Array.isArray(compactSettings.ruangBacaReadLogs) && compactSettings.ruangBacaReadLogs.length > 100) {
+        compactSettings.ruangBacaReadLogs = compactSettings.ruangBacaReadLogs.slice(0, 100);
+      }
+      if (Array.isArray(compactSettings.ruangBacaCustomBooks)) {
+        compactSettings.ruangBacaCustomBooks = compactSettings.ruangBacaCustomBooks.map((cb: any) => {
+          if (!cb || typeof cb !== 'object') return cb;
+          const stripLargeDataUrl = (val: any) =>
+            typeof val === 'string' && val.startsWith('data:') && val.length > 2000 ? '' : val;
+          return {
+            ...cb,
+            image: stripLargeDataUrl(cb.image),
+            attachment: stripLargeDataUrl(cb.attachment),
+            sibiUrl: stripLargeDataUrl(cb.sibiUrl),
+            sourceUrl: stripLargeDataUrl(cb.sourceUrl),
+          };
+        });
       }
       if (compactSettings.ruangBacaCoverOverrides && typeof compactSettings.ruangBacaCoverOverrides === 'object') {
         const safeOverrides: Record<string, string> = {};
@@ -2880,42 +3154,84 @@ class DatabaseService {
         {
           id: 'visits',
           count: this.state.kunjungan.length,
-          payload: {
-            kunjungan: (() => {
-              // Keep visits shard safely within Firestore 920KB document limit even when embed sync brings 6,000+ rows
-              const maxBytes = 700_000;
-              const compact: Kunjungan[] = [];
-              let approxBytes = 64;
-              for (const k of this.state.kunjungan) {
-                const entry: Kunjungan = {
-                  id: k.id,
-                  nomorKunjungan: k.nomorKunjungan,
-                  tanggal: k.tanggal,
-                  waktuMasuk: k.waktuMasuk,
-                  ...(k.anggotaId ? { anggotaId: k.anggotaId } : {}),
-                  ...(k.nomorAnggota ? { nomorAnggota: k.nomorAnggota } : {}),
-                  nama: k.nama,
-                  ...(k.jenisKelamin ? { jenisKelamin: k.jenisKelamin } : {}),
-                  ...(k.kelas && k.kelas !== '-' ? { kelas: k.kelas } : {}),
-                  jenisPengunjung: k.jenisPengunjung,
-                  keperluan: k.keperluan,
-                  createdAt: '',
-                  ...(k.sumberData ? { sumberData: k.sumberData } : {}),
-                };
-                const entrySize = JSON.stringify(entry).length + 2;
-                if (approxBytes + entrySize > maxBytes) break;
-                compact.push(entry);
-                approxBytes += entrySize;
-              }
-              return compact;
-            })(),
-            requestBuku: this.state.requestBuku || [],
-            ulasanBuku: this.state.ulasanBuku || [],
-            logs: (this.state.logs || []).slice(0, 150),
-            deletedKunjungan: dr.kunjungan || {},
-            deletedRequestBuku: dr.requestBuku || {},
-            deletedUlasanBuku: dr.ulasanBuku || {},
-          },
+          payload: (() => {
+            const reqList = this.state.requestBuku || [];
+            const fbList = this.state.feedbackLayanan || [];
+            const revList = this.state.ulasanBuku || [];
+            const delKunjungan = dr.kunjungan || {};
+            const delRequest = dr.requestBuku || {};
+            const delFeedback = dr.feedbackLayanan || {};
+            const delUlasan = dr.ulasanBuku || {};
+            const delChat = dr.chatPesan || {};
+
+            // Keep most recent chat messages within a 120KB budget
+            const rawChats = [...(this.state.chatPesan || [])].sort((a, b) =>
+              String(b.timestamp || '').localeCompare(String(a.timestamp || ''))
+            );
+            const compactChats: ChatPesan[] = [];
+            let chatBytes = 16;
+            for (const msg of rawChats) {
+              if (compactChats.length >= 250) break;
+              const sz = JSON.stringify(msg).length + 2;
+              if (chatBytes + sz > 120_000) break;
+              compactChats.push(msg);
+              chatBytes += sz;
+            }
+            compactChats.reverse();
+
+            // Keep most recent logs within a 60KB budget
+            const compactLogs: LogAktivitas[] = [];
+            let logBytes = 16;
+            for (const lg of (this.state.logs || []).slice(0, 120)) {
+              const sz = JSON.stringify(lg).length + 2;
+              if (logBytes + sz > 60_000) break;
+              compactLogs.push(lg);
+              logBytes += sz;
+            }
+
+            const basePayload = {
+              requestBuku: reqList,
+              feedbackLayanan: fbList,
+              ulasanBuku: revList,
+              chatPesan: compactChats,
+              logs: compactLogs,
+              deletedKunjungan: delKunjungan,
+              deletedRequestBuku: delRequest,
+              deletedFeedbackLayanan: delFeedback,
+              deletedUlasanBuku: delUlasan,
+              deletedChatPesan: delChat,
+            };
+            const baseBytes = JSON.stringify(basePayload).length;
+            // Dynamically reserve exact remaining budget so visits shard NEVER exceeds Firestore's 920KB limit
+            const maxKunjunganBytes = Math.max(40_000, 820_000 - baseBytes);
+            const compactKunjungan: Kunjungan[] = [];
+            let approxBytes = 64;
+            for (const k of this.state.kunjungan) {
+              const entry: Kunjungan = {
+                id: k.id,
+                nomorKunjungan: k.nomorKunjungan,
+                tanggal: k.tanggal,
+                waktuMasuk: k.waktuMasuk,
+                ...(k.anggotaId ? { anggotaId: k.anggotaId } : {}),
+                ...(k.nomorAnggota ? { nomorAnggota: k.nomorAnggota } : {}),
+                nama: k.nama,
+                ...(k.jenisKelamin ? { jenisKelamin: k.jenisKelamin } : {}),
+                ...(k.kelas && k.kelas !== '-' ? { kelas: k.kelas } : {}),
+                jenisPengunjung: k.jenisPengunjung,
+                keperluan: k.keperluan,
+                createdAt: '',
+                ...(k.sumberData ? { sumberData: k.sumberData } : {}),
+              };
+              const entrySize = JSON.stringify(entry).length + 2;
+              if (approxBytes + entrySize > maxKunjunganBytes) break;
+              compactKunjungan.push(entry);
+              approxBytes += entrySize;
+            }
+            return {
+              kunjungan: compactKunjungan,
+              ...basePayload,
+            };
+          })(),
         },
         {
           id: 'settings',
@@ -3161,11 +3477,49 @@ class DatabaseService {
           const srvSettTime = Number(srvSett._settingsUpdatedAt || 0);
           const localKarya = Array.isArray(localSett.karyaSiswaGuru) ? localSett.karyaSiswaGuru : [];
           const srvKarya = Array.isArray(srvSett.karyaSiswaGuru) ? srvSett.karyaSiswaGuru : [];
+          const localCustom = Array.isArray(localSett.ruangBacaCustomBooks) ? localSett.ruangBacaCustomBooks : [];
+          const srvCustom = Array.isArray(srvSett.ruangBacaCustomBooks) ? srvSett.ruangBacaCustomBooks : null;
+          let resolvedSyncCustom = localCustom;
+          if (srvCustom && (srvSettTime > localSettTime || localCustom.length === 0)) {
+            const localById = new Map(localCustom.filter((b) => b && b.id).map((b) => [b.id, b]));
+            resolvedSyncCustom = srvCustom.map((cb) => {
+              const lb = cb?.id ? localById.get(cb.id) : undefined;
+              if (!lb) return cb;
+              return {
+                ...lb,
+                ...cb,
+                image: cb.image && String(cb.image).trim() ? cb.image : lb.image,
+                attachment: cb.attachment && String(cb.attachment).trim() ? cb.attachment : lb.attachment,
+                sibiUrl: cb.sibiUrl && String(cb.sibiUrl).trim() ? cb.sibiUrl : lb.sibiUrl,
+                sourceUrl: cb.sourceUrl && String(cb.sourceUrl).trim() ? cb.sourceUrl : lb.sourceUrl,
+              };
+            });
+          } else if (srvCustom && localCustom.length > 0) {
+            const srvById = new Map(srvCustom.filter((b) => b && b.id).map((b) => [b.id, b]));
+            resolvedSyncCustom = localCustom.map((lb) => {
+              const cb = lb?.id ? srvById.get(lb.id) : undefined;
+              if (!cb) return lb;
+              return {
+                ...cb,
+                ...lb,
+                image: lb.image && String(lb.image).trim() ? lb.image : cb.image,
+                attachment: lb.attachment && String(lb.attachment).trim() ? lb.attachment : cb.attachment,
+                sibiUrl: lb.sibiUrl && String(lb.sibiUrl).trim() ? lb.sibiUrl : cb.sibiUrl,
+                sourceUrl: lb.sourceUrl && String(lb.sourceUrl).trim() ? lb.sourceUrl : cb.sourceUrl,
+              };
+            });
+          }
+          const mergedSyncKarya = this.mergeKaryaItems(localKarya, srvKarya, mergedDeleted.karya);
           const mergedSettings: Settings = {
             ...DEFAULT_SETTINGS,
             ...(localSettTime >= srvSettTime ? { ...srvSett, ...localSett } : { ...localSett, ...srvSett }),
-            ...(localKarya.length > 0 && srvKarya.length === 0 ? { karyaSiswaGuru: localKarya } : {}),
-            ...(srvKarya.length > 0 && localKarya.length === 0 ? { karyaSiswaGuru: srvKarya } : {}),
+            ruangBacaCustomBooks: resolvedSyncCustom,
+            ...(mergedSyncKarya.length > 0
+              ? {
+                  karyaSiswaGuru: mergedSyncKarya,
+                  karyaPublishedCount: mergedSyncKarya.filter((k) => k?.status === 'TERBIT').length,
+                }
+              : {}),
             ...(Array.isArray(localSett.karyaAllowDownloadUserIds) &&
             localSett.karyaAllowDownloadUserIds.length > 0 &&
             (!Array.isArray(srvSett.karyaAllowDownloadUserIds) ||
@@ -3180,21 +3534,29 @@ class DatabaseService {
               : {}),
             _settingsUpdatedAt: Math.max(localSettTime, srvSettTime),
           };
+          const mergedManualLoans = this.mergeLoansCollection(this.state.peminjaman, json.data.peminjaman || [], mergedDeleted.peminjaman, false);
           this.state = this.sanitizeState({
             ...json.data,
             settings: mergedSettings,
             deletedRecords: mergedDeleted,
             buku: this.mergeBooksCollection(this.state.buku, json.data.buku || [], mergedDeleted.buku, false),
-            eksemplar: this.mergeExemplarsCollection(this.state.eksemplar, json.data.eksemplar || [], mergedDeleted.eksemplar, false),
+            eksemplar: this.reconcileExemplarStatuses(
+              this.mergeExemplarsCollection(this.state.eksemplar, json.data.eksemplar || [], mergedDeleted.eksemplar, false),
+              mergedManualLoans
+            ),
             anggota: this.mergeMembersCollection(this.state.anggota, json.data.anggota || [], mergedDeleted.anggota, false),
             users: this.mergeCollectionsById(this.state.users, json.data.users || [], mergedDeleted.users, false, (u) => this.getUserTombstoneKeys(u)),
             kunjungan: this.mergeKunjunganCollection(this.state.kunjungan, json.data.kunjungan || [], mergedDeleted.kunjungan, false, 'incoming_authoritative_embed'),
-            peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman || [], mergedDeleted.peminjaman, false),
+            peminjaman: mergedManualLoans,
             pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian || [], mergedDeleted.pengembalian, false),
             denda: this.mergeCollectionsById(this.state.denda, json.data.denda || [], mergedDeleted.denda, false),
             requestBuku: this.mergeCollectionsById(this.state.requestBuku || [], json.data.requestBuku || [], mergedDeleted.requestBuku, false),
+            feedbackLayanan: this.mergeCollectionsById(this.state.feedbackLayanan || [], json.data.feedbackLayanan || [], mergedDeleted.feedbackLayanan, false),
             reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku || [], json.data.reservasiBuku || [], mergedDeleted.reservasiBuku, false),
             ulasanBuku: this.mergeCollectionsById(this.state.ulasanBuku || [], json.data.ulasanBuku || [], mergedDeleted.ulasanBuku, false),
+            chatPesan: this.mergeCollectionsById(this.state.chatPesan || [], json.data.chatPesan || [], mergedDeleted.chatPesan, false).sort((a, b) =>
+              String(a.timestamp || '').localeCompare(String(b.timestamp || ''))
+            ),
             currentUser: currentLoggedIn,
           });
           this.persistRemoteStateLocally();
@@ -3387,8 +3749,18 @@ class DatabaseService {
         const serverKarya = Array.isArray(json.data.settings?.karyaSiswaGuru)
           ? json.data.settings.karyaSiswaGuru
           : [];
+        const mergedHydratedKarya = this.mergeKaryaItems(
+          localKarya,
+          serverKarya,
+          mergedDeletedRecords.karya
+        );
         const mergedKaryaFallback =
-          localKarya.length > 0 && serverKarya.length === 0 ? { karyaSiswaGuru: localKarya } : {};
+          mergedHydratedKarya.length > 0
+            ? {
+                karyaSiswaGuru: mergedHydratedKarya,
+                karyaPublishedCount: mergedHydratedKarya.filter((k) => k?.status === 'TERBIT').length,
+              }
+            : {};
         const localAllowDl = Array.isArray(this.state.settings?.karyaAllowDownloadUserIds)
           ? this.state.settings.karyaAllowDownloadUserIds
           : [];
@@ -3435,18 +3807,20 @@ class DatabaseService {
           _settingsUpdatedAt: Math.max(localSettingsTime, serverSettingsTime),
         };
 
+        const mergedFullLoans = this.mergeLoansCollection(this.state.peminjaman, json.data.peminjaman || [], mergedDeletedRecords.peminjaman, preferServerOnTie);
         const fullCandidate: any = {
           ...json.data,
           deletedRecords: mergedDeletedRecords,
           buku: mergedBuku,
-          eksemplar: mergedEksemplar,
+          eksemplar: this.reconcileExemplarStatuses(mergedEksemplar, mergedFullLoans),
           anggota: mergedAnggota,
           settings: resolvedSettings,
           kunjungan: this.mergeKunjunganCollection(this.state.kunjungan, json.data.kunjungan || [], mergedDeletedRecords.kunjungan, preferServerOnTie, 'incoming_authoritative_embed'),
-          peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman || [], mergedDeletedRecords.peminjaman, preferServerOnTie),
+          peminjaman: mergedFullLoans,
           pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian || [], mergedDeletedRecords.pengembalian, preferServerOnTie),
           denda: this.mergeCollectionsById(this.state.denda, json.data.denda || [], mergedDeletedRecords.denda, preferServerOnTie),
           requestBuku: this.mergeCollectionsById(this.state.requestBuku || [], json.data.requestBuku || [], mergedDeletedRecords.requestBuku, preferServerOnTie),
+          feedbackLayanan: this.mergeCollectionsById(this.state.feedbackLayanan || [], json.data.feedbackLayanan || [], mergedDeletedRecords.feedbackLayanan, preferServerOnTie),
           reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku || [], json.data.reservasiBuku || [], mergedDeletedRecords.reservasiBuku, preferServerOnTie),
           ulasanBuku: this.mergeCollectionsById(this.state.ulasanBuku || [], json.data.ulasanBuku || [], mergedDeletedRecords.ulasanBuku, preferServerOnTie),
           chatPesan: this.mergeCollectionsById(this.state.chatPesan || [], json.data.chatPesan || [], mergedDeletedRecords.chatPesan, preferServerOnTie),
@@ -3642,11 +4016,12 @@ class DatabaseService {
               needPushBackToServer = true;
             }
 
+            const mergedInitLoans = this.mergeLoansCollection(this.state.peminjaman, json.data.peminjaman || [], mergedDeletedRecords.peminjaman, preferServerOnTie);
             this.state = this.sanitizeState({
               ...json.data,
               deletedRecords: mergedDeletedRecords,
               buku: mergedBuku,
-              eksemplar: mergedEksemplar,
+              eksemplar: this.reconcileExemplarStatuses(mergedEksemplar, mergedInitLoans),
               anggota: mergedAnggota,
               pengarang:
                 this.state.pengarang.length > (json.data.pengarang?.length || 0)
@@ -3662,10 +4037,11 @@ class DatabaseService {
                   : json.data.rak || INITIAL_RAK,
               settings: resolvedInitSettings,
               kunjungan: this.mergeKunjunganCollection(this.state.kunjungan, json.data.kunjungan || [], mergedDeletedRecords.kunjungan, preferServerOnTie, 'incoming_authoritative_embed'),
-              peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman || [], mergedDeletedRecords.peminjaman, preferServerOnTie),
+              peminjaman: mergedInitLoans,
               pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian || [], mergedDeletedRecords.pengembalian, preferServerOnTie),
               denda: this.mergeCollectionsById(this.state.denda, json.data.denda || [], mergedDeletedRecords.denda, preferServerOnTie),
               requestBuku: this.mergeCollectionsById(this.state.requestBuku || [], json.data.requestBuku || [], mergedDeletedRecords.requestBuku, preferServerOnTie),
+              feedbackLayanan: this.mergeCollectionsById(this.state.feedbackLayanan || [], json.data.feedbackLayanan || [], mergedDeletedRecords.feedbackLayanan, preferServerOnTie),
               reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku || [], json.data.reservasiBuku || [], mergedDeletedRecords.reservasiBuku, preferServerOnTie),
               ulasanBuku: this.mergeCollectionsById(this.state.ulasanBuku || [], json.data.ulasanBuku || [], mergedDeletedRecords.ulasanBuku, preferServerOnTie),
               chatPesan: this.mergeCollectionsById(this.state.chatPesan || [], json.data.chatPesan || [], mergedDeletedRecords.chatPesan, preferServerOnTie),
@@ -3750,9 +4126,20 @@ class DatabaseService {
                     return;
                   }
                   const incomingRev = Number(payload?.revision || 0);
+                  const isServerOriginatedMutation = [
+                    'feedback-submit',
+                    'kiosk-checkin',
+                    'patch',
+                    'backup-restore',
+                    'embed-visits-sync',
+                    'buku-tamu-gas-sync',
+                    'sirkulasi-gas-sync',
+                    'sync-published',
+                    'settings-update',
+                  ].includes(String(payload?.source || ''));
                   // Skip self-echo SSE events when our client already has this revision
-                  if (incomingRev > 0 && incomingRev <= this.stateRevision) return;
-                  this.pullFromServer();
+                  if (!isServerOriginatedMutation && incomingRev > 0 && incomingRev <= this.stateRevision) return;
+                  this.pullFromServer(false);
                 }
               } catch {}
             };
@@ -3769,12 +4156,12 @@ class DatabaseService {
         connectSse();
       }
 
-      // Lightweight ETag-backed periodic sync (304 Not Modified when unchanged); SSE already handles real-time updates
+      // Lightweight ETag-backed periodic sync (304 Not Modified = 0 bytes when unchanged); catches any silent SSE drops fast
       setInterval(() => {
         if (document.visibilityState === 'visible' && navigator.onLine !== false) {
           this.pullFromServer().catch(() => {});
         }
-      }, 180000);
+      }, 25000);
     }
   }
 
@@ -3840,12 +4227,25 @@ class DatabaseService {
     }
   }
 
+  private scheduleDeferredServerPull(delayMs: number = 1200): void {
+    this.pendingRemotePull = true;
+    if (this.pendingRemotePullTimer) return;
+    this.pendingRemotePullTimer = setTimeout(() => {
+      this.pendingRemotePullTimer = null;
+      if (!this.pendingRemotePull) return;
+      this.pendingRemotePull = false;
+      this.pullFromServer(false).catch(() => {});
+    }, delayMs);
+  }
+
   public async pullFromServer(forceBypassEtag: boolean = false) {
-    // GUARD: If local changes are pending, sending, or mutated recently, NEVER overwrite local state
+    // GUARD: Defer rather than drop remote updates if local push is active or just mutated
     if (
       this.isSendingToServer ||
-      (!forceBypassEtag && (this.hasPendingPush || Date.now() - this.lastLocalMutationTime < 6000))
+      (!forceBypassEtag && (this.hasPendingPush || Date.now() - this.lastLocalMutationTime < 2500))
     ) {
+      const waitMs = Math.max(800, 2600 - (Date.now() - this.lastLocalMutationTime));
+      this.scheduleDeferredServerPull(Math.min(waitMs, 2600));
       return;
     }
 
@@ -3906,12 +4306,12 @@ class DatabaseService {
             this.notifyListeners();
             return;
           }
-          // Double check guard after async fetch
+          // Double check guard after async fetch (respect forceBypassEtag so post-login pulls are never dropped)
           if (
-            this.hasPendingPush ||
             this.isSendingToServer ||
-            Date.now() - this.lastLocalMutationTime < 6000
+            (!forceBypassEtag && (this.hasPendingPush || Date.now() - this.lastLocalMutationTime < 2500))
           ) {
+            this.scheduleDeferredServerPull(1500);
             return;
           }
 
@@ -3982,18 +4382,20 @@ class DatabaseService {
             preferServerOnTie
           );
 
+          const mergedLoansFromServer = this.mergeLoansCollection(this.state.peminjaman, json.data.peminjaman || [], mergedDeletedRecords.peminjaman, preferServerOnTie);
           const serverState = {
             ...json.data,
             deletedRecords: mergedDeletedRecords,
             buku: mergedBooksFromServer,
-            eksemplar: mergedExFromServer,
+            eksemplar: this.reconcileExemplarStatuses(mergedExFromServer, mergedLoansFromServer),
             anggota: mergedMembersFromServer,
             settings: mergedServerSettings,
             kunjungan: this.mergeKunjunganCollection(this.state.kunjungan, json.data.kunjungan || [], mergedDeletedRecords.kunjungan, preferServerOnTie, 'incoming_authoritative_embed'),
-            peminjaman: this.mergeCollectionsById(this.state.peminjaman, json.data.peminjaman || [], mergedDeletedRecords.peminjaman, preferServerOnTie),
+            peminjaman: mergedLoansFromServer,
             pengembalian: this.mergeCollectionsById(this.state.pengembalian, json.data.pengembalian || [], mergedDeletedRecords.pengembalian, preferServerOnTie),
             denda: this.mergeCollectionsById(this.state.denda, json.data.denda || [], mergedDeletedRecords.denda, preferServerOnTie),
             requestBuku: this.mergeCollectionsById(this.state.requestBuku || [], json.data.requestBuku || [], mergedDeletedRecords.requestBuku, preferServerOnTie),
+            feedbackLayanan: this.mergeCollectionsById(this.state.feedbackLayanan || [], json.data.feedbackLayanan || [], mergedDeletedRecords.feedbackLayanan, preferServerOnTie),
             reservasiBuku: this.mergeCollectionsById(this.state.reservasiBuku || [], json.data.reservasiBuku || [], mergedDeletedRecords.reservasiBuku, preferServerOnTie),
             ulasanBuku: this.mergeCollectionsById(this.state.ulasanBuku || [], json.data.ulasanBuku || [], mergedDeletedRecords.ulasanBuku, preferServerOnTie),
             chatPesan: this.mergeCollectionsById(this.state.chatPesan || [], json.data.chatPesan || [], mergedDeletedRecords.chatPesan, preferServerOnTie),
@@ -4053,7 +4455,10 @@ class DatabaseService {
       delete payload._partialPublicMode;
       const res = await fetch('/api/db', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Sync-Client-Id': this.syncClientId,
+        },
         body: JSON.stringify(payload),
       });
       if (res.ok) {
@@ -4082,6 +4487,13 @@ class DatabaseService {
       if (this.pendingServerPushAgain) {
         this.pendingServerPushAgain = false;
         this.pushToServer().catch(() => {});
+      } else if (this.pendingRemotePull) {
+        this.pendingRemotePull = false;
+        if (this.pendingRemotePullTimer) {
+          clearTimeout(this.pendingRemotePullTimer);
+          this.pendingRemotePullTimer = null;
+        }
+        this.pullFromServer(false).catch(() => {});
       }
     }
   }
@@ -4782,6 +5194,9 @@ class DatabaseService {
       if (!Array.isArray(raw.requestBuku)) {
         raw.requestBuku = [];
       }
+      if (!Array.isArray(raw.feedbackLayanan)) {
+        raw.feedbackLayanan = [];
+      }
       if (!Array.isArray(raw.reservasiBuku)) {
         raw.reservasiBuku = [];
       }
@@ -5429,6 +5844,7 @@ class DatabaseService {
       denda: [],
       kunjungan: [],
       requestBuku: [],
+      feedbackLayanan: [],
       reservasiBuku: [],
       ulasanBuku: [...INITIAL_ULASAN],
       logs: [
@@ -5464,15 +5880,10 @@ class DatabaseService {
     }
 
     // 2. Instant coalesced UI re-render + lightweight localStorage meta (never freezes tab with 7MB JSON.stringify!)
+    //    (BroadcastChannel DB_MUTATED is dispatched after IndexedDB commit in saveToIndexedDb to avoid stale reads)
     if (this.uiDebounceTimeout) clearTimeout(this.uiDebounceTimeout);
     this.uiDebounceTimeout = setTimeout(() => {
       this.notifyListeners();
-
-      if (this.syncChannel && this.isFullDatabaseLoaded) {
-        try {
-          this.syncChannel.postMessage({ type: 'DB_MUTATED', timestamp: Date.now(), revision: this.stateRevision });
-        } catch (err) {}
-      }
 
       if (this.isFullDatabaseLoaded && !(this.state as any)._partialPublicMode) {
         this.saveLightweightLocalMeta();
@@ -5501,6 +5912,46 @@ class DatabaseService {
           this.pushToFirestore().catch(() => {});
         }
       }, 1200);
+    }
+
+    // 5. Non-blocking debounced Auto-Backup to Google Drive Backup/ subfolder when Drive session is active
+    if (
+      !this.isApplyingRemoteFirestoreUpdate &&
+      this.isFullDatabaseLoaded &&
+      !(this.state as any)._partialPublicMode &&
+      this.state.settings?.googleDriveAutoBackup !== false &&
+      this.firebaseClientMod?.hasGoogleDriveAccessToken?.()
+    ) {
+      import('./googleDriveStorage')
+        .then(({ scheduleDriveDatabaseAutoBackup }) => {
+          scheduleDriveDatabaseAutoBackup(
+            () =>
+              JSON.stringify({
+                app: 'SIPERPUS SMA Negeri 1 Kudus',
+                exportedAt: new Date().toISOString(),
+                data: this.state,
+              }),
+            {
+              enabled: this.state.settings?.googleDriveAutoBackup !== false,
+              rootFolderId:
+                this.state.settings?.googleDriveFolderId ||
+                this.state.settings?.googleDriveFolderUrl ||
+                '1nTBUeScfV969tCkI_nb8Aru4lviVKDxL',
+              onSuccess: (uploaded) => {
+                // Update metadata quietly without re-triggering auto-backup recursion
+                this.state.settings = {
+                  ...this.state.settings,
+                  googleDriveLastSyncAt: new Date().toISOString(),
+                  googleDriveLastBackupFile: uploaded.name,
+                  googleDriveLastBackupFileId: uploaded.id,
+                };
+                this.saveLightweightLocalMeta();
+                this.notifyListeners();
+              },
+            }
+          );
+        })
+        .catch(() => {});
     }
   }
 
@@ -5698,10 +6149,11 @@ class DatabaseService {
       }
     });
     let nextCount = maxCount + 1;
-    let candidate = `${todayPrefix}${String(nextCount).padStart(4, '0')}`;
+    const makeRand = () => Math.random().toString(36).slice(2, 5).toUpperCase().padEnd(3, '0');
+    let candidate = `${todayPrefix}${String(nextCount).padStart(4, '0')}-${makeRand()}`;
     while (existingList.some((item) => item.id === candidate)) {
       nextCount++;
-      candidate = `${todayPrefix}${String(nextCount).padStart(4, '0')}`;
+      candidate = `${todayPrefix}${String(nextCount).padStart(4, '0')}-${makeRand()}`;
     }
     return candidate;
   }
@@ -5726,6 +6178,8 @@ class DatabaseService {
   public async loginWithGoogle(): Promise<User> {
     const fb = await this.loadFirebaseClient();
     const fbUser = await fb.signInWithGoogle();
+    // Hydrate authoritative server DB FIRST so a fresh tab never pushes stale/empty state on Google login
+    await this.ensureFullDatabaseLoaded().catch(() => false);
     const email = (fbUser.email || '').trim().toLowerCase();
     const displayName = fbUser.displayName || email.split('@')[0] || 'Pemustaka Google';
     const isBootstrappedAdmin = email === 'cipamon@gmail.com';
@@ -6552,6 +7006,7 @@ class DatabaseService {
         catatan: catatan || '',
         items,
         createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
       };
 
       this.state.peminjaman.unshift(newLoan);
@@ -6682,6 +7137,8 @@ class DatabaseService {
           petugasId: currentUser.id,
           petugasNama: currentUser.nama,
           keterangan: `Denda ${keterlambatanHari > 0 ? `terlambat ${keterlambatanHari} hari (Rp${dendaTerlambat.toLocaleString('id-ID')})` : ''} ${customDendaKerusakan > 0 ? `kondisi ${kondisiBuku} (Rp${customDendaKerusakan.toLocaleString('id-ID')})` : ''}`.trim(),
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
         };
         this.state.denda.unshift(dendaCreated);
       }
@@ -6706,6 +7163,7 @@ class DatabaseService {
         kondisiBuku,
         catatan: catatan || '',
         createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
       };
 
       this.state.pengembalian.unshift(returnRecord);
@@ -6846,6 +7304,7 @@ class DatabaseService {
       loan.id
     );
     this.saveToStorage();
+    this.scheduleSirkulasiGasAutoSync();
   }
 
   public cancelLoanItem(peminjamanId: string, eksemplarId: string, alasan?: string): Peminjaman | null {
@@ -6886,6 +7345,7 @@ class DatabaseService {
         loan.id
       );
       this.saveToStorage();
+      this.scheduleSirkulasiGasAutoSync();
       return null;
     }
 
@@ -6904,6 +7364,7 @@ class DatabaseService {
       loan.id
     );
     this.saveToStorage();
+    this.scheduleSirkulasiGasAutoSync();
     return loan;
   }
 
@@ -6964,6 +7425,7 @@ class DatabaseService {
       loan.id
     );
     this.saveToStorage();
+    this.scheduleSirkulasiGasAutoSync();
     return item;
   }
 
@@ -10777,7 +11239,8 @@ class DatabaseService {
     const now = new Date();
     const ymd = now.toISOString().split('T')[0].replace(/-/g, '');
     const seq = String(this.state.requestBuku.length + 1).padStart(4, '0');
-    const id = `REQ-${ymd}-${seq}`;
+    const rand = Math.random().toString(36).slice(2, 5).toUpperCase();
+    const id = `REQ-${ymd}-${seq}-${rand}`;
 
     const newReq: RequestBuku = {
       id,
@@ -10858,6 +11321,152 @@ class DatabaseService {
       'HAPUS_REQUEST_BUKU',
       'KOLEKSI',
       `Menghapus usulan buku "${target.judulBuku}" (${target.nomorRequest}) dari ${target.namaPengusul}`,
+      id
+    );
+    this.saveToStorage();
+  }
+
+  // --- RATING PELAYANAN, KRITIK & SARAN ---
+  public applyFeedbackLayananFromServer(item: FeedbackLayanan): void {
+    if (!item || !item.id) return;
+    if (!Array.isArray(this.state.feedbackLayanan)) {
+      this.state.feedbackLayanan = [];
+    }
+    const existingIdx = this.state.feedbackLayanan.findIndex((f) => f.id === item.id);
+    if (existingIdx >= 0) {
+      this.state.feedbackLayanan[existingIdx] = item;
+    } else {
+      this.state.feedbackLayanan = [item, ...this.state.feedbackLayanan];
+    }
+    if (this.isFullDatabaseLoaded && !(this.state as any)._partialPublicMode) {
+      this.scheduleIndexedDbSave(this.state, this.stateRevision);
+    }
+    this.notifyListeners();
+  }
+
+  public createFeedbackLayanan(data: {
+    nama?: string;
+    anonim?: boolean;
+    namaAsli?: string;
+    kelasUnitAsli?: string;
+    userIdAsli?: string;
+    kategoriPemustaka?: 'Siswa' | 'Guru' | 'Tenaga Kependidikan' | 'Umum';
+    kelasUnit?: string;
+    anggotaId?: string;
+    rating: number;
+    aspek?: string;
+    jenis?: JenisFeedbackLayanan;
+    pesan?: string;
+  }): FeedbackLayanan {
+    const anonim = Boolean(data.anonim);
+    const rawRealNama = (data.namaAsli || data.nama || this.state.currentUser?.nama || '').trim().slice(0, 120);
+    const cleanNama = anonim ? 'Anonim' : rawRealNama;
+    if (!anonim && !cleanNama) {
+      throw new Error('Nama pengirim wajib diisi (atau aktifkan opsi Anonim).');
+    }
+    const numericRating = Math.round(Number(data.rating));
+    if (!Number.isFinite(numericRating) || numericRating < 1 || numericRating > 5) {
+      throw new Error('Penilaian bintang harus antara 1 sampai 5.');
+    }
+    const jenis: JenisFeedbackLayanan =
+      data.jenis && ['RATING', 'APRESIASI', 'SARAN', 'KRITIK'].includes(data.jenis)
+        ? data.jenis
+        : 'RATING';
+    const cleanPesan = (data.pesan || '').trim().slice(0, 1500);
+    if ((jenis === 'KRITIK' || jenis === 'SARAN') && cleanPesan.length < 3) {
+      throw new Error('Mohon tuliskan isi kritik atau saran Anda (minimal 3 karakter).');
+    }
+
+    if (!Array.isArray(this.state.feedbackLayanan)) {
+      this.state.feedbackLayanan = [];
+    }
+
+    const now = new Date();
+    const ymd = now.toISOString().split('T')[0].replace(/-/g, '');
+    const seq = String(this.state.feedbackLayanan.length + 1).padStart(4, '0');
+    const rand = Math.random().toString(36).slice(2, 5).toUpperCase();
+    const id = `FB-${ymd}-${seq}-${rand}`;
+    const realKelasUnit = (data.kelasUnitAsli || data.kelasUnit || '').trim().slice(0, 80) || '-';
+    const realUserId = (data.userIdAsli || this.state.currentUser?.id || '').trim().slice(0, 80) || undefined;
+
+    const newItem: FeedbackLayanan = {
+      id,
+      nomorFeedback: id,
+      nama: cleanNama || 'Anonim',
+      anonim,
+      namaAsli: rawRealNama || undefined,
+      kelasUnitAsli: realKelasUnit !== '-' ? realKelasUnit : undefined,
+      userIdAsli: realUserId,
+      kategoriPemustaka: data.kategoriPemustaka || 'Siswa',
+      kelasUnit: anonim ? '-' : realKelasUnit,
+      anggotaId: data.anggotaId,
+      rating: numericRating,
+      aspek: (data.aspek || 'Pelayanan Umum').trim().slice(0, 80) || 'Pelayanan Umum',
+      jenis,
+      pesan: cleanPesan,
+      status: 'BARU',
+      tanggapanPetugas: '',
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    };
+
+    this.state.feedbackLayanan = [newItem, ...this.state.feedbackLayanan];
+    this.log(
+      'TAMBAH_FEEDBACK_LAYANAN',
+      'SYSTEM',
+      `Masukan ${newItem.jenis} (${newItem.rating}★) diterima dari ${newItem.nama}`,
+      newItem.id
+    );
+    this.saveToStorage();
+    return newItem;
+  }
+
+  public updateFeedbackLayananStatus(
+    id: string,
+    status: StatusFeedbackLayanan,
+    tanggapanPetugas?: string
+  ): FeedbackLayanan {
+    if (!Array.isArray(this.state.feedbackLayanan)) {
+      this.state.feedbackLayanan = [];
+    }
+    const idx = this.state.feedbackLayanan.findIndex((f) => f.id === id);
+    if (idx === -1) {
+      throw new Error('Data rating / kritik & saran tidak ditemukan.');
+    }
+    const officerName = this.state.currentUser?.nama || 'Petugas Perpustakaan';
+    const nextTanggapan =
+      tanggapanPetugas !== undefined
+        ? tanggapanPetugas.trim().slice(0, 1500)
+        : this.state.feedbackLayanan[idx].tanggapanPetugas;
+    const updated: FeedbackLayanan = {
+      ...this.state.feedbackLayanan[idx],
+      status,
+      tanggapanPetugas: nextTanggapan,
+      ditanggapiOleh: officerName,
+      ditanggapiAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    this.state.feedbackLayanan[idx] = updated;
+    this.log(
+      'UPDATE_FEEDBACK_LAYANAN',
+      'SYSTEM',
+      `Status masukan (${updated.nomorFeedback}) diperbarui menjadi ${status} oleh ${officerName}`,
+      id
+    );
+    this.saveToStorage();
+    return updated;
+  }
+
+  public deleteFeedbackLayanan(id: string): void {
+    if (!Array.isArray(this.state.feedbackLayanan)) return;
+    const target = this.state.feedbackLayanan.find((f) => f.id === id);
+    if (!target) return;
+    this.markRecordDeleted('feedbackLayanan', id);
+    this.state.feedbackLayanan = this.state.feedbackLayanan.filter((f) => f.id !== id);
+    this.log(
+      'HAPUS_FEEDBACK_LAYANAN',
+      'SYSTEM',
+      `Menghapus masukan ${target.jenis} (${target.nomorFeedback}) dari ${target.nama}`,
       id
     );
     this.saveToStorage();
@@ -11005,7 +11614,8 @@ class DatabaseService {
     const todayStr = now.toISOString().split('T')[0];
     const ymd = todayStr.replace(/-/g, '');
     const seq = String(this.state.reservasiBuku.length + 1).padStart(4, '0');
-    const id = `RSV-${ymd}-${seq}`;
+    const rand = Math.random().toString(36).slice(2, 5).toUpperCase();
+    const id = `RSV-${ymd}-${seq}-${rand}`;
 
     const earliestReturn = availableExemplar ? todayStr : this.getEarliestReturnDateForBook(book.id);
     const holdUntil = new Date();
@@ -11205,7 +11815,8 @@ class DatabaseService {
     const now = new Date();
     const todayStr = now.toISOString().split('T')[0];
     const seq = String((this.state.ulasanBuku?.length || 0) + 1).padStart(4, '0');
-    const id = `REV-${todayStr.replace(/-/g, '')}-${seq}`;
+    const rand = Math.random().toString(36).slice(2, 5).toUpperCase();
+    const id = `REV-${todayStr.replace(/-/g, '')}-${seq}-${rand}`;
 
     const newReview: UlasanBuku = {
       id,
@@ -11325,7 +11936,8 @@ class DatabaseService {
     const now = new Date();
     const ymd = now.toISOString().split('T')[0].replace(/-/g, '');
     const seq = String(this.state.chatPesan.length + 1).padStart(4, '0');
-    const id = `MSG-${ymd}-${seq}`;
+    const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+    const id = `MSG-${ymd}-${seq}-${rand}`;
 
     const newMsg: ChatPesan = {
       id,
@@ -11365,7 +11977,8 @@ class DatabaseService {
     const now = new Date();
     const ymd = now.toISOString().split('T')[0].replace(/-/g, '');
     const seq = String(this.state.chatPesan.length + 1).padStart(4, '0');
-    const id = `MSG-${ymd}-${seq}`;
+    const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+    const id = `MSG-${ymd}-${seq}-${rand}`;
 
     const newMsg: ChatPesan = {
       id,
@@ -11395,13 +12008,16 @@ class DatabaseService {
     if (!Array.isArray(this.state.chatPesan)) return;
     const isByAdmin = byAdminOrRole === true || byAdminOrRole === 'ADMIN';
     let modified = false;
+    const nowIso = new Date().toISOString();
     this.state.chatPesan.forEach((m) => {
       if (m.sessionId === sessionId) {
         if (isByAdmin && !m.isReadByAdmin) {
           m.isReadByAdmin = true;
+          (m as any).updatedAt = nowIso;
           modified = true;
         } else if (!isByAdmin && !m.isReadByUser) {
           m.isReadByUser = true;
+          (m as any).updatedAt = nowIso;
           modified = true;
         }
       }
@@ -11547,6 +12163,235 @@ class DatabaseService {
     return this.state.chatPesan.filter(
       (m) => m.sessionId === sessionId && m.recipient === 'USER' && !m.isReadByUser
     ).length;
+  }
+
+  public getServerRevision(): number {
+    return this.stateRevision;
+  }
+
+  public async inspectorUpdateRecord(
+    collectionKey: string,
+    recordId: string,
+    updatedRecord: Record<string, any>
+  ): Promise<{ success: boolean; synced: boolean; error?: string }> {
+    try {
+      const nowIso = new Date().toISOString();
+      const actor = this.state.currentUser;
+
+      if (collectionKey === 'settings') {
+        const nextVal = updatedRecord?.value;
+        await this.updateSettings({ [recordId]: nextVal } as Partial<Settings>);
+        return { success: true, synced: this.isServerConnected };
+      }
+
+      if (collectionKey === 'karyaSiswaGuru') {
+        const list = Array.isArray(this.state.settings?.karyaSiswaGuru)
+          ? [...this.state.settings.karyaSiswaGuru]
+          : [];
+        const idx = list.findIndex((item: any) => item?.id === recordId);
+        if (idx === -1) return { success: false, synced: false, error: 'Data karya tidak ditemukan.' };
+        list[idx] = { ...list[idx], ...updatedRecord, id: recordId, updatedAt: nowIso };
+        await this.updateSettings({ karyaSiswaGuru: list }, { explicitKaryaUpdate: true });
+        return { success: true, synced: this.isServerConnected };
+      }
+
+      if (collectionKey === 'ruangBacaCustomBooks') {
+        const list = Array.isArray(this.state.settings?.ruangBacaCustomBooks)
+          ? [...this.state.settings.ruangBacaCustomBooks]
+          : [];
+        const idx = list.findIndex((item: any) => item?.id === recordId);
+        if (idx === -1) return { success: false, synced: false, error: 'Data e-book kustom tidak ditemukan.' };
+        list[idx] = { ...list[idx], ...updatedRecord, id: recordId };
+        await this.updateSettings({ ruangBacaCustomBooks: list });
+        return { success: true, synced: this.isServerConnected };
+      }
+
+      const currentArr = (this.state as any)[collectionKey];
+      if (!Array.isArray(currentArr)) {
+        return { success: false, synced: false, error: `Tabel '${collectionKey}' tidak dikenali.` };
+      }
+      const idx = currentArr.findIndex((item: any) => String(item?.id) === String(recordId));
+      if (idx === -1) {
+        return { success: false, synced: false, error: `Rekaman '${recordId}' tidak ditemukan.` };
+      }
+
+      const nextArr = [...currentArr];
+      nextArr[idx] = {
+        ...nextArr[idx],
+        ...updatedRecord,
+        id: nextArr[idx].id,
+        updatedAt: nowIso,
+      };
+      (this.state as any)[collectionKey] = nextArr;
+
+      if (collectionKey !== 'logs') {
+        const nextLogs = Array.isArray(this.state.logs) ? [...this.state.logs] : [];
+        nextLogs.unshift({
+          id: `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+          timestamp: nowIso,
+          userId: actor?.id || 'SYS',
+          userName: actor?.nama || 'Admin',
+          role: actor?.role || 'ADMIN',
+          modul: 'INSPECTOR',
+          aktivitas: 'EDIT_DATA',
+          keterangan: `Edit rekaman ${recordId} pada tabel ${collectionKey} via Live Data Inspector`,
+        });
+        this.state.logs = nextLogs.slice(0, 500);
+      }
+
+      this.stateRevision += 1;
+      this.lastLocalMutationTime = Date.now();
+      this.saveToStorage(true);
+      this.notifyListeners();
+
+      let synced = false;
+      try {
+        const res = await fetch(`/api/db/${encodeURIComponent(collectionKey)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data: nextArr }),
+        });
+        synced = res.ok;
+      } catch {
+        synced = false;
+      }
+      if (!synced) {
+        synced = await this.pushToServer(false, false);
+      } else {
+        this.isServerConnected = true;
+        this.lastServerSync = nowIso;
+        void this.pushToServer(false, false);
+      }
+      return { success: true, synced };
+    } catch (err: any) {
+      return { success: false, synced: false, error: err?.message || 'Gagal memperbarui rekaman.' };
+    }
+  }
+
+  public async inspectorDeleteRecords(
+    collectionKey: string,
+    recordIds: string[]
+  ): Promise<{ success: boolean; deletedCount: number; synced: boolean; error?: string }> {
+    try {
+      const idSet = new Set(recordIds.map((id) => String(id)));
+      if (idSet.size === 0) return { success: true, deletedCount: 0, synced: true };
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const actor = this.state.currentUser;
+
+      if (collectionKey === 'settings') {
+        return {
+          success: false,
+          deletedCount: 0,
+          synced: false,
+          error: 'Parameter pengaturan inti tidak dapat dihapus, silakan gunakan tombol Edit.',
+        };
+      }
+
+      if (collectionKey === 'karyaSiswaGuru') {
+        const prev = Array.isArray(this.state.settings?.karyaSiswaGuru)
+          ? this.state.settings.karyaSiswaGuru
+          : [];
+        const next = prev.filter((item: any) => !idSet.has(String(item?.id)));
+        const deletedCount = prev.length - next.length;
+        if (deletedCount > 0) {
+          const dr = { ...(this.state.deletedRecords || {}) };
+          const karyaMap = { ...(dr.karya || {}) };
+          idSet.forEach((id) => {
+            karyaMap[id] = nowMs;
+          });
+          dr.karya = karyaMap;
+          this.state.deletedRecords = dr;
+          await this.updateSettings({ karyaSiswaGuru: next }, { explicitKaryaUpdate: true });
+        }
+        return { success: true, deletedCount, synced: this.isServerConnected };
+      }
+
+      if (collectionKey === 'ruangBacaCustomBooks') {
+        const prev = Array.isArray(this.state.settings?.ruangBacaCustomBooks)
+          ? this.state.settings.ruangBacaCustomBooks
+          : [];
+        const next = prev.filter((item: any) => !idSet.has(String(item?.id)));
+        const deletedCount = prev.length - next.length;
+        if (deletedCount > 0) {
+          await this.updateSettings({ ruangBacaCustomBooks: next });
+        }
+        return { success: true, deletedCount, synced: this.isServerConnected };
+      }
+
+      const currentArr = (this.state as any)[collectionKey];
+      if (!Array.isArray(currentArr)) {
+        return {
+          success: false,
+          deletedCount: 0,
+          synced: false,
+          error: `Tabel '${collectionKey}' tidak dikenali.`,
+        };
+      }
+
+      const nextArr = currentArr.filter((item: any) => !idSet.has(String(item?.id)));
+      const deletedCount = currentArr.length - nextArr.length;
+      if (deletedCount === 0) return { success: true, deletedCount: 0, synced: true };
+
+      (this.state as any)[collectionKey] = nextArr;
+
+      // Record tombstones so deleted items do not resurrect during SSE/Cloud merges
+      const dr = { ...(this.state.deletedRecords || {}) };
+      const colMap = { ...(dr[collectionKey] || {}) };
+      idSet.forEach((id) => {
+        colMap[id] = nowMs;
+      });
+      dr[collectionKey] = colMap;
+      this.state.deletedRecords = dr;
+
+      if (collectionKey !== 'logs') {
+        const nextLogs = Array.isArray(this.state.logs) ? [...this.state.logs] : [];
+        nextLogs.unshift({
+          id: `LOG-${nowMs}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+          timestamp: nowIso,
+          userId: actor?.id || 'SYS',
+          userName: actor?.nama || 'Admin',
+          role: actor?.role || 'ADMIN',
+          modul: 'INSPECTOR',
+          aktivitas: 'HAPUS_DATA',
+          keterangan: `Hapus ${deletedCount} rekaman dari tabel ${collectionKey} via Live Data Inspector`,
+        });
+        this.state.logs = nextLogs.slice(0, 500);
+      }
+
+      this.stateRevision += 1;
+      this.lastLocalMutationTime = nowMs;
+      this.saveToStorage(true);
+      this.notifyListeners();
+
+      let synced = false;
+      try {
+        const res = await fetch(`/api/db/${encodeURIComponent(collectionKey)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data: nextArr }),
+        });
+        synced = res.ok;
+      } catch {
+        synced = false;
+      }
+      if (synced) {
+        this.isServerConnected = true;
+        this.lastServerSync = nowIso;
+        void this.pushToServer(false, true);
+      } else {
+        synced = await this.pushToServer(false, true);
+      }
+      return { success: true, deletedCount, synced };
+    } catch (err: any) {
+      return {
+        success: false,
+        deletedCount: 0,
+        synced: false,
+        error: err?.message || 'Gagal menghapus rekaman.',
+      };
+    }
   }
 }
 

@@ -229,6 +229,18 @@ export function resolveKaryaMedia(
     };
   }
 
+  const gdriveHtmlMatch = trimmedRaw.match(/^\/api\/karya\/gdrive-html\/([a-zA-Z0-9_-]{10,120})$/);
+  if (gdriveHtmlMatch) {
+    const fileId = gdriveHtmlMatch[1];
+    return {
+      kind: 'html_app',
+      embedUrl: `/api/karya/gdrive-html/${fileId}`,
+      directUrl: `https://drive.google.com/file/d/${fileId}/view`,
+      thumbnailUrl: `https://drive.google.com/thumbnail?id=${fileId}&sz=w800`,
+      providerLabel: 'HTML Google Drive',
+    };
+  }
+
   const iframeDims = parseIframeDimensions(rawInput);
   const checked = extractAndValidateEmbedUrl(rawInput);
   if (!checked.valid) {
@@ -317,9 +329,21 @@ export function resolveKaryaMedia(
     };
   }
 
-  // 5. Google Drive (supports both video and PDF/document preview + auto page-1/frame thumbnail)
+  // 5. Google Drive (supports HTML runner when tagged with #html / ?html=1, plus video & PDF/document preview)
   const driveId = extractDriveFileId(url);
   if (driveId) {
+    const isTaggedHtml =
+      mediaType === 'TAUTAN_KARYA' &&
+      /(?:[?&]html=(?:1|true)|#html\b|\.html?(?:$|[?#]))/i.test(trimmedRaw);
+    if (isTaggedHtml) {
+      return {
+        kind: 'html_app',
+        embedUrl: `/api/karya/gdrive-html/${driveId}`,
+        directUrl: `https://drive.google.com/file/d/${driveId}/view`,
+        thumbnailUrl: `https://drive.google.com/thumbnail?id=${driveId}&sz=w800`,
+        providerLabel: 'HTML Google Drive',
+      };
+    }
     return {
       kind: 'gdrive',
       embedUrl: `https://drive.google.com/file/d/${driveId}/preview`,

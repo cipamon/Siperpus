@@ -52,6 +52,7 @@ import { ConfirmModal } from '../components/ConfirmModal';
 import { BukuTamuModeConfigCard } from '../components/BukuTamuModeConfigCard';
 import { PortalVisibilityConfigCard } from '../components/PortalVisibilityConfigCard';
 import { PortalContentEditorPanel } from '../components/PortalContentEditorPanel';
+import { GoogleDriveBackupPanel } from '../components/GoogleDriveBackupPanel';
 import {
   SocialBrandLogo,
   SOCIAL_PLATFORM_LIST,
@@ -748,27 +749,43 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
       'Nilai / Konfigurasi': Array.isArray(val) ? val.join(' | ') : typeof val === 'object' && val !== null ? JSON.stringify(val) : String(val ?? ''),
     }));
 
+    const pengarangMap = new Map(dbState.pengarang.map((p) => [p.id, p.nama]));
+    const penerbitMap = new Map(dbState.penerbit.map((p) => [p.id, p.nama]));
+    const kategoriMap = new Map(dbState.kategori.map((k) => [k.id, k.nama]));
+    const rakMap = new Map(dbState.rak.map((r) => [r.id, r.namaRak || r.kodeRak]));
+    const exByBook = new Map<string, { total: number; tersedia: number; rakIds: Set<string> }>();
+    for (const e of dbState.eksemplar) {
+      const entry = exByBook.get(e.bukuId) || { total: 0, tersedia: 0, rakIds: new Set<string>() };
+      entry.total += 1;
+      if (e.status === 'TERSEDIA') entry.tersedia += 1;
+      if (e.rakId) entry.rakIds.add(rakMap.get(e.rakId) || e.rakId);
+      exByBook.set(e.bukuId, entry);
+    }
+
     exportToExcel(
       `SIPERPUS_SMASA_Full_Database_18_Sheets_${new Date().toISOString().split('T')[0]}`,
       [
         toSheet('PENGATURAN_INFO', settingsRows),
         toSheet(
           'BUKU',
-          dbState.buku.map((b, i) => ({
-            'No': i + 1,
-            'ID Buku': b.id,
-            'ISBN': b.isbn,
-            'Judul Buku': b.judul,
-            'Pengarang': b.pengarang,
-            'Penerbit': b.penerbit,
-            'Tahun Terbit': b.tahunTerbit,
-            'Kategori': b.kategori,
-            'Nomor Panggil': b.nomorPanggil,
-            'Rak': b.rak,
-            'Total Eksemplar': b.jumlahEksemplar,
-            'Tersedia': b.eksemplarTersedia,
-            'Cover URL': b.coverUrl || '',
-          }))
+          dbState.buku.map((b, i) => {
+            const exStats = exByBook.get(b.id);
+            return {
+              'No': i + 1,
+              'ID Buku': b.id,
+              'ISBN': b.isbn,
+              'Judul Buku': b.judul,
+              'Pengarang': pengarangMap.get(b.pengarangId) || b.pengarangId || '',
+              'Penerbit': penerbitMap.get(b.penerbitId) || b.penerbitId || '',
+              'Tahun Terbit': b.tahunTerbit,
+              'Kategori': kategoriMap.get(b.kategoriId) || b.kategoriId || '',
+              'Nomor Panggil': b.klasifikasiDdc || '',
+              'Rak': exStats ? Array.from(exStats.rakIds).join(', ') : '',
+              'Total Eksemplar': exStats?.total || 0,
+              'Tersedia': exStats?.tersedia || 0,
+              'Cover URL': b.coverUrl || '',
+            };
+          })
         ),
         toSheet(
           'EKSEMPLAR',
@@ -776,12 +793,12 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             'No': i + 1,
             'ID Eksemplar': e.id,
             'ID Buku': e.bukuId,
-            'Kode Inventaris': e.kodeEksemplar,
+            'Kode Inventaris': e.nomorInduk || e.barcode || '',
             'Barcode': e.barcode,
             'Status': e.status,
             'Kondisi': e.kondisi,
-            'Sumber Perolehan': e.sumberPerolehan,
-            'Tanggal Masuk': e.tanggalMasuk,
+            'Sumber Perolehan': e.sumberPengadaan || '',
+            'Tanggal Masuk': e.createdAt || String(e.tahunPengadaan || ''),
           }))
         ),
         toSheet(
@@ -792,10 +809,10 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             'Nomor Anggota': a.nomorAnggota,
             'NIS / NIP': a.nisNip,
             'Nama Lengkap': a.nama,
-            'Jenis Anggota': a.jenis,
-            'Kelas / Jabatan': a.kelasJabatan,
+            'Jenis Anggota': a.jenisAnggota,
+            'Kelas / Jabatan': a.kelas || a.rombel || '',
             'Jenis Kelamin': a.jenisKelamin,
-            'Telepon / WA': a.telepon,
+            'Telepon / WA': a.noHp || '',
             'Email': a.email,
             'Alamat': a.alamat,
             'Masa Berlaku': formatMasaBerlakuDisplay(a.masaBerlaku),
@@ -806,15 +823,15 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
           'PEMINJAMAN',
           dbState.peminjaman.map((p, i) => ({
             'No': i + 1,
-            'Kode Transaksi': p.kodeTransaksi,
+            'Kode Transaksi': p.nomorPeminjaman || p.id,
             'ID Anggota': p.anggotaId,
-            'ID Buku': p.bukuId,
-            'ID Eksemplar': p.eksemplarId,
+            'ID Buku': (p.items || []).map((it) => it.bukuId).filter(Boolean).join(', '),
+            'ID Eksemplar': (p.items || []).map((it) => it.eksemplarId || it.barcode).filter(Boolean).join(', '),
             'Tanggal Pinjam': p.tanggalPinjam,
             'Jatuh Tempo': p.tanggalJatuhTempo,
-            'Tanggal Kembali': p.tanggalKembali || '',
+            'Tanggal Kembali': (p.items || []).map((it) => it.tanggalKembali || '').filter(Boolean).join(', '),
             'Status': p.status,
-            'Denda': p.denda,
+            'Denda': (p.items || []).reduce((sum, it) => sum + Number(it.denda || 0), 0),
           }))
         ),
         toSheet(
@@ -824,10 +841,10 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             'ID Pengembalian': r.id,
             'ID Peminjaman': r.peminjamanId,
             'Tanggal Kembali': r.tanggalKembali,
-            'Terlambat (Hari)': r.terlambatHari,
+            'Terlambat (Hari)': r.keterlambatanHari,
             'Kondisi Buku': r.kondisiBuku,
             'Total Denda': r.totalDenda,
-            'Status Bayar': r.statusBayar,
+            'Status Bayar': r.statusDenda,
           }))
         ),
         toSheet(
@@ -836,12 +853,12 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             'No': i + 1,
             'ID Denda': d.id,
             'ID Anggota': d.anggotaId,
-            'Jenis Denda': d.jenis,
-            'Jumlah (Rp)': d.jumlah,
-            'Dibayar (Rp)': d.dibayar,
+            'Jenis Denda': d.jenisDenda,
+            'Jumlah (Rp)': d.besarDenda,
+            'Dibayar (Rp)': d.dendaDibayar,
             'Status': d.status,
-            'Tanggal': d.tanggal,
-            'Keterangan': d.keterangan,
+            'Tanggal': d.tanggalDenda,
+            'Keterangan': d.keterangan || '',
           }))
         ),
         toSheet(
@@ -849,9 +866,9 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
           dbState.kunjungan.map((k, i) => ({
             'No': i + 1,
             'ID Kunjungan': k.id,
-            'NIS / NIP': k.nisNip,
+            'NIS / NIP': k.nomorAnggota || '',
             'Nama': k.nama,
-            'Kelas / Jabatan': k.kelasJabatan,
+            'Kelas / Jabatan': k.kelas || k.asalInstansi || '',
             'Keperluan': k.keperluan,
             'Tanggal': k.tanggal,
             'Waktu Masuk': k.waktuMasuk,
@@ -861,11 +878,11 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
           'REQUEST_BUKU',
           (dbState.requestBuku || []).map((req, i) => ({
             'No': i + 1,
-            'Tanggal': req.tanggal,
-            'Nama Pemohon': req.namaPemohon,
+            'Tanggal': req.tanggal || '',
+            'Nama Pemohon': req.namaPengusul,
             'Judul Buku': req.judulBuku,
             'Pengarang': req.pengarang || '-',
-            'Kategori': req.kategori || '-',
+            'Kategori': req.kategoriUsulan || '-',
             'Status': req.status,
           }))
         ),
@@ -5106,6 +5123,11 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ dbState }) => {
             )}
           </div>
         </div>
+
+        <GoogleDriveBackupPanel
+          settings={formSettings}
+          onUpdateSettings={(partial) => setFormSettings((prev) => ({ ...prev, ...partial }))}
+        />
         </div>
         )}
 

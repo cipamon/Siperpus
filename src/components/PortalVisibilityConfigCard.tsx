@@ -31,6 +31,7 @@ const MENU_ITEMS: Array<{
   { id: 'bukutamu', label: 'Buku Tamu', desc: 'Presensi kunjungan' },
   { id: 'cekpinjam', label: 'Cek Pinjam', desc: 'Cek status pinjaman' },
   { id: 'requestbuku', label: 'Request Buku', desc: 'Form usulan buku baru' },
+  { id: 'kritiksaran', label: 'Kritik & Saran', desc: 'Rating, kritik & saran layanan' },
   { id: 'jejaring', label: 'Jejaring Perpus', desc: 'Perpus nasional & dunia' },
   { id: 'info', label: 'Informasi', desc: 'Jam buka, aturan & kontak' },
 ];
@@ -62,6 +63,7 @@ const HERO_CARDS: Array<{
   },
   { id: 'cekpinjam', label: 'Cek Pinjam', desc: 'Cek status pinjaman & jatuh tempo', accent: 'bg-cyan-500' },
   { id: 'requestbuku', label: 'Request Buku', desc: 'Form usulan buku baru', accent: 'bg-orange-500' },
+  { id: 'kritiksaran', label: 'Kritik & Saran', desc: 'Rating, kritik & saran layanan', accent: 'bg-yellow-500' },
   { id: 'info', label: 'Informasi', desc: 'Jam buka, aturan & kontak', accent: 'bg-indigo-500' },
 ];
 
@@ -118,6 +120,7 @@ export const PortalVisibilityConfigCard: React.FC<PortalVisibilityConfigCardProp
         bukutamu: true,
         cekpinjam: true,
         requestbuku: true,
+        kritiksaran: true,
         jejaring: true,
         info: true,
       },
@@ -135,6 +138,7 @@ export const PortalVisibilityConfigCard: React.FC<PortalVisibilityConfigCardProp
         karya: visible,
         cekpinjam: visible,
         requestbuku: visible,
+        kritiksaran: visible,
         info: visible,
       },
     });

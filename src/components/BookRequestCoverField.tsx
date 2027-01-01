@@ -36,7 +36,7 @@ export const BookRequestCoverField: React.FC<BookRequestCoverFieldProps> = ({
 
   const isDataUrl = value.startsWith('data:image/');
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadError('');
@@ -47,13 +47,29 @@ export const BookRequestCoverField: React.FC<BookRequestCoverFieldProps> = ({
       e.target.value = '';
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      setUploadError('Ukuran file maksimal 5 MB.');
+    if (file.size > 10 * 1024 * 1024) {
+      setUploadError('Ukuran file maksimal 10 MB.');
       e.target.value = '';
       return;
     }
 
     setIsProcessing(true);
+    try {
+      const { tryAutoUploadToDrive } = await import('../services/googleDriveStorage');
+      const driveUploaded = await tryAutoUploadToDrive({
+        file,
+        fileName: file.name,
+        mimeType: file.type,
+        category: 'Foto',
+        makePublicReadable: true,
+      });
+      if (driveUploaded?.thumbnailUrl) {
+        onChange(driveUploaded.thumbnailUrl);
+        setIsProcessing(false);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        return;
+      }
+    } catch {}
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();

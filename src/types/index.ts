@@ -222,6 +222,7 @@ export interface Peminjaman {
   catatan?: string;
   items: PeminjamanItem[];
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Pengembalian {
@@ -244,6 +245,7 @@ export interface Pengembalian {
   kondisiBuku: KondisiBuku;
   catatan?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Denda {
@@ -264,6 +266,8 @@ export interface Denda {
   petugasId: string;
   petugasNama: string;
   keterangan?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Kunjungan {
@@ -326,6 +330,32 @@ export interface RequestBuku {
   status: StatusRequestBuku;
   catatanPetugas?: string;
   ditindaklanjutiOleh?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type JenisFeedbackLayanan = 'RATING' | 'APRESIASI' | 'SARAN' | 'KRITIK';
+export type StatusFeedbackLayanan = 'BARU' | 'DITINDAKLANJUTI' | 'SELESAI';
+
+export interface FeedbackLayanan {
+  id: string; // FB-20261230-0001
+  nomorFeedback: string;
+  nama: string;
+  anonim?: boolean;
+  namaAsli?: string;
+  kelasUnitAsli?: string;
+  userIdAsli?: string;
+  kategoriPemustaka: JenisAnggota;
+  kelasUnit?: string;
+  anggotaId?: string;
+  rating: number; // 1..5
+  aspek: string;
+  jenis: JenisFeedbackLayanan;
+  pesan: string;
+  status: StatusFeedbackLayanan;
+  tanggapanPetugas?: string;
+  ditanggapiOleh?: string;
+  ditanggapiAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -664,6 +694,14 @@ export interface Settings {
   sirkulasiGasUrl?: string;
   sirkulasiGasToken?: string;
   sirkulasiGasAutoSync?: boolean;
+  // Integrasi Penyimpanan & Pencadangan Otomatis (Auto-Backup) Google Drive
+  googleDriveFolderId?: string;
+  googleDriveFolderUrl?: string;
+  googleDriveAutoBackup?: boolean;
+  googleDriveAutoOrganize?: boolean;
+  googleDriveLastSyncAt?: string;
+  googleDriveLastBackupFile?: string;
+  googleDriveLastBackupFileId?: string;
   // Pengaturan Galeri Karya Siswa & Guru (Buku/PDF + Embed Video)
   karyaAktif?: boolean;
   karyaJudul?: string;
@@ -728,6 +766,7 @@ export interface PortalMenuVisibility {
   bukutamu?: boolean;
   cekpinjam?: boolean;
   requestbuku?: boolean;
+  kritiksaran?: boolean;
   jejaring?: boolean;
   info?: boolean;
 }
@@ -741,6 +780,7 @@ export interface PortalHeroCardVisibility {
   karya?: boolean;
   cekpinjam?: boolean;
   requestbuku?: boolean;
+  kritiksaran?: boolean;
   info?: boolean;
 }
 

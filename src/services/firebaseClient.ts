@@ -44,7 +44,40 @@ function createFirestoreDb() {
 export const firestoreDb = createFirestoreDb();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.addScope('https://www.googleapis.com/auth/drive');
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Strictly in-memory OAuth access token cache for Google Drive (never stored in localStorage/sessionStorage)
+let cachedDriveAccessToken: string | null = null;
+const driveTokenListeners = new Set<(hasToken: boolean) => void>();
+
+function setCachedDriveAccessToken(token: string | null): void {
+  cachedDriveAccessToken = token;
+  driveTokenListeners.forEach((fn) => {
+    try {
+      fn(Boolean(token));
+    } catch {}
+  });
+}
+
+export function getGoogleDriveAccessToken(): string | null {
+  return cachedDriveAccessToken;
+}
+
+export function hasGoogleDriveAccessToken(): boolean {
+  return Boolean(cachedDriveAccessToken);
+}
+
+export function clearGoogleDriveAccessToken(): void {
+  setCachedDriveAccessToken(null);
+}
+
+export function subscribeGoogleDriveToken(listener: (hasToken: boolean) => void): () => void {
+  driveTokenListeners.add(listener);
+  return () => {
+    driveTokenListeners.delete(listener);
+  };
+}
 
 const QUOTA_COOLDOWN_STORAGE_KEY = 'siperpus_firestore_quota_until';
 const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
@@ -278,6 +311,10 @@ export async function signInWithGoogle(): Promise<FirebaseUser> {
   activeGoogleSignInPromise = (async () => {
     try {
       const result = await signInWithPopup(auth, googleProvider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (credential?.accessToken) {
+        setCachedDriveAccessToken(credential.accessToken);
+      }
       return result.user;
     } catch (err) {
       googleSignInCooldownUntil = Date.now() + 800;
@@ -290,13 +327,43 @@ export async function signInWithGoogle(): Promise<FirebaseUser> {
   return activeGoogleSignInPromise;
 }
 
+export async function connectGoogleDriveAccount(): Promise<{
+  user: FirebaseUser;
+  accessToken: string;
+}> {
+  if (activeGoogleSignInPromise) {
+    await activeGoogleSignInPromise.catch(() => null);
+  }
+  if (Date.now() < googleSignInCooldownUntil) {
+    throw new Error('Harap tunggu sebentar sebelum membuka jendela login Google kembali.');
+  }
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Izin akses Google Drive tidak diterima. Silakan coba lagi dan centang izin Google Drive.');
+    }
+    setCachedDriveAccessToken(credential.accessToken);
+    return { user: result.user, accessToken: credential.accessToken };
+  } catch (err) {
+    googleSignInCooldownUntil = Date.now() + 800;
+    throw normalizeGoogleAuthError(err);
+  }
+}
+
 export async function signOutGoogle(): Promise<void> {
   activeGoogleSignInPromise = null;
+  setCachedDriveAccessToken(null);
   await firebaseSignOut(auth);
 }
 
 export function subscribeFirebaseAuth(callback: (user: FirebaseUser | null) => void): Unsubscribe {
-  return onAuthStateChanged(auth, callback);
+  return onAuthStateChanged(auth, (user) => {
+    if (!user) {
+      setCachedDriveAccessToken(null);
+    }
+    callback(user);
+  });
 }
 
 /**

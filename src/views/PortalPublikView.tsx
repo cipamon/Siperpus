@@ -48,6 +48,7 @@ import {
   Home,
   Menu,
   Clapperboard,
+  Star,
 } from 'lucide-react';
 import { DatabaseState, db } from '../services/db';
 import { Buku, JenisAnggota } from '../types';
@@ -76,6 +77,9 @@ import { voiceNotifier } from '../utils/voiceNotifier';
 import { lazyNamed } from '../utils/lazyWithRetry';
 import { canEditPortalContent } from '../utils/permissions';
 import { loadSibiCatalogCached } from '../services/sibiCatalogCache';
+import { recordBookSearch } from '../utils/searchTracker';
+import { prepareSensitiveQuery, scoreSensitiveMatch } from '../utils/sensitiveSearch';
+import { resolveLoggedInIdentity } from '../utils/loggedInIdentity';
 
 // Total portal jejaring perpustakaan nasional (134) + dunia (134) + jurnal (72) tanpa memuat 153KB array saat halaman pertama dibuka
 const TOTAL_EXTERNAL_LIBRARY_PORTALS = 340;
@@ -91,6 +95,7 @@ const KaryaSiswaGuruGallery = lazyNamed(() => import('../components/KaryaSiswaGu
 const JejaringPerpustakaanView = lazyNamed(() => import('../components/JejaringPerpustakaanView'), 'JejaringPerpustakaanView');
 const InformasiKontakEditorModal = lazyNamed(() => import('../components/KontakMedsosLinks'), 'InformasiKontakEditorModal');
 const FloatingChatButton = lazyNamed(() => import('../components/FloatingChatButton'), 'FloatingChatButton');
+const RatingKritikSaranSection = lazyNamed(() => import('../components/RatingKritikSaranSection'), 'RatingKritikSaranSection');
 
 const SectionLoadingFallback: React.FC = () => (
   <div className="w-full py-16 flex flex-col items-center justify-center gap-3">
@@ -110,6 +115,7 @@ import pixarAnggotaAktifIcon from '../assets/images/pixar_anggota_aktif_17962999
 import pixarLayananDigitalIcon from '../assets/images/pixar_layanan_digital_1796301481717.jpg';
 import pixarJejaringPerpusIcon from '../assets/images/pixar_jejaring_perpus_1796403419174.jpg';
 import pixarKaryaIcon from '../assets/images/pixar_karya_siswa_guru_1798150862870.jpg';
+import pixarKritikSaranIcon from '../assets/images/pixar_kritik_saran_1798642548952.jpg';
 import {
   resolveBookKategoriId,
   resolveBookKategoriName,
@@ -142,12 +148,13 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
     peminjaman,
     anggota,
     requestBuku = [],
+    feedbackLayanan = [],
   } = dbState;
 
   // Active section in public portal
-  const [activeSection, setActiveSection] = useState<'beranda' | 'opac' | 'ruangbaca' | 'karya' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'jejaring' | 'info'>('beranda');
+  const [activeSection, setActiveSection] = useState<'beranda' | 'opac' | 'ruangbaca' | 'karya' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'kritiksaran' | 'jejaring' | 'info'>('beranda');
   const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
-  const prevSectionRef = useRef<'beranda' | 'opac' | 'ruangbaca' | 'karya' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'jejaring' | 'info'>('beranda');
+  const prevSectionRef = useRef<'beranda' | 'opac' | 'ruangbaca' | 'karya' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'kritiksaran' | 'jejaring' | 'info'>('beranda');
 
   const canEditPortal = canEditPortalContent(
     dbState.currentUser,
@@ -158,7 +165,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   const heroCardVis = settings.portalHeroCardVisibility || {};
 
   const isPortalMenuVisible = (
-    id: 'beranda' | 'opac' | 'ruangbaca' | 'karya' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'jejaring' | 'info'
+    id: 'beranda' | 'opac' | 'ruangbaca' | 'karya' | 'bukutamu' | 'cekpinjam' | 'requestbuku' | 'kritiksaran' | 'jejaring' | 'info'
   ) => {
     if (id === 'beranda') return true;
     if (id === 'ruangbaca' && settings.ruangBacaAktif === false) return false;
@@ -167,7 +174,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   };
 
   const isHeroCardVisible = (
-    id: 'opac' | 'ruangbaca' | 'anggota' | 'bukutamu' | 'jejaring' | 'karya' | 'cekpinjam' | 'requestbuku' | 'info'
+    id: 'opac' | 'ruangbaca' | 'anggota' | 'bukutamu' | 'jejaring' | 'karya' | 'cekpinjam' | 'requestbuku' | 'kritiksaran' | 'info'
   ) => {
     if (id === 'ruangbaca' && settings.ruangBacaAktif === false) return false;
     if (id === 'karya' && settings.karyaAktif === false) return false;
@@ -178,7 +185,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   };
 
   const visibleHeroCardIds = (
-    ['opac', 'ruangbaca', 'anggota', 'bukutamu', 'jejaring', 'karya', 'cekpinjam', 'requestbuku', 'info'] as const
+    ['opac', 'ruangbaca', 'anggota', 'bukutamu', 'jejaring', 'karya', 'cekpinjam', 'requestbuku', 'kritiksaran', 'info'] as const
   ).filter((id) => isHeroCardVisible(id));
 
   const heroGridColsMap: Record<number, string> = {
@@ -191,6 +198,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
     7: 'grid-cols-2 md:grid-cols-3 xl:grid-cols-4',
     8: 'grid-cols-2 md:grid-cols-4',
     9: 'grid-cols-2 md:grid-cols-3 xl:grid-cols-5',
+    10: 'grid-cols-2 md:grid-cols-3 xl:grid-cols-5',
   };
   const heroGridColsClass = heroGridColsMap[visibleHeroCardIds.length] || 'grid-cols-2 md:grid-cols-3 xl:grid-cols-6';
 
@@ -210,6 +218,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       (activeSection === 'bukutamu' && isHeroCardVisible('bukutamu')) ||
       (activeSection === 'cekpinjam' && (isHeroCardVisible('anggota') || isHeroCardVisible('cekpinjam'))) ||
       (activeSection === 'requestbuku' && isHeroCardVisible('requestbuku')) ||
+      (activeSection === 'kritiksaran' && isHeroCardVisible('kritiksaran')) ||
       (activeSection === 'info' && isHeroCardVisible('info')) ||
       (activeSection === 'jejaring' && isHeroCardVisible('jejaring')) ||
       (activeSection === 'karya' && isHeroCardVisible('karya'));
@@ -341,7 +350,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   );
 
   const sectionTransitionClass = useMemo(() => {
-    const order = ['beranda', 'opac', 'ruangbaca', 'karya', 'bukutamu', 'cekpinjam', 'requestbuku', 'jejaring', 'info'] as const;
+    const order = ['beranda', 'opac', 'ruangbaca', 'karya', 'bukutamu', 'cekpinjam', 'requestbuku', 'kritiksaran', 'jejaring', 'info'] as const;
     const prev = prevSectionRef.current;
     if (prev === activeSection) return 'catalog-enter-fade';
     const prevIdx = order.indexOf(prev);
@@ -365,8 +374,19 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   const [searchScope, setSearchScope] = useState<'buku' | 'ebook' | 'cekpinjam'>('buku');
   const [ruangBacaInitialSource, setRuangBacaInitialSource] = useState<'ALL' | 'SMA_SMK' | 'NONTEKS'>('ALL');
   const [latestTab, setLatestTab] = useState<'semua' | 'fisik' | 'ebook'>('semua');
+  const [latestShowAll, setLatestShowAll] = useState(false);
+  const [latestSearch, setLatestSearch] = useState('');
+  const [latestCategory, setLatestCategory] = useState<string>('ALL');
+  const [latestFormat, setLatestFormat] = useState<'ALL' | 'FISIK' | 'PDF' | 'EPUB' | 'MOBI'>('ALL');
+  const [latestSort, setLatestSort] = useState<'TERBARU' | 'JUDUL_ASC' | 'TAHUN_DESC'>('TERBARU');
+  const [latestPage, setLatestPage] = useState(1);
+  const LATEST_GRID_PAGE_SIZE = 48;
+  const [isQuickSearchOpen, setIsQuickSearchOpen] = useState(false);
+  const [quickSearchTab, setQuickSearchTab] = useState<'all' | 'opac' | 'ebook'>('all');
+  const [quickSearchCategory, setQuickSearchCategory] = useState<string>('ALL');
   const latestShelfRef = useRef<HTMLDivElement | null>(null);
   const heroSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const heroSearchBoxRef = useRef<HTMLDivElement | null>(null);
   const opacSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [isLatestAutoPlay, setIsLatestAutoPlay] = useState<boolean>(() => {
     if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
@@ -395,7 +415,23 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   const [reqSuccessMsg, setReqSuccessMsg] = useState('');
   const [reqErrorMsg, setReqErrorMsg] = useState('');
 
+  const loggedInIdentity = useMemo(
+    () => resolveLoggedInIdentity(dbState.currentUser, anggota),
+    [dbState.currentUser, anggota]
+  );
+  const isReqIdentityLocked = Boolean(loggedInIdentity);
+
+  useEffect(() => {
+    if (!loggedInIdentity) return;
+    setReqIdentitas(loggedInIdentity.identitas);
+    setReqNamaPengusul(loggedInIdentity.nama);
+    setReqJenisPengusul(loggedInIdentity.jenisAnggota);
+    setReqKelasJabatan(loggedInIdentity.kelasUnit === '-' ? '' : loggedInIdentity.kelasUnit);
+    if (loggedInIdentity.noHp) setReqNoHp(loggedInIdentity.noHp);
+  }, [loggedInIdentity]);
+
   const handlePublicLookupIdentity = (val: string) => {
+    if (isReqIdentityLocked) return;
     setReqIdentitas(val);
     const q = val.trim().toLowerCase();
     if (!q) return;
@@ -418,11 +454,23 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
     setReqErrorMsg('');
     setReqSuccessMsg('');
     try {
-      const matchedMember = anggota.find(
-        (a) =>
-          a.nisNip.toLowerCase() === reqIdentitas.trim().toLowerCase() ||
-          a.nomorAnggota.toLowerCase() === reqIdentitas.trim().toLowerCase()
-      );
+      const effectiveIdentitas = loggedInIdentity?.identitas || reqIdentitas || '-';
+      const effectiveNama = loggedInIdentity?.nama || reqNamaPengusul;
+      const effectiveJenis = loggedInIdentity?.jenisAnggota || reqJenisPengusul;
+      const effectiveKelas = loggedInIdentity
+        ? loggedInIdentity.kelasUnit === '-'
+          ? ''
+          : loggedInIdentity.kelasUnit
+        : reqKelasJabatan;
+      const effectiveNoHp = loggedInIdentity?.noHp || reqNoHp;
+
+      const matchedMember =
+        loggedInIdentity?.matchedMember ||
+        anggota.find(
+          (a) =>
+            a.nisNip.toLowerCase() === effectiveIdentitas.trim().toLowerCase() ||
+            a.nomorAnggota.toLowerCase() === effectiveIdentitas.trim().toLowerCase()
+        );
       const resolvedKategori =
         reqKategori === REQUEST_BUKU_KATEGORI_LAINNYA
           ? reqKategoriCustom.trim() || 'Lainnya'
@@ -435,12 +483,12 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
         kategoriUsulan: resolvedKategori,
         coverUrl: reqCoverUrl,
         alasanUsulan: reqAlasan,
-        namaPengusul: reqNamaPengusul,
-        identitasPengusul: reqIdentitas || '-',
-        jenisPengusul: reqJenisPengusul,
-        kelasJabatan: reqKelasJabatan,
-        noHp: reqNoHp,
-        anggotaId: matchedMember?.id,
+        namaPengusul: effectiveNama,
+        identitasPengusul: effectiveIdentitas,
+        jenisPengusul: effectiveJenis,
+        kelasJabatan: effectiveKelas,
+        noHp: effectiveNoHp,
+        anggotaId: matchedMember?.id || loggedInIdentity?.anggotaId,
       });
       setReqJudul('');
       setReqPengarang('');
@@ -484,6 +532,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
 
   const [detailBuku, setDetailBuku] = useState<Buku | null>(null);
   const [selectedVirtualEbook, setSelectedVirtualEbook] = useState<VirtualEbookItem | null>(null);
+  const canReadVirtualEbook = Boolean(dbState.currentUser) || settings.ruangBacaWajibLogin !== true;
   const [isInfoEditorOpen, setIsInfoEditorOpen] = useState(false);
   const [syncSuccessMsg, setSyncSuccessMsg] = useState('');
   const [isImportingPublicCovers, setIsImportingPublicCovers] = useState(false);
@@ -492,7 +541,10 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   const [failedLatestCoverKeys, setFailedLatestCoverKeys] = useState<Record<string, true>>({});
 
   const markLatestCoverFailed = React.useCallback((itemKey: string) => {
-    setFailedLatestCoverKeys((prev) => (prev[itemKey] ? prev : { ...prev, [itemKey]: true }));
+    setFailedLatestCoverKeys((prev) => {
+      if (prev[itemKey] || Object.keys(prev).length >= 8) return prev;
+      return { ...prev, [itemKey]: true };
+    });
   }, []);
 
   // Reset failed-cover cache whenever catalog or e-book settings change (so edited/added covers show immediately)
@@ -542,6 +594,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
           book_type: b.book_type ? String(b.book_type) : undefined,
           source: b.source,
           ddc: b.ddc ? String(b.ddc) : undefined,
+          type: b.type ? String(b.type) : undefined,
         }));
       setRemoteLatestEbooks(mapped);
     };
@@ -656,7 +709,15 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       }
     }
 
-    // 2. Koleksi Sejarah Indonesia (hanya yang tidak dihapus/disembunyikan)
+    // 2. Koleksi terbaru dari server (/api/sibi/books: termasuk unggahan & folder Drive terbaru, hanya yang tidak dihapus/disembunyikan)
+    for (const rem of remoteLatestEbooks) {
+      if (rem && rem.id && !hiddenSet.has(rem.id) && !seenIds.has(rem.id)) {
+        seenIds.add(rem.id);
+        list.push(applyEbookOverrides(rem));
+      }
+    }
+
+    // 3. Preset Koleksi Sejarah Indonesia (jika belum ada di daftar server & tidak disembunyikan)
     for (const sej of PRESET_SEJARAH_INDONESIA) {
       if (sej && sej.id && !hiddenSet.has(sej.id) && !seenIds.has(sej.id)) {
         seenIds.add(sej.id);
@@ -685,14 +746,6 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       }
     }
 
-    // 3. Koleksi terbaru dari server (/api/sibi/books: hanya yang tidak dihapus/disembunyikan)
-    for (const rem of remoteLatestEbooks) {
-      if (rem && rem.id && !hiddenSet.has(rem.id) && !seenIds.has(rem.id)) {
-        seenIds.add(rem.id);
-        list.push(applyEbookOverrides(rem));
-      }
-    }
-
     // 4. Preset Ebook Sunnah (jika masih aktif & tidak disembunyikan)
     for (const oldItem of olderCustomList) {
       list.push(oldItem);
@@ -707,9 +760,14 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
     remoteLatestEbooks,
   ]);
 
-  // Curated latest books for the "Koleksi Terbaru" horizontal showcase:
+  // Reset pagination when user changes tab, search, or dropdown filters inside "Koleksi Terbaru"
+  useEffect(() => {
+    setLatestPage(1);
+  }, [latestTab, latestSearch, latestCategory, latestFormat, latestSort]);
+
+  // Complete latest collections + curated carousel pool for "Sorotan Pustaka - Koleksi Terbaru":
   // Always synced with live additions, edits, cover updates, and deletions across physical & virtual catalogs
-  const latestShowcaseItems = useMemo(() => {
+  const { latestShowcaseItems, allLatestFisik, allLatestEbook, allLatestMerged } = useMemo(() => {
     const normalizeTitleKey = (raw: string) =>
       (raw || '')
         .toLowerCase()
@@ -738,7 +796,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       0
     );
 
-    const physicalItems: Array<{
+    type LatestPhysicalEntry = {
       kind: 'fisik';
       id: string;
       title: string;
@@ -748,46 +806,8 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       coverUrl: string;
       isbn?: string;
       book: Buku;
-    }> = [];
-    const seenPhysicalIds = new Set<string>();
-    const seenPhysicalTitles = new Set<string>();
-    const seenPhysicalCovers = new Set<string>();
-
-    for (const book of sortedPhysical) {
-      if (physicalItems.length >= 20) break;
-      const itemKey = `fisik-${book.id}`;
-      if (failedLatestCoverKeys[itemKey]) continue;
-
-      const bookCreatedMs = new Date(book.createdAt || 0).getTime();
-      const isFreshAddition = newestCreatedAtMs > 0 && newestCreatedAtMs - bookCreatedMs < 86_400_000;
-      const hasCover = hasDisplayableBookCover(book.coverUrl, book.judul, book.isbn);
-      // Always include newly added books even before cover is uploaded; prefer real covers for older bulk records
-      if (!hasCover && !isFreshAddition) continue;
-
-      const titleKey = normalizeTitleKey(book.judul);
-      const coverKey = normalizeUrlKey(book.coverUrl);
-      if (seenPhysicalIds.has(book.id)) continue;
-      if (titleKey && seenPhysicalTitles.has(titleKey)) continue;
-      if (coverKey && seenPhysicalCovers.has(coverKey)) continue;
-
-      seenPhysicalIds.add(book.id);
-      if (titleKey) seenPhysicalTitles.add(titleKey);
-      if (coverKey) seenPhysicalCovers.add(coverKey);
-
-      physicalItems.push({
-        kind: 'fisik',
-        id: book.id,
-        title: book.judul,
-        author: pengarang.find((p) => p.id === book.pengarangId)?.nama || 'Penulis SMASA',
-        category: resolveBookKategoriName(book, kategori),
-        year: String(book.tahunTerbit || 2024),
-        coverUrl: book.coverUrl || '',
-        isbn: book.isbn,
-        book,
-      });
-    }
-
-    const ebookItems: Array<{
+    };
+    type LatestEbookEntry = {
       kind: 'ebook';
       id: string;
       title: string;
@@ -796,32 +816,62 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       year: string;
       coverUrl: string;
       ebook: VirtualEbookItem;
-    }> = [];
-    const seenEbookIds = new Set<string>();
-    const seenEbookTitles = new Set<string>();
-    const seenEbookCovers = new Set<string>();
-    const seenEbookAttachments = new Set<string>();
+    };
+    type LatestEntry = LatestPhysicalEntry | LatestEbookEntry;
+
+    const pengarangMap = new Map<string, string>();
+    for (const p of pengarang) {
+      if (p?.id) pengarangMap.set(p.id, p.nama);
+    }
+
+    const fullFisik: LatestPhysicalEntry[] = [];
+    const carouselPhysical: LatestPhysicalEntry[] = [];
+    const seenCarouselPhysTitles = new Set<string>();
+    const seenCarouselPhysCovers = new Set<string>();
+
+    const SHOWCASE_LIMIT = 24;
+
+    for (const book of sortedPhysical) {
+      const entry: LatestPhysicalEntry = {
+        kind: 'fisik',
+        id: book.id,
+        title: book.judul,
+        author: pengarangMap.get(book.pengarangId) || 'Penulis SMASA',
+        category: resolveBookKategoriName(book, kategori),
+        year: String(book.tahunTerbit || 2024),
+        coverUrl: book.coverUrl || '',
+        isbn: book.isbn,
+        book,
+      };
+      fullFisik.push(entry);
+
+      if (carouselPhysical.length < SHOWCASE_LIMIT) {
+        const itemKey = `fisik-${book.id}`;
+        if (!failedLatestCoverKeys[itemKey]) {
+          const bookCreatedMs = new Date(book.createdAt || 0).getTime();
+          const isFreshAddition = newestCreatedAtMs > 0 && newestCreatedAtMs - bookCreatedMs < 86_400_000;
+          const hasCover = hasDisplayableBookCover(book.coverUrl, book.judul, book.isbn);
+          if (hasCover || isFreshAddition) {
+            const titleKey = normalizeTitleKey(book.judul);
+            const coverKey = normalizeUrlKey(book.coverUrl);
+            if ((!titleKey || !seenCarouselPhysTitles.has(titleKey)) && (!coverKey || !seenCarouselPhysCovers.has(coverKey))) {
+              if (titleKey) seenCarouselPhysTitles.add(titleKey);
+              if (coverKey) seenCarouselPhysCovers.add(coverKey);
+              carouselPhysical.push(entry);
+            }
+          }
+        }
+      }
+    }
+
+    const fullEbook: LatestEbookEntry[] = [];
+    const carouselEbooks: LatestEbookEntry[] = [];
+    const seenCarouselEbTitles = new Set<string>();
+    const seenCarouselEbCovers = new Set<string>();
+    const seenCarouselEbAttachments = new Set<string>();
 
     for (const ebook of virtualEbooksForShelf) {
-      if (ebookItems.length >= 20) break;
-      const itemKey = `ebook-${ebook.id}`;
-      if (failedLatestCoverKeys[itemKey]) continue;
-      if (!hasDisplayableBookCover(ebook.image, ebook.title)) continue;
-
-      const titleKey = normalizeTitleKey(ebook.title);
-      const coverKey = normalizeUrlKey(ebook.image);
-      const attachKey = normalizeUrlKey(ebook.attachment || ebook.sourceUrl);
-      if (seenEbookIds.has(ebook.id)) continue;
-      if (titleKey && seenEbookTitles.has(titleKey)) continue;
-      if (coverKey && seenEbookCovers.has(coverKey)) continue;
-      if (attachKey && seenEbookAttachments.has(attachKey)) continue;
-
-      seenEbookIds.add(ebook.id);
-      if (titleKey) seenEbookTitles.add(titleKey);
-      if (coverKey) seenEbookCovers.add(coverKey);
-      if (attachKey) seenEbookAttachments.add(attachKey);
-
-      ebookItems.push({
+      const entry: LatestEbookEntry = {
         kind: 'ebook',
         id: ebook.id,
         title: ebook.title,
@@ -830,35 +880,155 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
         year: String(ebook.published_year || '2025'),
         coverUrl: ebook.image || '',
         ebook,
-      });
+      };
+      fullEbook.push(entry);
+
+      if (carouselEbooks.length < SHOWCASE_LIMIT) {
+        const itemKey = `ebook-${ebook.id}`;
+        if (!failedLatestCoverKeys[itemKey] && hasDisplayableBookCover(ebook.image, ebook.title)) {
+          const titleKey = normalizeTitleKey(ebook.title);
+          const coverKey = normalizeUrlKey(ebook.image);
+          const attachKey = normalizeUrlKey(ebook.attachment || ebook.sourceUrl);
+          if (
+            (!titleKey || !seenCarouselEbTitles.has(titleKey)) &&
+            (!coverKey || !seenCarouselEbCovers.has(coverKey)) &&
+            (!attachKey || !seenCarouselEbAttachments.has(attachKey))
+          ) {
+            if (titleKey) seenCarouselEbTitles.add(titleKey);
+            if (coverKey) seenCarouselEbCovers.add(coverKey);
+            if (attachKey) seenCarouselEbAttachments.add(attachKey);
+            carouselEbooks.push(entry);
+          }
+        }
+      }
     }
 
-    if (latestTab === 'fisik') return physicalItems.slice(0, 18);
-    if (latestTab === 'ebook') return ebookItems.slice(0, 18);
+    // Interleave all physical & digital entries so "Semua" starts with the newest mix from both catalogs
+    const fullMerged: LatestEntry[] = [];
+    const firstPhys = fullFisik.slice(0, 60);
+    const firstEb = fullEbook.slice(0, 60);
+    const mixMax = Math.max(firstPhys.length, firstEb.length);
+    for (let i = 0; i < mixMax; i++) {
+      if (firstEb[i]) fullMerged.push(firstEb[i]);
+      if (firstPhys[i]) fullMerged.push(firstPhys[i]);
+    }
+    for (let i = 60; i < fullFisik.length; i++) fullMerged.push(fullFisik[i]);
+    for (let i = 60; i < fullEbook.length; i++) fullMerged.push(fullEbook[i]);
 
-    // Interleave digital terbaru & fisik terbaru tanpa duplikasi judul maupun cover di antara keduanya
-    const merged: Array<(typeof physicalItems)[number] | (typeof ebookItems)[number]> = [];
-    const seenCombinedTitles = new Set<string>();
-    const seenCombinedCovers = new Set<string>();
+    let showcase: LatestEntry[];
+    if (latestTab === 'fisik') {
+      showcase = carouselPhysical;
+    } else if (latestTab === 'ebook') {
+      showcase = carouselEbooks;
+    } else {
+      const merged: LatestEntry[] = [];
+      const seenCombinedTitles = new Set<string>();
+      const seenCombinedCovers = new Set<string>();
+      const tryPushUnique = (item?: LatestEntry) => {
+        if (!item || merged.length >= SHOWCASE_LIMIT) return;
+        const titleKey = normalizeTitleKey(item.title);
+        const coverKey = normalizeUrlKey(item.coverUrl);
+        if (titleKey && seenCombinedTitles.has(titleKey)) return;
+        if (coverKey && seenCombinedCovers.has(coverKey)) return;
+        if (titleKey) seenCombinedTitles.add(titleKey);
+        if (coverKey) seenCombinedCovers.add(coverKey);
+        merged.push(item);
+      };
+      const maxLen = Math.max(carouselPhysical.length, carouselEbooks.length);
+      for (let i = 0; i < maxLen && merged.length < SHOWCASE_LIMIT; i++) {
+        tryPushUnique(carouselEbooks[i]);
+        tryPushUnique(carouselPhysical[i]);
+      }
+      showcase = merged;
+    }
 
-    const tryPushUnique = (item?: (typeof physicalItems)[number] | (typeof ebookItems)[number]) => {
-      if (!item || merged.length >= 18) return;
-      const titleKey = normalizeTitleKey(item.title);
-      const coverKey = normalizeUrlKey(item.coverUrl);
-      if (titleKey && seenCombinedTitles.has(titleKey)) return;
-      if (coverKey && seenCombinedCovers.has(coverKey)) return;
-      if (titleKey) seenCombinedTitles.add(titleKey);
-      if (coverKey) seenCombinedCovers.add(coverKey);
-      merged.push(item);
+    return {
+      latestShowcaseItems: showcase,
+      allLatestFisik: fullFisik,
+      allLatestEbook: fullEbook,
+      allLatestMerged: fullMerged,
     };
-
-    const maxLen = Math.max(physicalItems.length, ebookItems.length);
-    for (let i = 0; i < maxLen && merged.length < 18; i++) {
-      tryPushUnique(ebookItems[i]);
-      tryPushUnique(physicalItems[i]);
-    }
-    return merged;
   }, [buku, pengarang, kategori, virtualEbooksForShelf, latestTab, failedLatestCoverKeys]);
+
+  const activeAllLatestList = useMemo(() => {
+    if (latestTab === 'fisik') return allLatestFisik;
+    if (latestTab === 'ebook') return allLatestEbook;
+    return allLatestMerged;
+  }, [latestTab, allLatestFisik, allLatestEbook, allLatestMerged]);
+
+  const latestCategoryOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of activeAllLatestList) {
+      const cat = (item.category || '').trim() || 'Umum';
+      counts.set(cat, (counts.get(cat) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'id-ID'));
+  }, [activeAllLatestList]);
+
+  useEffect(() => {
+    if (latestCategory !== 'ALL' && !latestCategoryOptions.some((o) => o.name === latestCategory)) {
+      setLatestCategory('ALL');
+    }
+  }, [latestCategory, latestCategoryOptions]);
+
+  const latestGridFilteredItems = useMemo(() => {
+    if (!latestShowAll) return [];
+    const prepared = prepareSensitiveQuery(latestSearch);
+    const hasQ = Boolean(prepared && prepared.tokens.length > 0);
+    const allowFuzzy = Boolean(prepared && prepared.tokens.some((t) => t.length >= 4));
+
+    const matched: { item: (typeof activeAllLatestList)[number]; score: number }[] = [];
+    for (let i = 0; i < activeAllLatestList.length; i++) {
+      const item = activeAllLatestList[i];
+      if (latestCategory !== 'ALL' && (item.category || '').trim() !== latestCategory) continue;
+      if (latestFormat !== 'ALL') {
+        if (latestFormat === 'FISIK') {
+          if (item.kind !== 'fisik') continue;
+        } else {
+          if (item.kind !== 'ebook') continue;
+          const ebType = String(item.ebook.type || 'pdf').toUpperCase();
+          if (ebType !== latestFormat) continue;
+        }
+      }
+      if (!hasQ || !prepared) {
+        matched.push({ item, score: 0 });
+        continue;
+      }
+      const isbnStr = item.kind === 'fisik' ? item.isbn || '' : item.ebook.isbn || '';
+      const ddcStr = item.kind === 'fisik' ? item.book.klasifikasiDdc || '' : item.ebook.ddc || '';
+      const subjStr = item.kind === 'ebook' ? item.ebook.subject || '' : '';
+      const pubStr = item.kind === 'ebook' ? item.ebook.publisher || '' : '';
+      const secondary = `${item.author} ${item.category} ${subjStr} ${pubStr} ${item.year} ${isbnStr} ${ddcStr}`;
+      const score = scoreSensitiveMatch(prepared, item.title, secondary, allowFuzzy);
+      if (score > 0) matched.push({ item, score });
+    }
+
+    if (hasQ) {
+      matched.sort((a, b) => b.score - a.score);
+    } else if (latestSort === 'JUDUL_ASC') {
+      matched.sort((a, b) => a.item.title.localeCompare(b.item.title, 'id-ID'));
+    } else if (latestSort === 'TAHUN_DESC') {
+      matched.sort((a, b) => (Number(b.item.year) || 0) - (Number(a.item.year) || 0));
+    }
+
+    return matched.map((m) => m.item);
+  }, [latestShowAll, latestSearch, latestCategory, latestFormat, latestSort, activeAllLatestList]);
+
+  const hasActiveLatestFilters =
+    latestSearch.trim().length > 0 ||
+    latestCategory !== 'ALL' ||
+    latestFormat !== 'ALL' ||
+    latestSort !== 'TERBARU';
+
+  const latestGridTotalPages = Math.max(1, Math.ceil(latestGridFilteredItems.length / LATEST_GRID_PAGE_SIZE));
+  const safeLatestPage = Math.min(Math.max(1, latestPage), latestGridTotalPages);
+  const latestGridStartIdx = (safeLatestPage - 1) * LATEST_GRID_PAGE_SIZE;
+  const latestGridPageItems = latestGridFilteredItems.slice(
+    latestGridStartIdx,
+    latestGridStartIdx + LATEST_GRID_PAGE_SIZE
+  );
 
   // Clamp/reset horizontal scroll offset when items are added or removed so the showcase never drifts
   useEffect(() => {
@@ -877,10 +1047,11 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
     return [...latestShowcaseItems, ...latestShowcaseItems];
   }, [latestShowcaseItems, useSeamlessLatestLoop]);
 
-  // Smooth continuous auto-scroll for "Koleksi Terbaru" (pauses on hover, touch, focus, modal, or tab switch)
+  // Smooth continuous auto-scroll for "Koleksi Terbaru" (pauses on hover, touch, focus, modal, grid mode, or tab switch)
   useEffect(() => {
     if (
       activeSection !== 'beranda' ||
+      latestShowAll ||
       !isLatestAutoPlay ||
       isLatestShelfPaused ||
       Boolean(detailBuku) ||
@@ -932,6 +1103,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [
     activeSection,
+    latestShowAll,
     isLatestAutoPlay,
     isLatestShelfPaused,
     detailBuku,
@@ -1061,10 +1233,39 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   const todayStr = new Date().toISOString().split('T')[0];
   const visitorsToday = kunjungan.filter((k) => k.tanggal === todayStr).length;
 
+  // Close hero quick search dropdown on outside click / Escape
+  useEffect(() => {
+    if (!isQuickSearchOpen) return;
+    const onMouseDown = (ev: MouseEvent) => {
+      if (heroSearchBoxRef.current && !heroSearchBoxRef.current.contains(ev.target as Node)) {
+        setIsQuickSearchOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setIsQuickSearchOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isQuickSearchOpen]);
+
   // Handlers for filters that reset pagination
-  const handleSearchChange = (val: string) => {
+  const handleSearchChange = (val: string, fromHero = false) => {
     setSearchQuery(val);
     setCurrentPage(1);
+    if (fromHero) {
+      if (searchScope !== 'cekpinjam') {
+        setIsQuickSearchOpen(val.trim().length > 0);
+      } else {
+        setIsQuickSearchOpen(false);
+      }
+      return;
+    }
     if (searchScope === 'buku' && val.trim()) {
       setActiveSection('opac');
     } else if (activeSection !== 'opac' && activeSection !== 'ruangbaca' && activeSection !== 'beranda') {
@@ -1086,6 +1287,43 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
     setFilterOnlyAvailable((prev) => !prev);
     setCurrentPage(1);
   };
+
+  const hasActiveOpacFilters =
+    searchQuery.trim() !== '' ||
+    selectedKategori !== 'ALL' ||
+    selectedDdc !== 'ALL' ||
+    filterOnlyAvailable ||
+    filterOnlyRealCovers ||
+    sortBy !== 'populer';
+
+  const resetAllOpacFilters = () => {
+    setSearchQuery('');
+    setSelectedKategori('ALL');
+    setSelectedDdc('ALL');
+    setFilterOnlyAvailable(false);
+    setFilterOnlyRealCovers(false);
+    setSortBy('populer');
+    setCurrentPage(1);
+  };
+
+  const opacCategoryOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (let i = 0; i < buku.length; i++) {
+      const catId = resolveBookKategoriId(buku[i], kategori);
+      counts.set(catId, (counts.get(catId) || 0) + 1);
+    }
+    const seen = new Set<string>();
+    const options: Array<{ id: string; nama: string; count: number }> = [];
+    for (const k of kategori) {
+      if (seen.has(k.id)) continue;
+      seen.add(k.id);
+      const count = counts.get(k.id) || 0;
+      if (count > 0) {
+        options.push({ id: k.id, nama: k.nama, count });
+      }
+    }
+    return options;
+  }, [buku, kategori]);
 
   // Hitung skor popularitas buku (berdasarkan jumlah peminjaman + jumlah eksemplar koleksi)
   const bookPopularityMap = useMemo(() => {
@@ -1114,78 +1352,179 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
     return scores;
   }, [buku, peminjaman, eksemplar]);
 
-  // Filter & Urutkan Katalog OPAC
-  const filteredBooks = buku
-    .filter((b) => {
-      // 1. Kategori filter
-      const bookKatId = resolveBookKategoriId(b, kategori);
-      if (selectedKategori !== 'ALL' && bookKatId !== selectedKategori) return false;
+  // Lookup maps for fast sensitive search
+  const pengarangNameMap = useMemo(() => {
+    const m = new Map<string, string>();
+    pengarang.forEach((p) => m.set(p.id, p.nama));
+    return m;
+  }, [pengarang]);
 
-      // 2. DDC filter
-      if (selectedDdc !== 'ALL') {
-        const firstDigit = (b.klasifikasiDdc || '').charAt(0);
-        if (firstDigit !== selectedDdc) return false;
-      }
+  const penerbitNameMap = useMemo(() => {
+    const m = new Map<string, string>();
+    penerbit.forEach((p) => m.set(p.id, p.nama));
+    return m;
+  }, [penerbit]);
 
-      // 3. Availability filter
-      if (filterOnlyAvailable) {
-        const availCount = eksemplar.filter((e) => e.bukuId === b.id && e.status === 'TERSEDIA').length;
-        if (availCount === 0) return false;
-      }
+  const preparedSearchQuery = useMemo(() => prepareSensitiveQuery(searchQuery), [searchQuery]);
 
-      // 4. Real cover only filter (non-drive, non-dummy)
-      if (filterOnlyRealCovers && !hasRealBookCover(b.coverUrl)) {
+  // Filter & Urutkan Katalog OPAC (Sensitive & Relevance-Scored)
+  const { filteredBooks, opacSearchScores } = useMemo(() => {
+    const scores = new Map<string, number>();
+    const list = buku
+      .filter((b) => {
+        // 1. Kategori filter
+        const bookKatId = resolveBookKategoriId(b, kategori);
+        if (selectedKategori !== 'ALL' && bookKatId !== selectedKategori) return false;
+
+        // 2. DDC filter
+        if (selectedDdc !== 'ALL') {
+          const firstDigit = (b.klasifikasiDdc || '').charAt(0);
+          if (firstDigit !== selectedDdc) return false;
+        }
+
+        // 3. Availability filter
+        if (filterOnlyAvailable) {
+          const availCount = eksemplar.filter((e) => e.bukuId === b.id && e.status === 'TERSEDIA').length;
+          if (availCount === 0) return false;
+        }
+
+        // 4. Real cover only filter (non-drive, non-dummy)
+        if (filterOnlyRealCovers && !hasRealBookCover(b.coverUrl)) {
+          return false;
+        }
+
+        // 5. Sensitive search query (multi-word, order-independent, Roman/digit, typo-tolerant)
+        if (!preparedSearchQuery) return true;
+        const author = pengarangNameMap.get(b.pengarangId) || '';
+        const publisher = penerbitNameMap.get(b.penerbitId) || '';
+        const katName = resolveBookKategoriName(b, kategori);
+        const primary = `${b.judul || ''} ${b.subjudul || ''}`;
+        const secondary = `${author} ${publisher} ${b.isbn || ''} ${b.klasifikasiDdc || ''} ${katName} ${b.tahunTerbit || ''} ${b.bahasa || ''}`;
+        const s = scoreSensitiveMatch(preparedSearchQuery, primary, secondary, true);
+        if (s > 0) {
+          scores.set(b.id, s);
+          return true;
+        }
         return false;
-      }
+      })
+      .sort((a, b) => {
+        if (preparedSearchQuery) {
+          const sDiff = (scores.get(b.id) || 0) - (scores.get(a.id) || 0);
+          if (sDiff !== 0) return sDiff;
+        }
 
-      // 5. Search query
-      if (!searchQuery.trim()) return true;
-      const q = searchQuery.toLowerCase();
-      const author = pengarang.find((p) => p.id === b.pengarangId)?.nama.toLowerCase() || '';
-      const publisher = penerbit.find((p) => p.id === b.penerbitId)?.nama.toLowerCase() || '';
-      return (
-        b.judul.toLowerCase().includes(q) ||
-        (b.subjudul && b.subjudul.toLowerCase().includes(q)) ||
-        b.isbn.toLowerCase().includes(q) ||
-        author.includes(q) ||
-        publisher.includes(q)
-      );
-    })
-    .sort((a, b) => {
-      if (sortBy === 'judul') {
-        return a.judul.localeCompare(b.judul);
-      }
+        if (sortBy === 'judul') {
+          return a.judul.localeCompare(b.judul);
+        }
 
-      // Prioritas 1: Buku yang memiliki foto sampul asli selalu tampil paling depan
-      const hasCoverA = hasRealBookCover(a.coverUrl) ? 1 : 0;
-      const hasCoverB = hasRealBookCover(b.coverUrl) ? 1 : 0;
-      if (hasCoverA !== hasCoverB) {
-        return hasCoverB - hasCoverA;
-      }
+        // Prioritas 1: Buku yang memiliki foto sampul asli selalu tampil paling depan
+        const hasCoverA = hasRealBookCover(a.coverUrl) ? 1 : 0;
+        const hasCoverB = hasRealBookCover(b.coverUrl) ? 1 : 0;
+        if (hasCoverA !== hasCoverB) {
+          return hasCoverB - hasCoverA;
+        }
 
-      if (sortBy === 'tersedia') {
-        const availA = eksemplar.filter((e) => e.bukuId === a.id && e.status === 'TERSEDIA').length;
-        const availB = eksemplar.filter((e) => e.bukuId === b.id && e.status === 'TERSEDIA').length;
-        if (availA !== availB) return availB - availA;
-      }
+        if (sortBy === 'tersedia') {
+          const availA = eksemplar.filter((e) => e.bukuId === a.id && e.status === 'TERSEDIA').length;
+          const availB = eksemplar.filter((e) => e.bukuId === b.id && e.status === 'TERSEDIA').length;
+          if (availA !== availB) return availB - availA;
+        }
 
-      if (sortBy === 'terbaru') {
+        if (sortBy === 'terbaru') {
+          const timeDiff = new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+          if (timeDiff !== 0) return timeDiff;
+          const yearDiff = (Number(b.tahunTerbit) || 0) - (Number(a.tahunTerbit) || 0);
+          if (yearDiff !== 0) return yearDiff;
+        }
+
+        // Prioritas 2: Buku populer (sering dipinjam / koleksi eksemplar terbanyak) di atas yang biasa / tanpa foto
+        const popDiff = (bookPopularityMap[b.id] || 0) - (bookPopularityMap[a.id] || 0);
+        if (popDiff !== 0) return popDiff;
+
+        // Prioritas 3: Terbaru ditambahkan & tahun terbit terbaru
         const timeDiff = new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
         if (timeDiff !== 0) return timeDiff;
-        const yearDiff = (Number(b.tahunTerbit) || 0) - (Number(a.tahunTerbit) || 0);
-        if (yearDiff !== 0) return yearDiff;
+
+        return (Number(b.tahunTerbit) || 0) - (Number(a.tahunTerbit) || 0);
+      });
+    return { filteredBooks: list, opacSearchScores: scores };
+  }, [buku, kategori, selectedKategori, selectedDdc, filterOnlyAvailable, filterOnlyRealCovers, eksemplar, preparedSearchQuery, pengarangNameMap, penerbitNameMap, sortBy, bookPopularityMap]);
+
+  // Unified Instant Sensitive Search across BOTH OPAC Physical Books & Virtual Reading Room E-Books
+  const quickSearchCategoryOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (let i = 0; i < buku.length; i++) {
+      const k = resolveBookKategoriName(buku[i], kategori).trim() || 'Umum';
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    for (let i = 0; i < virtualEbooksForShelf.length; i++) {
+      const k = (virtualEbooksForShelf[i].category || '').trim() || 'Umum';
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'id-ID'));
+  }, [buku, kategori, virtualEbooksForShelf]);
+
+  const quickSearchResults = useMemo(() => {
+    const qTrim = searchQuery.trim();
+    const hasCat = quickSearchCategory !== 'ALL';
+    if ((!preparedSearchQuery || qTrim.length < 2) && !hasCat) {
+      return { opac: [] as Buku[], opacTotal: 0, ebooks: [] as VirtualEbookItem[], ebookTotal: 0 };
+    }
+    if (searchScope === 'cekpinjam') {
+      return { opac: [] as Buku[], opacTotal: 0, ebooks: [] as VirtualEbookItem[], ebookTotal: 0 };
+    }
+    const useQuery = Boolean(preparedSearchQuery && qTrim.length >= 2);
+    const allowFuzzy = useQuery && preparedSearchQuery!.tokens.some((t) => t.length >= 4);
+
+    // 1. OPAC physical books
+    const opacScored: { item: Buku; score: number }[] = [];
+    for (let i = 0; i < buku.length; i++) {
+      const b = buku[i];
+      const katName = resolveBookKategoriName(b, kategori);
+      if (hasCat && katName.trim() !== quickSearchCategory) continue;
+      if (!useQuery || !preparedSearchQuery) {
+        opacScored.push({ item: b, score: 1 });
+        continue;
       }
+      let s = opacSearchScores.get(b.id) || 0;
+      if (s === 0 && (selectedKategori !== 'ALL' || selectedDdc !== 'ALL' || filterOnlyAvailable || filterOnlyRealCovers || hasCat)) {
+        const author = pengarangNameMap.get(b.pengarangId) || '';
+        const publisher = penerbitNameMap.get(b.penerbitId) || '';
+        s = scoreSensitiveMatch(
+          preparedSearchQuery,
+          `${b.judul || ''} ${b.subjudul || ''}`,
+          `${author} ${publisher} ${b.isbn || ''} ${b.klasifikasiDdc || ''} ${katName} ${b.tahunTerbit || ''}`,
+          allowFuzzy
+        );
+      }
+      if (s > 0) opacScored.push({ item: b, score: s });
+    }
+    opacScored.sort((a, b) => b.score - a.score);
 
-      // Prioritas 2: Buku populer (sering dipinjam / koleksi eksemplar terbanyak) di atas yang biasa / tanpa foto
-      const popDiff = (bookPopularityMap[b.id] || 0) - (bookPopularityMap[a.id] || 0);
-      if (popDiff !== 0) return popDiff;
+    // 2. Virtual Reading Room E-Books
+    const ebookScored: { item: VirtualEbookItem; score: number }[] = [];
+    for (let i = 0; i < virtualEbooksForShelf.length; i++) {
+      const eb = virtualEbooksForShelf[i];
+      if (hasCat && (eb.category || '').trim() !== quickSearchCategory) continue;
+      if (!useQuery || !preparedSearchQuery) {
+        ebookScored.push({ item: eb, score: 1 });
+        continue;
+      }
+      const secondary = `${eb.writer || ''} ${eb.publisher || ''} ${eb.category || ''} ${eb.subject || ''} ${eb.isbn || ''} ${eb.ddc || ''} ${eb.class || ''} ${eb.level || ''} ${eb.published_year || ''}`;
+      const s = scoreSensitiveMatch(preparedSearchQuery, eb.title || '', secondary, allowFuzzy);
+      if (s > 0) ebookScored.push({ item: eb, score: s });
+    }
+    ebookScored.sort((a, b) => b.score - a.score);
 
-      // Prioritas 3: Terbaru ditambahkan & tahun terbit terbaru
-      const timeDiff = new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
-      if (timeDiff !== 0) return timeDiff;
-
-      return (Number(b.tahunTerbit) || 0) - (Number(a.tahunTerbit) || 0);
-    });
+    return {
+      opac: opacScored.slice(0, 6).map((x) => x.item),
+      opacTotal: opacScored.length,
+      ebooks: ebookScored.slice(0, 6).map((x) => x.item),
+      ebookTotal: ebookScored.length,
+    };
+  }, [preparedSearchQuery, searchQuery, searchScope, quickSearchCategory, buku, opacSearchScores, selectedKategori, selectedDdc, filterOnlyAvailable, filterOnlyRealCovers, pengarangNameMap, penerbitNameMap, kategori, virtualEbooksForShelf]);
 
   // Pagination calculation
   const totalPages = Math.max(1, Math.ceil(filteredBooks.length / ITEMS_PER_PAGE));
@@ -1193,6 +1532,20 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
   const startIndex = (validCurrentPage - 1) * ITEMS_PER_PAGE;
   const endIndex = Math.min(startIndex + ITEMS_PER_PAGE, filteredBooks.length);
   const paginatedBooks = filteredBooks.slice(startIndex, endIndex);
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 3) return;
+    const t = setTimeout(() => {
+      recordBookSearch({
+        query: q,
+        source: 'OPAC',
+        resultCount: filteredBooks.length,
+        readerName: dbState.currentUser?.nama,
+      });
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [searchQuery, filteredBooks.length, dbState.currentUser?.nama]);
 
   const handlePageChange = (page: number) => {
     if (page < 1 || page > totalPages) return;
@@ -1409,6 +1762,22 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 Request Buku
               </button>
             )}
+            {isPortalMenuVisible('kritiksaran') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSection('kritiksaran');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`px-2.5 xl:px-3.5 py-1.5 rounded-full text-[11px] xl:text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeSection === 'kritiksaran'
+                    ? 'bg-[#2563EB] text-white font-bold shadow-sm shadow-blue-950/30'
+                    : 'text-blue-50/90 hover:text-white hover:bg-white/12'
+                }`}
+              >
+                Kritik &amp; Saran
+              </button>
+            )}
             {isPortalMenuVisible('jejaring') && (
               <button
                 type="button"
@@ -1615,7 +1984,8 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               : [];
 
             return (
-          <div className="relative w-full min-h-[clamp(260px,50dvh,455px)] overflow-hidden bg-[#092C74]">
+          <div className="relative w-full min-h-[clamp(260px,50dvh,455px)] bg-[#092C74]">
+            <div className="pointer-events-none absolute inset-0 overflow-hidden z-0">
             {/* Right-anchored Customizable Hero Photography */}
             {resolvedHeroBgSrc && (
               <img
@@ -1650,9 +2020,10 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               aria-hidden="true"
               className="pointer-events-none absolute inset-x-0 bottom-0 h-24 sm:h-28 bg-gradient-to-t from-[#F5F9FF] via-[#F5F9FF]/50 to-transparent"
             />
+            </div>
 
             {/* Hero Foreground Container */}
-            <div className="portal-hero-inner relative z-10 w-full max-w-[1600px] mx-auto pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] lg:px-8 pt-6 sm:pt-8 lg:pt-10 pb-20 sm:pb-24">
+            <div className="portal-hero-inner relative z-30 w-full max-w-[1600px] mx-auto pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] lg:px-8 pt-6 sm:pt-8 lg:pt-10 pb-20 sm:pb-24">
               <div
                 className={`max-w-xl lg:max-w-[560px] space-y-3.5 sm:space-y-4 ${
                   heroFormat.align === 'center'
@@ -1745,11 +2116,15 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   )}
                 </div>
 
-                {/* Integrated Compact Quick-Search Bar */}
+                {/* Integrated Compact Quick-Search Bar with Instant Sensitive OPAC + E-Book Results */}
                 {settings.publikHeroShowSearch !== false && (
+                <div ref={heroSearchBoxRef} className="relative mt-2">
                 <form
-                  onSubmit={handleHeroSearchSubmit}
-                  className="mt-2 bg-white/95 backdrop-blur-md rounded-2xl p-1.5 shadow-[0_12px_28px_-10px_rgba(7,35,95,0.4)] border border-white flex flex-col sm:flex-row sm:items-center gap-1.5"
+                  onSubmit={(e) => {
+                    setIsQuickSearchOpen(false);
+                    handleHeroSearchSubmit(e);
+                  }}
+                  className="bg-white/95 backdrop-blur-md rounded-2xl p-1.5 shadow-[0_12px_28px_-10px_rgba(7,35,95,0.4)] border border-white flex flex-col sm:flex-row sm:items-center gap-1.5"
                 >
                   <div className="flex items-center gap-1 px-1 shrink-0">
                     {[
@@ -1760,7 +2135,12 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                       <button
                         key={scope.id}
                         type="button"
-                        onClick={() => setSearchScope(scope.id)}
+                        onClick={() => {
+                          setSearchScope(scope.id);
+                          setQuickSearchTab(scope.id === 'ebook' ? 'ebook' : scope.id === 'buku' ? 'all' : 'all');
+                          if (scope.id === 'cekpinjam') setIsQuickSearchOpen(false);
+                          else if (searchQuery.trim().length >= 2 || quickSearchCategory !== 'ALL') setIsQuickSearchOpen(true);
+                        }}
                         className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-all whitespace-nowrap cursor-pointer ${
                           searchScope === scope.id
                             ? 'bg-[#2563EB] text-white shadow-xs'
@@ -1777,25 +2157,56 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                       ref={heroSearchInputRef}
                       type="text"
                       value={searchQuery}
-                      onChange={(e) => handleSearchChange(e.target.value)}
+                      onFocus={() => {
+                        if (searchScope !== 'cekpinjam' && (searchQuery.trim().length >= 2 || quickSearchCategory !== 'ALL')) {
+                          setIsQuickSearchOpen(true);
+                        }
+                      }}
+                      onChange={(e) => handleSearchChange(e.target.value, true)}
                       placeholder={
                         searchScope === 'cekpinjam'
                           ? 'Masukkan NIS, NIP, atau Nama anggota...'
                           : searchScope === 'ebook'
-                          ? 'Cari judul e-book atau mata pelajaran...'
-                          : 'Cari judul buku, pengarang, atau ISBN...'
+                          ? 'Cari sensitif e-book, penulis, mapel, tahun...'
+                          : 'Cari cepat katalog OPAC & e-book sekaligus...'
                       }
                       className="w-full py-1 text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 bg-transparent focus:outline-none font-medium"
                     />
                     {searchQuery && (
                       <button
                         type="button"
-                        onClick={() => handleSearchChange('')}
+                        onClick={() => {
+                          handleSearchChange('', true);
+                          if (quickSearchCategory === 'ALL') setIsQuickSearchOpen(false);
+                        }}
                         className="p-1 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
                         title="Hapus kata kunci"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
+                    )}
+                    {searchScope !== 'cekpinjam' && (
+                      <select
+                        aria-label="Pilih kategori buku untuk pencarian cepat"
+                        value={quickSearchCategory}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setQuickSearchCategory(val);
+                          if (val !== 'ALL' || searchQuery.trim().length >= 2) {
+                            setIsQuickSearchOpen(true);
+                          } else {
+                            setIsQuickSearchOpen(false);
+                          }
+                        }}
+                        className="hidden md:block px-2 py-1.5 bg-slate-100/90 hover:bg-slate-200/70 border border-slate-200/80 rounded-xl text-[11px] font-semibold text-slate-700 max-w-[165px] focus:outline-none focus:ring-2 focus:ring-blue-500/30 shrink-0 cursor-pointer"
+                      >
+                        <option value="ALL">Semua Kategori</option>
+                        {quickSearchCategoryOptions.map((opt) => (
+                          <option key={opt.name} value={opt.name}>
+                            {opt.name} ({opt.count.toLocaleString('id-ID')})
+                          </option>
+                        ))}
+                      </select>
                     )}
                     <button
                       type="submit"
@@ -1805,6 +2216,195 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     </button>
                   </div>
                 </form>
+
+                {/* Instant Floating Sensitive Search Dropdown (OPAC + E-Book) */}
+                {isQuickSearchOpen && searchScope !== 'cekpinjam' && (searchQuery.trim().length >= 2 || quickSearchCategory !== 'ALL') && (
+                  <div className="absolute left-0 right-0 top-full mt-2 z-50 bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden text-left">
+                    {/* Filter Header */}
+                    <div className="px-3 py-2 bg-slate-50 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1">
+                        {[
+                          { id: 'all' as const, label: `Semua (${(quickSearchResults.opacTotal + quickSearchResults.ebookTotal).toLocaleString('id-ID')})` },
+                          { id: 'opac' as const, label: `OPAC (${quickSearchResults.opacTotal.toLocaleString('id-ID')})` },
+                          { id: 'ebook' as const, label: `E-Book (${quickSearchResults.ebookTotal.toLocaleString('id-ID')})` },
+                        ].map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setQuickSearchTab(tab.id)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                              quickSearchTab === tab.id
+                                ? 'bg-[#0B3584] text-white'
+                                : 'text-slate-600 hover:bg-slate-200/70'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
+                      <select
+                        aria-label="Filter kategori pada pencarian cepat"
+                        value={quickSearchCategory}
+                        onChange={(e) => setQuickSearchCategory(e.target.value)}
+                        className="px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-semibold text-slate-700 max-w-[220px] focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+                      >
+                        <option value="ALL">Semua Kategori</option>
+                        {quickSearchCategoryOptions.map((opt) => (
+                          <option key={opt.name} value={opt.name}>
+                            {opt.name} ({opt.count.toLocaleString('id-ID')})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Results List */}
+                    <div className="max-h-[56vh] overflow-y-auto divide-y divide-slate-100">
+                      {quickSearchResults.opacTotal === 0 && quickSearchResults.ebookTotal === 0 ? (
+                        <div className="p-5 text-center text-xs text-slate-500">
+                          {searchQuery.trim()
+                            ? <>Tidak ada hasil untuk "<strong className="text-slate-700">{searchQuery}</strong>"{quickSearchCategory !== 'ALL' ? <> pada kategori <strong className="text-slate-700">{quickSearchCategory}</strong></> : ''} di Katalog OPAC maupun E-Book.</>
+                            : <>Tidak ada koleksi pada kategori <strong className="text-slate-700">{quickSearchCategory}</strong>.</>}
+                        </div>
+                      ) : (
+                        <>
+                          {(quickSearchTab === 'all' || quickSearchTab === 'opac') && quickSearchResults.opac.length > 0 && (
+                            <div className="p-2">
+                              <div className="px-2 py-1 text-[10px] font-extrabold uppercase tracking-wider text-blue-700 flex items-center justify-between">
+                                <span>Katalog OPAC (Buku Fisik)</span>
+                                <span className="font-mono">{quickSearchResults.opacTotal}</span>
+                              </div>
+                              <div className="space-y-0.5">
+                                {quickSearchResults.opac.map((b) => {
+                                  const author = pengarangNameMap.get(b.pengarangId) || 'Penulis';
+                                  const avail = eksemplar.filter((e) => e.bukuId === b.id && e.status === 'TERSEDIA').length;
+                                  return (
+                                    <button
+                                      key={b.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setIsQuickSearchOpen(false);
+                                        setDetailBuku(b);
+                                      }}
+                                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-blue-50 text-left transition-colors cursor-pointer"
+                                    >
+                                      <div className="w-8 h-10 rounded-md overflow-hidden bg-slate-100 shrink-0 ring-1 ring-slate-200">
+                                        <BookCover
+                                          coverUrl={b.coverUrl}
+                                          isbn={b.isbn}
+                                          title={b.judul}
+                                          author={author}
+                                          category={resolveBookKategoriName(b, kategori)}
+                                          size="sm"
+                                          className="!w-full !h-full"
+                                        />
+                                      </div>
+                                      <div className="min-w-0 flex-1">
+                                        <div className="text-xs font-bold text-slate-900 truncate">{b.judul}</div>
+                                        <div className="text-[11px] text-slate-500 truncate">
+                                          {author} · DDC {b.klasifikasiDdc || '-'} · {b.tahunTerbit || '-'}
+                                        </div>
+                                      </div>
+                                      <span
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                                          avail > 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+                                        }`}
+                                      >
+                                        {avail > 0 ? `${avail} Ada` : 'Dipinjam'}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {(quickSearchTab === 'all' || quickSearchTab === 'ebook') && quickSearchResults.ebooks.length > 0 && (
+                            <div className="p-2">
+                              <div className="px-2 py-1 text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 flex items-center justify-between">
+                                <span>E-Book Ruang Baca Virtual</span>
+                                <span className="font-mono">{quickSearchResults.ebookTotal.toLocaleString('id-ID')}</span>
+                              </div>
+                              <div className="space-y-0.5">
+                                {quickSearchResults.ebooks.map((eb) => (
+                                  <button
+                                    key={eb.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setIsQuickSearchOpen(false);
+                                      setSelectedVirtualEbook(eb);
+                                    }}
+                                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-emerald-50 text-left transition-colors cursor-pointer"
+                                  >
+                                    <div className="w-8 h-10 rounded-md overflow-hidden bg-slate-100 shrink-0 ring-1 ring-slate-200 flex items-center justify-center">
+                                      <BookCover
+                                        coverUrl={eb.image}
+                                        title={eb.title}
+                                        author={eb.writer}
+                                        category={eb.category || eb.subject}
+                                        size="sm"
+                                        className="!w-full !h-full"
+                                      />
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="text-xs font-bold text-slate-900 truncate">{eb.title}</div>
+                                      <div className="text-[11px] text-slate-500 truncate">
+                                        {eb.writer || '-'} · {eb.category || eb.subject || 'E-Book'}
+                                      </div>
+                                    </div>
+                                    <span
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                                        canReadVirtualEbook
+                                          ? 'bg-emerald-100 text-emerald-700'
+                                          : 'bg-amber-100 text-amber-800'
+                                      }`}
+                                    >
+                                      {!canReadVirtualEbook && <Lock className="w-2.5 h-2.5" />}
+                                      <span>{canReadVirtualEbook ? 'Baca' : 'Login'}</span>
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+
+                    {/* Footer Quick Jump Buttons */}
+                    <div className="px-3 py-2 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsQuickSearchOpen(false);
+                          setSearchScope('buku');
+                          setActiveSection('opac');
+                          document.getElementById('main-portal-content')?.scrollIntoView({ behavior: 'smooth' });
+                        }}
+                        className="inline-flex items-center gap-1.5 font-bold text-[#0B3584] hover:underline cursor-pointer"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        <span>Semua di OPAC ({quickSearchResults.opacTotal.toLocaleString('id-ID')})</span>
+                      </button>
+                      {settings.ruangBacaAktif !== false && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsQuickSearchOpen(false);
+                            setSearchScope('ebook');
+                            setRuangBacaInitialSource('ALL');
+                            setActiveSection('ruangbaca');
+                            document.getElementById('main-portal-content')?.scrollIntoView({ behavior: 'smooth' });
+                          }}
+                          className="inline-flex items-center gap-1.5 font-bold text-emerald-700 hover:underline cursor-pointer"
+                        >
+                          <BookMarked className="w-3.5 h-3.5" />
+                          <span>Semua di Ruang Baca E-Book ({quickSearchResults.ebookTotal.toLocaleString('id-ID')})</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+                </div>
                 )}
               </div>
             </div>
@@ -2118,6 +2718,41 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 </button>
               )}
 
+              {/* Card: Rating, Kritik & Saran */}
+              {isHeroCardVisible('kritiksaran') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSection('kritiksaran');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className="bg-white/92 backdrop-blur-xl border border-white rounded-2xl p-3.5 sm:p-4 shadow-[0_14px_34px_-12px_rgba(14,52,126,0.18)] hover:shadow-[0_18px_36px_-10px_rgba(245,158,11,0.28)] hover:-translate-y-1 transition-all duration-200 flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-3.5 text-left relative cursor-pointer group"
+                >
+                  <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden bg-[#FFF8EB] ring-2 ring-white shadow-md shadow-amber-500/20 shrink-0 group-hover:scale-105 group-hover:shadow-lg transition-transform duration-200">
+                    <img
+                      src={pixarKritikSaranIcon}
+                      alt="Ikon 3D Kritik dan Saran"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="min-w-0 pr-4">
+                    <div className="text-[13px] sm:text-sm font-extrabold text-slate-900 group-hover:text-amber-700 transition-colors leading-snug">
+                      Kritik &amp; Saran
+                    </div>
+                    <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug tabular-nums">
+                      {feedbackLayanan.length > 0
+                        ? `★ ${(
+                            feedbackLayanan.reduce((acc, f) => acc + (Number(f.rating) || 0), 0) /
+                            feedbackLayanan.length
+                          ).toFixed(1)} dari ${feedbackLayanan.length.toLocaleString('id-ID')} ulasan.`
+                        : 'Beri rating, kritik & saran.'}
+                    </p>
+                  </div>
+                  <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-600 absolute bottom-3 right-3 sm:bottom-3.5 sm:right-3.5 opacity-75 group-hover:translate-x-0.5 group-hover:opacity-100 transition-all" />
+                </button>
+              )}
+
               {/* Card 9: Informasi */}
               {isHeroCardVisible('info') && (
                 <button
@@ -2164,6 +2799,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             { id: 'bukutamu' as const, label: 'Buku Tamu' },
             { id: 'cekpinjam' as const, label: 'Cek Pinjam' },
             { id: 'requestbuku' as const, label: 'Request Buku' },
+            { id: 'kritiksaran' as const, label: 'Kritik & Saran' },
             { id: 'jejaring' as const, label: 'Jejaring Perpus' },
             { id: 'info' as const, label: 'Informasi' },
           ] as const).filter((tab) => isPortalMenuVisible(tab.id)).map((tab) => (
@@ -2402,7 +3038,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   </button>
                 </div>
 
-                <div className="flex-1 grid grid-cols-2 sm:grid-cols-3 gap-3.5 sm:gap-4 auto-rows-fr">
+                <div className="flex-1 grid grid-cols-2 sm:grid-cols-3 gap-3.5 sm:gap-4">
                   <button
                     type="button"
                     onClick={() => {
@@ -2548,6 +3184,44 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                       </div>
                     </div>
                   </button>
+
+                  {(isPortalMenuVisible('kritiksaran') || isHeroCardVisible('kritiksaran')) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSection('kritiksaran');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="col-span-2 sm:col-span-3 bg-[#FFF8EB] hover:bg-[#FEF0D2] border border-amber-200/80 hover:border-amber-300 rounded-2xl p-4 sm:px-5 sm:py-4 flex items-center justify-between gap-4 text-left shadow-2xs hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 cursor-pointer group"
+                    >
+                      <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+                        <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl overflow-hidden bg-white shadow-sm ring-2 ring-white/95 shrink-0 group-hover:scale-105 group-hover:shadow-md transition-all duration-300">
+                          <img
+                            src={pixarKritikSaranIcon}
+                            alt="Ikon 3D Kritik & Saran"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-sm sm:text-base font-extrabold text-slate-900 group-hover:text-amber-700 transition-colors leading-tight">
+                            Kritik &amp; Saran
+                          </div>
+                          <div className="text-[11px] sm:text-xs text-slate-600 leading-snug">
+                            {feedbackLayanan.length > 0
+                              ? `★ ${(
+                                  feedbackLayanan.reduce((acc, f) => acc + (Number(f.rating) || 0), 0) /
+                                  feedbackLayanan.length
+                                ).toFixed(1)} dari ${feedbackLayanan.length.toLocaleString('id-ID')} ulasan pemustaka • Beri rating & masukan layanan`
+                              : 'Beri rating pelayanan, kritik & saran untuk peningkatan perpustakaan'}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="w-9 h-9 rounded-full bg-white/90 group-hover:bg-amber-500 text-amber-600 group-hover:text-white border border-amber-200/80 group-hover:border-amber-500 flex items-center justify-center shrink-0 transition-all duration-200 shadow-2xs">
+                        <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                      </div>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -2642,7 +3316,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               </div>
             </section>
 
-            {/* C. KOLEKSI TERBARU (Auto-Scrolling Real Covers Carousel) */}
+            {/* C. KOLEKSI TERBARU (Sorotan Pustaka — Karusel 60 Terbaru + Grid Semua Koleksi) */}
             <section
               aria-labelledby="koleksi-terbaru-heading"
               className="bg-white rounded-3xl border border-slate-200/70 shadow-[0_8px_28px_-12px_rgba(14,52,126,0.09)] p-5 sm:p-6 space-y-5"
@@ -2652,8 +3326,11 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   <div className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#2563EB]">
                     Sorotan Pustaka
                   </div>
-                  <h2 id="koleksi-terbaru-heading" className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight mt-0.5">
-                    Koleksi <span className="text-[#2563EB]">Terbaru</span>
+                  <h2 id="koleksi-terbaru-heading" className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight mt-0.5 flex items-center gap-2 flex-wrap">
+                    <span>Koleksi <span className="text-[#2563EB]">Terbaru</span></span>
+                    <span className="text-xs font-bold text-[#2563EB] bg-blue-50 border border-blue-100 px-2.5 py-0.5 rounded-full tabular-nums">
+                      {activeAllLatestList.length.toLocaleString('id-ID')} judul
+                    </span>
                   </h2>
                 </div>
 
@@ -2680,99 +3357,356 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                     ))}
                   </div>
 
-                  {/* Horizontal Scroll & Auto-Play Controls */}
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setIsLatestAutoPlay((prev) => !prev)}
-                      className={`h-8 px-3 rounded-full border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                        isLatestAutoPlay
-                          ? 'bg-white border-slate-200 hover:border-blue-300 hover:text-[#2563EB] text-slate-700'
-                          : 'bg-[#2563EB] border-[#2563EB] text-white hover:bg-[#1D4ED8]'
-                      }`}
-                      aria-label={isLatestAutoPlay ? 'Jeda geser otomatis' : 'Putar geser otomatis'}
-                      title={isLatestAutoPlay ? 'Jeda geser otomatis' : 'Jalankan geser otomatis'}
-                    >
-                      {isLatestAutoPlay ? (
-                        <>
-                          <Pause className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">Jeda</span>
-                        </>
-                      ) : (
-                        <>
-                          <Play className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">Putar</span>
-                        </>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleScrollLatestShelf('left')}
-                      className="hidden sm:flex w-8 h-8 rounded-full bg-white border border-slate-200 hover:border-blue-300 hover:text-[#2563EB] text-slate-600 items-center justify-center transition-colors cursor-pointer"
-                      aria-label="Geser ke kiri"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleScrollLatestShelf('right')}
-                      className="hidden sm:flex w-8 h-8 rounded-full bg-white border border-slate-200 hover:border-blue-300 hover:text-[#2563EB] text-slate-600 items-center justify-center transition-colors cursor-pointer"
-                      aria-label="Geser ke kanan"
-                    >
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                  </div>
+                  {/* Dropdown Cepat Pilih Kategori (otomatis membuka tampilan grid saat dipilih) */}
+                  <select
+                    aria-label="Pilih kategori Koleksi Terbaru"
+                    value={latestCategory}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setLatestCategory(val);
+                      if (val !== 'ALL' && !latestShowAll) setLatestShowAll(true);
+                      setLatestPage(1);
+                    }}
+                    className="h-8 px-3 rounded-full border border-slate-200 bg-white text-xs font-semibold text-slate-700 max-w-[220px] focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+                  >
+                    <option value="ALL">Semua Kategori ({latestCategoryOptions.length})</option>
+                    {latestCategoryOptions.map((opt) => (
+                      <option key={opt.name} value={opt.name}>
+                        {opt.name} ({opt.count.toLocaleString('id-ID')})
+                      </option>
+                    ))}
+                  </select>
+
+                  {/* Toggle Semua Koleksi (Grid Lengkap) / Mode Karusel */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLatestShowAll((prev) => !prev);
+                      setLatestPage(1);
+                    }}
+                    className={`h-8 px-3.5 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                      latestShowAll
+                        ? 'bg-[#2563EB] border-[#2563EB] text-white hover:bg-[#1D4ED8]'
+                        : 'bg-blue-50 border-blue-200 text-[#1D4ED8] hover:bg-blue-100'
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    <span>{latestShowAll ? 'Tutup Semua (Karusel)' : `Lihat Semua (${activeAllLatestList.length.toLocaleString('id-ID')})`}</span>
+                  </button>
+
+                  {/* Horizontal Scroll & Auto-Play Controls (hanya tampil saat mode karusel) */}
+                  {!latestShowAll && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setIsLatestAutoPlay((prev) => !prev)}
+                        className={`h-8 px-3 rounded-full border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                          isLatestAutoPlay
+                            ? 'bg-white border-slate-200 hover:border-blue-300 hover:text-[#2563EB] text-slate-700'
+                            : 'bg-[#2563EB] border-[#2563EB] text-white hover:bg-[#1D4ED8]'
+                        }`}
+                        aria-label={isLatestAutoPlay ? 'Jeda geser otomatis' : 'Putar geser otomatis'}
+                        title={isLatestAutoPlay ? 'Jeda geser otomatis' : 'Jalankan geser otomatis'}
+                      >
+                        {isLatestAutoPlay ? (
+                          <>
+                            <Pause className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Jeda</span>
+                          </>
+                        ) : (
+                          <>
+                            <Play className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Putar</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleScrollLatestShelf('left')}
+                        className="hidden sm:flex w-8 h-8 rounded-full bg-white border border-slate-200 hover:border-blue-300 hover:text-[#2563EB] text-slate-600 items-center justify-center transition-colors cursor-pointer"
+                        aria-label="Geser ke kiri"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleScrollLatestShelf('right')}
+                        className="hidden sm:flex w-8 h-8 rounded-full bg-white border border-slate-200 hover:border-blue-300 hover:text-[#2563EB] text-slate-600 items-center justify-center transition-colors cursor-pointer"
+                        aria-label="Geser ke kanan"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div
-                key={latestTab}
-                ref={latestShelfRef}
-                onMouseEnter={() => setIsLatestShelfPaused(true)}
-                onMouseLeave={() => setIsLatestShelfPaused(false)}
-                onTouchStart={() => setIsLatestShelfPaused(true)}
-                onTouchEnd={() => setIsLatestShelfPaused(false)}
-                onFocus={() => setIsLatestShelfPaused(true)}
-                onBlur={() => setIsLatestShelfPaused(false)}
-                className="flex gap-3.5 overflow-x-auto overscroll-x-contain pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden catalog-enter-fade"
-              >
-                {renderedLatestShowcaseItems.map((item, idx) => (
-                  <button
-                    key={`${item.kind}-${item.id}-${idx}`}
-                    type="button"
-                    onClick={() => {
-                      if (item.kind === 'fisik') {
-                        setDetailBuku(item.book);
-                      } else {
-                        setSelectedVirtualEbook(item.ebook);
-                      }
-                    }}
-                    className="w-[146px] sm:w-[162px] lg:w-[172px] shrink-0 bg-[#F9FBFF] hover:bg-white rounded-2xl border border-slate-200/75 p-2.5 shadow-2xs hover:shadow-lg hover:-translate-y-1 hover:border-blue-300 transition-all text-left flex flex-col cursor-pointer group"
-                  >
-                    <div className="w-full aspect-[2/3] rounded-xl overflow-hidden bg-slate-100 mb-2.5 shadow-2xs ring-1 ring-black/5">
-                      <BookCover
-                        coverUrl={item.coverUrl}
-                        isbn={item.kind === 'fisik' ? item.isbn : undefined}
-                        pdfUrl={item.kind === 'ebook' ? item.ebook.attachment : undefined}
-                        title={item.title}
-                        author={item.author}
-                        category={item.category}
-                        size="md"
-                        className="!w-full !h-full rounded-xl group-hover:scale-[1.03] transition-transform duration-300"
-                        onAllImagesFailed={() => markLatestCoverFailed(`${item.kind}-${item.id}`)}
-                      />
+              {!latestShowAll ? (
+                <div
+                  key={latestTab}
+                  ref={latestShelfRef}
+                  onMouseEnter={() => setIsLatestShelfPaused(true)}
+                  onMouseLeave={() => setIsLatestShelfPaused(false)}
+                  onTouchStart={() => setIsLatestShelfPaused(true)}
+                  onTouchEnd={() => setIsLatestShelfPaused(false)}
+                  onFocus={() => setIsLatestShelfPaused(true)}
+                  onBlur={() => setIsLatestShelfPaused(false)}
+                  className="flex gap-3.5 overflow-x-auto overscroll-x-contain pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden catalog-enter-fade"
+                >
+                  {renderedLatestShowcaseItems.map((item, idx) => (
+                    <button
+                      key={`${item.kind}-${item.id}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        if (item.kind === 'fisik') {
+                          setDetailBuku(item.book);
+                        } else {
+                          setSelectedVirtualEbook(item.ebook);
+                        }
+                      }}
+                      className="w-[146px] sm:w-[162px] lg:w-[172px] shrink-0 bg-[#F9FBFF] hover:bg-white rounded-2xl border border-slate-200/75 p-2.5 shadow-2xs hover:shadow-lg hover:-translate-y-1 hover:border-blue-300 transition-all text-left flex flex-col cursor-pointer group"
+                    >
+                      <div className="relative w-full aspect-[2/3] rounded-xl overflow-hidden bg-slate-100 mb-2.5 shadow-2xs ring-1 ring-black/5">
+                        <BookCover
+                          coverUrl={item.coverUrl}
+                          isbn={item.kind === 'fisik' ? item.isbn : undefined}
+                          pdfUrl={item.kind === 'ebook' ? item.ebook.attachment : undefined}
+                          title={item.title}
+                          author={item.author}
+                          category={item.category}
+                          size="md"
+                          className="!w-full !h-full rounded-xl group-hover:scale-[1.03] transition-transform duration-300"
+                          onAllImagesFailed={() => markLatestCoverFailed(`${item.kind}-${item.id}`)}
+                        />
+                        {item.kind === 'ebook' && !canReadVirtualEbook && (
+                          <span
+                            title="Perlu login untuk membaca e-book"
+                            className="absolute top-1.5 right-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-900/75 backdrop-blur-xs text-white text-[10px] font-bold shadow-xs"
+                          >
+                            <Lock className="w-2.5 h-2.5" />
+                            <span>Login</span>
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="text-xs font-bold text-slate-900 line-clamp-2 leading-snug group-hover:text-[#2563EB] transition-colors">
+                        {item.title}
+                      </h3>
+                      <div className="mt-auto pt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500 min-w-0">
+                        <span className={`shrink-0 font-semibold ${item.kind === 'ebook' ? 'text-emerald-700' : 'truncate'}`}>
+                          {item.kind === 'ebook' ? 'E-Book' : item.author}
+                        </span>
+                        <span aria-hidden="true" className="shrink-0">·</span>
+                        <span className="shrink-0 tabular-nums">{item.year}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-4 catalog-enter-fade">
+                  {/* Search & Dropdown Filter Bar inside Expanded Full Grid */}
+                  <div className="bg-[#F8FAFC] border border-slate-200/80 rounded-2xl p-3 space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5">
+                      <div className="relative lg:col-span-5">
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={latestSearch}
+                          onChange={(e) => setLatestSearch(e.target.value)}
+                          placeholder="Cari judul, penulis, kategori, DDC, tahun, atau ISBN..."
+                          className="w-full pl-9 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400"
+                        />
+                        {latestSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setLatestSearch('')}
+                            aria-label="Hapus pencarian"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      <select
+                        aria-label="Filter kategori koleksi"
+                        value={latestCategory}
+                        onChange={(e) => setLatestCategory(e.target.value)}
+                        className="lg:col-span-3 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+                      >
+                        <option value="ALL">Semua Kategori ({latestCategoryOptions.length})</option>
+                        {latestCategoryOptions.map((opt) => (
+                          <option key={opt.name} value={opt.name}>
+                            {opt.name} ({opt.count.toLocaleString('id-ID')})
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        aria-label="Filter format koleksi"
+                        value={latestFormat}
+                        onChange={(e) => setLatestFormat(e.target.value as 'ALL' | 'FISIK' | 'PDF' | 'EPUB' | 'MOBI')}
+                        className="lg:col-span-2 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+                      >
+                        <option value="ALL">Semua Format</option>
+                        <option value="FISIK">Buku Fisik</option>
+                        <option value="PDF">E-Book PDF</option>
+                        <option value="EPUB">E-Book EPUB</option>
+                        <option value="MOBI">E-Book MOBI</option>
+                      </select>
+
+                      <select
+                        aria-label="Urutkan koleksi"
+                        value={latestSort}
+                        onChange={(e) => setLatestSort(e.target.value as 'TERBARU' | 'JUDUL_ASC' | 'TAHUN_DESC')}
+                        className="lg:col-span-2 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+                      >
+                        <option value="TERBARU">Terbaru</option>
+                        <option value="JUDUL_ASC">Judul A–Z</option>
+                        <option value="TAHUN_DESC">Tahun Terbaru</option>
+                      </select>
                     </div>
-                    <h3 className="text-xs font-bold text-slate-900 line-clamp-2 leading-snug group-hover:text-[#2563EB] transition-colors">
-                      {item.title}
-                    </h3>
-                    <div className="mt-auto pt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500 truncate">
-                      <span className="truncate">{item.kind === 'ebook' ? 'E-Book' : item.author}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="shrink-0 tabular-nums">{item.year}</span>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 font-medium">
+                      <span className="tabular-nums">
+                        Menampilkan{' '}
+                        <strong className="text-slate-900">
+                          {latestGridFilteredItems.length === 0
+                            ? 0
+                            : `${(latestGridStartIdx + 1).toLocaleString('id-ID')}–${Math.min(
+                                latestGridStartIdx + LATEST_GRID_PAGE_SIZE,
+                                latestGridFilteredItems.length
+                              ).toLocaleString('id-ID')}`}
+                        </strong>{' '}
+                        dari{' '}
+                        <strong className="text-slate-900">
+                          {latestGridFilteredItems.length.toLocaleString('id-ID')}
+                        </strong>{' '}
+                        koleksi terbaru
+                      </span>
+                      {hasActiveLatestFilters && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLatestSearch('');
+                            setLatestCategory('ALL');
+                            setLatestFormat('ALL');
+                            setLatestSort('TERBARU');
+                          }}
+                          className="text-xs font-bold text-[#2563EB] hover:text-[#1D4ED8] cursor-pointer"
+                        >
+                          Reset Filter
+                        </button>
+                      )}
                     </div>
-                  </button>
-                ))}
-              </div>
+                  </div>
+
+                  {/* Responsive Full Grid */}
+                  {latestGridPageItems.length > 0 ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
+                      {latestGridPageItems.map((item) => (
+                        <button
+                          key={`grid-${item.kind}-${item.id}`}
+                          type="button"
+                          onClick={() => {
+                            if (item.kind === 'fisik') {
+                              setDetailBuku(item.book);
+                            } else {
+                              setSelectedVirtualEbook(item.ebook);
+                            }
+                          }}
+                          className="bg-[#F9FBFF] hover:bg-white rounded-2xl border border-slate-200/75 p-2.5 shadow-2xs hover:shadow-lg hover:-translate-y-0.5 hover:border-blue-300 transition-all text-left flex flex-col cursor-pointer group"
+                        >
+                          <div className="relative w-full aspect-[2/3] rounded-xl overflow-hidden bg-slate-100 mb-2.5 shadow-2xs ring-1 ring-black/5">
+                            <BookCover
+                              coverUrl={item.coverUrl}
+                              isbn={item.kind === 'fisik' ? item.isbn : undefined}
+                              pdfUrl={item.kind === 'ebook' ? item.ebook.attachment : undefined}
+                              title={item.title}
+                              author={item.author}
+                              category={item.category}
+                              size="md"
+                              className="!w-full !h-full rounded-xl group-hover:scale-[1.03] transition-transform duration-300"
+                            />
+                            {item.kind === 'ebook' && !canReadVirtualEbook && (
+                              <span
+                                title="Perlu login untuk membaca e-book"
+                                className="absolute top-1.5 right-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-900/75 backdrop-blur-xs text-white text-[10px] font-bold shadow-xs"
+                              >
+                                <Lock className="w-2.5 h-2.5" />
+                                <span>Login</span>
+                              </span>
+                            )}
+                          </div>
+                          <h3 className="text-xs font-bold text-slate-900 line-clamp-2 leading-snug group-hover:text-[#2563EB] transition-colors">
+                            {item.title}
+                          </h3>
+                          <div className="mt-auto pt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500 min-w-0">
+                            <span className={`shrink-0 font-semibold ${item.kind === 'ebook' ? 'text-emerald-700' : 'text-blue-700'}`}>
+                              {item.kind === 'ebook' ? 'E-Book' : 'Fisik'}
+                            </span>
+                            <span aria-hidden="true" className="shrink-0">·</span>
+                            <span className="truncate flex-1 min-w-0">{item.author}</span>
+                            <span aria-hidden="true" className="shrink-0">·</span>
+                            <span className="shrink-0 tabular-nums">{item.year}</span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="py-12 text-center text-slate-500 text-xs bg-[#F8FAFC] rounded-2xl border border-dashed border-slate-200">
+                      Tidak ada koleksi yang cocok dengan pencarian &ldquo;{latestSearch}&rdquo;.
+                    </div>
+                  )}
+
+                  {/* Pagination Controls */}
+                  {latestGridTotalPages > 1 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+                      <span className="text-slate-600 tabular-nums">
+                        Halaman <strong className="text-slate-900">{safeLatestPage}</strong> dari{' '}
+                        <strong className="text-slate-900">{latestGridTotalPages}</strong>
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={safeLatestPage <= 1}
+                          onClick={() => setLatestPage(1)}
+                          className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+                          aria-label="Halaman pertama"
+                        >
+                          <ChevronsLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safeLatestPage <= 1}
+                          onClick={() => setLatestPage((p) => Math.max(1, p - 1))}
+                          className="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 inline-flex items-center gap-1 font-semibold cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                          <span>Sebelumnya</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safeLatestPage >= latestGridTotalPages}
+                          onClick={() => setLatestPage((p) => Math.min(latestGridTotalPages, p + 1))}
+                          className="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 inline-flex items-center gap-1 font-semibold cursor-pointer"
+                        >
+                          <span>Berikutnya</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safeLatestPage >= latestGridTotalPages}
+                          onClick={() => setLatestPage(latestGridTotalPages)}
+                          className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+                          aria-label="Halaman terakhir"
+                        >
+                          <ChevronsRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
 
             {/* D & E. BUKU TERPOPULER & PEMUSTAKA TERAKTIF (DUTA LITERASI) */}
@@ -2851,131 +3785,146 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               </div>
             )}
 
-            {/* Filter Bar: Inline Search, Category Tabs, DDC, Sorting & View Toggle */}
-            <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200 shadow-sm space-y-4">
-              {/* Inline OPAC Search Input */}
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  ref={opacSearchInputRef}
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => handleSearchChange(e.target.value)}
-                  placeholder="Cari judul buku, penulis, penerbit, ISBN, atau klasifikasi DDC di Katalog OPAC..."
-                  className="w-full pl-10 pr-9 py-2.5 bg-slate-50 border border-slate-300 rounded-2xl text-xs sm:text-sm font-medium text-slate-900 focus:bg-white focus:outline-blue-600 transition-all"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => handleSearchChange('')}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    title="Hapus pencarian"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-
-              {/* Category Filter Buttons (Single-row horizontal swipe on phones, wrapped on sm+) */}
-              <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar touch-scroll-x pb-1 sm:pb-0 text-xs">
-                <span className="font-bold text-slate-500 uppercase text-[10px] tracking-wider mr-1 shrink-0">
-                  Kategori:
-                </span>
-                <button
-                  onClick={() => handleCategoryChange('ALL')}
-                  className={`min-h-[36px] px-3.5 py-1.5 rounded-xl font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                    selectedKategori === 'ALL'
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
-                >
-                  Semua ({buku.length})
-                </button>
-                {kategori.map((k, idx) => {
-                  const count = buku.filter((b) => resolveBookKategoriId(b, kategori) === k.id).length;
-                  if (count === 0) return null;
-                  return (
+            {/* Filter Bar: Inline Search + Category Dropdown, All-Collection Dropdowns (Kategori, DDC, Urutkan, Reset Filter) & View Toggle */}
+            <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200 shadow-sm space-y-3.5">
+              {/* Inline OPAC Search Bar with Category Dropdown */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 bg-slate-50 border border-slate-300 rounded-2xl p-1.5 focus-within:bg-white focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/20 transition-all">
+                <div className="relative flex-1 min-w-0 flex items-center">
+                  <Search className="w-4 h-4 text-slate-400 ml-2.5 shrink-0" />
+                  <input
+                    ref={opacSearchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => handleSearchChange(e.target.value)}
+                    placeholder="Cari judul buku, penulis, penerbit, ISBN, atau klasifikasi DDC di Katalog OPAC..."
+                    className="w-full pl-2.5 pr-8 py-2 bg-transparent text-xs sm:text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                  />
+                  {searchQuery && (
                     <button
-                      key={`${k.id}-${idx}`}
-                      onClick={() => handleCategoryChange(k.id)}
-                      className={`min-h-[36px] px-3.5 py-1.5 rounded-xl font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                        selectedKategori === k.id
-                          ? 'bg-blue-600 text-white shadow-xs'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                      }`}
+                      type="button"
+                      onClick={() => handleSearchChange('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      title="Hapus pencarian"
+                      aria-label="Hapus pencarian"
                     >
-                      {k.nama} ({count})
+                      <X className="w-4 h-4" />
                     </button>
-                  );
-                })}
-              </div>
-
-              {/* Secondary Filter Row: DDC, Sorting, and View Toggle */}
-              <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-3 text-xs">
-                <div className="flex items-center gap-2 w-full sm:w-auto">
-                  <span className="text-slate-500 font-medium shrink-0">DDC:</span>
-                  <select
-                    value={selectedDdc}
-                    onChange={(e) => handleDdcChange(e.target.value)}
-                    className="flex-1 sm:flex-initial min-h-[40px] px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800"
-                  >
-                    <option value="ALL">Semua Kelas DDC</option>
-                    <option value="0">000 - Karya Umum / Komputer</option>
-                    <option value="1">100 - Filsafat & Psikologi</option>
-                    <option value="2">200 - Agama</option>
-                    <option value="3">300 - Ilmu Sosial</option>
-                    <option value="4">400 - Bahasa</option>
-                    <option value="5">500 - Sains Murni / IPA</option>
-                    <option value="6">600 - Teknologi / Terapan</option>
-                    <option value="7">700 - Kesenian & Olahraga</option>
-                    <option value="8">800 - Kesusastraan / Novel</option>
-                    <option value="9">900 - Sejarah & Geografi</option>
-                  </select>
+                  )}
                 </div>
 
-                <div className="flex items-center justify-between sm:justify-end gap-2.5 w-full sm:w-auto">
-                  {/* Sorting dropdown */}
-                  <div className="flex items-center gap-1.5 flex-1 sm:flex-initial">
-                    <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span className="text-slate-500 font-medium hidden sm:inline">Urutkan:</span>
-                    <select
-                      value={sortBy}
-                      onChange={(e) => setSortBy(e.target.value as any)}
-                      className="flex-1 sm:flex-initial min-h-[40px] px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800"
-                    >
-                      <option value="populer">Foto Asli &amp; Populer</option>
-                      <option value="terbaru">Terbaru Ditambahkan</option>
-                      <option value="judul">Judul (A - Z)</option>
-                      <option value="tersedia">Ketersediaan Terbanyak</option>
-                    </select>
-                  </div>
+                <div className="hidden sm:block w-px h-7 bg-slate-200 shrink-0" aria-hidden="true" />
 
-                  {/* View Mode Toggle: Grid vs List */}
-                  <div className="flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200 shrink-0">
+                <select
+                  aria-label="Filter kategori langsung di bilah pencarian Katalog OPAC"
+                  value={selectedKategori}
+                  onChange={(e) => handleCategoryChange(e.target.value)}
+                  className="sm:w-56 md:w-64 min-h-[38px] px-3 py-1.5 bg-white hover:bg-slate-100/80 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer shrink-0"
+                >
+                  <option value="ALL">Semua Kategori ({buku.length.toLocaleString('id-ID')})</option>
+                  {opacCategoryOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.nama} ({opt.count.toLocaleString('id-ID')})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* All-Collection Dropdown Filters (Kategori, DDC, Urutkan + Reset Filter + View Toggle) */}
+              <div className="bg-slate-50/90 border border-slate-200/80 rounded-2xl p-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
+                  <select
+                    aria-label="Filter kategori semua koleksi Katalog OPAC"
+                    value={selectedKategori}
+                    onChange={(e) => handleCategoryChange(e.target.value)}
+                    className="lg:col-span-4 min-h-[40px] px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+                  >
+                    <option value="ALL">
+                      Semua Kategori ({opacCategoryOptions.length})
+                    </option>
+                    {opacCategoryOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.nama} ({opt.count.toLocaleString('id-ID')})
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    aria-label="Filter kelas DDC Katalog OPAC"
+                    value={selectedDdc}
+                    onChange={(e) => handleDdcChange(e.target.value)}
+                    className="lg:col-span-3 min-h-[40px] px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+                  >
+                    <option value="ALL">Semua Kelas DDC</option>
+                    <option value="0">000 - Karya Umum &amp; Komputer</option>
+                    <option value="1">100 - Filsafat &amp; Psikologi</option>
+                    <option value="2">200 - Agama &amp; Budi Pekerti</option>
+                    <option value="3">300 - Ilmu Sosial &amp; PPKn</option>
+                    <option value="4">400 - Bahasa &amp; Linguistik</option>
+                    <option value="5">500 - Sains &amp; Matematika</option>
+                    <option value="6">600 - Teknologi &amp; Terapan</option>
+                    <option value="7">700 - Kesenian &amp; Olahraga</option>
+                    <option value="8">800 - Kesusastraan &amp; Novel</option>
+                    <option value="9">900 - Sejarah &amp; Geografi</option>
+                  </select>
+
+                  <select
+                    aria-label="Urutkan koleksi Katalog OPAC"
+                    value={sortBy}
+                    onChange={(e) => {
+                      setSortBy(e.target.value as 'populer' | 'terbaru' | 'judul' | 'tersedia');
+                      setCurrentPage(1);
+                    }}
+                    className="lg:col-span-2 min-h-[40px] px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+                  >
+                    <option value="populer">Foto Asli &amp; Populer</option>
+                    <option value="terbaru">Terbaru Ditambahkan</option>
+                    <option value="judul">Judul (A - Z)</option>
+                    <option value="tersedia">Ketersediaan Terbanyak</option>
+                  </select>
+
+                  <div className="lg:col-span-3 flex items-center gap-2">
                     <button
-                      onClick={() => setViewMode('grid')}
-                      className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
-                        viewMode === 'grid'
-                          ? 'bg-white text-blue-700 shadow-2xs'
-                          : 'text-slate-500 hover:text-slate-900'
+                      type="button"
+                      disabled={!hasActiveOpacFilters}
+                      onClick={resetAllOpacFilters}
+                      className={`flex-1 min-h-[40px] px-3 py-2 rounded-xl text-xs font-bold border transition-colors whitespace-nowrap ${
+                        hasActiveOpacFilters
+                          ? 'bg-white border-blue-200 text-[#2563EB] hover:bg-blue-50 hover:text-[#1D4ED8] cursor-pointer'
+                          : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
                       }`}
-                      title="Tampilan Grid Kartu"
-                      aria-label="Tampilan Grid Kartu"
                     >
-                      <LayoutGrid className="w-4 h-4" />
+                      Reset Filter
                     </button>
-                    <button
-                      onClick={() => setViewMode('list')}
-                      className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
-                        viewMode === 'list'
-                          ? 'bg-white text-blue-700 shadow-2xs'
-                          : 'text-slate-500 hover:text-slate-900'
-                      }`}
-                      title="Tampilan List Baris"
-                      aria-label="Tampilan List Baris"
-                    >
-                      <List className="w-4 h-4" />
-                    </button>
+
+                    {/* View Mode Toggle: Grid vs List */}
+                    <div className="flex items-center bg-white p-0.5 rounded-xl border border-slate-200 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('grid')}
+                        className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                          viewMode === 'grid'
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'text-slate-500 hover:text-slate-900'
+                        }`}
+                        title="Tampilan Grid Kartu"
+                        aria-label="Tampilan Grid Kartu"
+                      >
+                        <LayoutGrid className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('list')}
+                        className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                          viewMode === 'list'
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'text-slate-500 hover:text-slate-900'
+                        }`}
+                        title="Tampilan List Baris"
+                        aria-label="Tampilan List Baris"
+                      >
+                        <List className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -3174,18 +4123,33 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                 </p>
 
 
-                <button
-                  onClick={() => {
-                    setSearchQuery('');
-                    setSelectedKategori('ALL');
-                    setSelectedDdc('ALL');
-                    setFilterOnlyAvailable(false);
-                    setCurrentPage(1);
-                  }}
-                  className="mt-4 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
-                >
-                  Reset Semua Filter
-                </button>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  {settings.ruangBacaAktif !== false && searchQuery.trim().length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchScope('ebook');
+                        setRuangBacaInitialSource('ALL');
+                        setActiveSection('ruangbaca');
+                        document.getElementById('main-portal-content')?.scrollIntoView({ behavior: 'smooth' });
+                      }}
+                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <BookMarked className="w-3.5 h-3.5" />
+                      <span>
+                        Cari di E-Book Ruang Baca Virtual
+                        {quickSearchResults.ebookTotal > 0 ? ` (${quickSearchResults.ebookTotal.toLocaleString('id-ID')} ketemu)` : ''}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={resetAllOpacFilters}
+                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    Reset Filter
+                  </button>
+                </div>
               </div>
             )}
 
@@ -3682,30 +4646,53 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
 
                 <form onSubmit={handleSubmitPublicRequestBuku} className="mt-4 space-y-4 text-xs">
                   <div className="p-3.5 bg-blue-50/70 border border-blue-200 rounded-2xl space-y-3">
-                    <div className="font-bold text-blue-950 text-[11px] uppercase tracking-wider">
-                      1. Identitas Pengusul (Siswa / Guru / Tendik / Pengunjung)
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="font-bold text-blue-950 text-[11px] uppercase tracking-wider">
+                        1. Identitas Pengusul (Siswa / Guru / Tendik / Pengunjung)
+                      </div>
+                      {isReqIdentityLocked && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 border border-blue-300 text-[10px] font-bold">
+                          <Lock className="w-3 h-3" />
+                          <span>Terkunci ke Akun Login</span>
+                        </span>
+                      )}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">
-                          NIS / NIP / No. Anggota (Opsional)
+                        <label className="flex items-center gap-1 font-bold text-slate-700 mb-1">
+                          <span>NIS / NIP / No. Anggota {isReqIdentityLocked ? '' : '(Opsional)'}</span>
+                          {isReqIdentityLocked && <Lock className="w-3 h-3 text-slate-400" />}
                         </label>
                         <input
                           type="text"
-                          value={reqIdentitas}
+                          value={isReqIdentityLocked ? loggedInIdentity!.identitas : reqIdentitas}
+                          readOnly={isReqIdentityLocked}
                           onChange={(e) => handlePublicLookupIdentity(e.target.value)}
                           placeholder="Ketik NIS/NIP untuk isi otomatis..."
-                          className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono font-bold text-slate-900 focus:outline-blue-500"
+                          className={`w-full px-3 py-2 border border-slate-300 rounded-xl font-mono font-bold focus:outline-blue-500 ${
+                            isReqIdentityLocked
+                              ? 'bg-slate-100 text-slate-700 cursor-not-allowed'
+                              : 'bg-white text-slate-900'
+                          }`}
                         />
                       </div>
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">
-                          Status Pengusul *
+                        <label className="flex items-center gap-1 font-bold text-slate-700 mb-1">
+                          <span>Status Pengusul *</span>
+                          {isReqIdentityLocked && <Lock className="w-3 h-3 text-slate-400" />}
                         </label>
                         <select
-                          value={reqJenisPengusul}
-                          onChange={(e) => setReqJenisPengusul(e.target.value as JenisAnggota)}
-                          className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900 focus:outline-blue-500"
+                          value={isReqIdentityLocked ? loggedInIdentity!.jenisAnggota : reqJenisPengusul}
+                          disabled={isReqIdentityLocked}
+                          onChange={(e) => {
+                            if (isReqIdentityLocked) return;
+                            setReqJenisPengusul(e.target.value as JenisAnggota);
+                          }}
+                          className={`w-full px-3 py-2 border border-slate-300 rounded-xl font-semibold focus:outline-blue-500 ${
+                            isReqIdentityLocked
+                              ? 'bg-slate-100 text-slate-700 cursor-not-allowed disabled:opacity-100'
+                              : 'bg-white text-slate-900'
+                          }`}
                         >
                           <option value="Siswa">Siswa</option>
                           <option value="Guru">Guru</option>
@@ -3714,28 +4701,52 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                         </select>
                       </div>
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">
-                          Nama Lengkap Pengusul *
+                        <label className="flex items-center gap-1 font-bold text-slate-700 mb-1">
+                          <span>Nama Lengkap Pengusul *</span>
+                          {isReqIdentityLocked && <Lock className="w-3 h-3 text-slate-400" />}
                         </label>
                         <input
                           type="text"
                           required
-                          value={reqNamaPengusul}
-                          onChange={(e) => setReqNamaPengusul(e.target.value)}
+                          value={isReqIdentityLocked ? loggedInIdentity!.nama : reqNamaPengusul}
+                          readOnly={isReqIdentityLocked}
+                          onChange={(e) => {
+                            if (isReqIdentityLocked) return;
+                            setReqNamaPengusul(e.target.value);
+                          }}
                           placeholder="Nama lengkap Anda..."
-                          className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900 focus:outline-blue-500"
+                          className={`w-full px-3 py-2 border border-slate-300 rounded-xl font-semibold focus:outline-blue-500 ${
+                            isReqIdentityLocked
+                              ? 'bg-slate-100 text-slate-700 cursor-not-allowed'
+                              : 'bg-white text-slate-900'
+                          }`}
                         />
                       </div>
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">
-                          Kelas / Jabatan / Unit
+                        <label className="flex items-center gap-1 font-bold text-slate-700 mb-1">
+                          <span>Kelas / Jabatan / Unit</span>
+                          {isReqIdentityLocked && <Lock className="w-3 h-3 text-slate-400" />}
                         </label>
                         <input
                           type="text"
-                          value={reqKelasJabatan}
-                          onChange={(e) => setReqKelasJabatan(e.target.value)}
+                          value={
+                            isReqIdentityLocked
+                              ? loggedInIdentity!.kelasUnit === '-'
+                                ? ''
+                                : loggedInIdentity!.kelasUnit
+                              : reqKelasJabatan
+                          }
+                          readOnly={isReqIdentityLocked}
+                          onChange={(e) => {
+                            if (isReqIdentityLocked) return;
+                            setReqKelasJabatan(e.target.value);
+                          }}
                           placeholder="Contoh: XI MIPA 1 / Guru Biologi"
-                          className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-blue-500"
+                          className={`w-full px-3 py-2 border border-slate-300 rounded-xl focus:outline-blue-500 ${
+                            isReqIdentityLocked
+                              ? 'bg-slate-100 font-semibold text-slate-700 cursor-not-allowed'
+                              : 'bg-white text-slate-900'
+                          }`}
                         />
                       </div>
                     </div>
@@ -3943,6 +4954,20 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
               </div>
             </div>
           </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* SECTION: RATING PELAYANAN, KRITIK & SARAN                    */}
+        {/* ============================================================ */}
+        {activeSection === 'kritiksaran' && (
+          <Suspense fallback={<SectionLoadingFallback />}>
+            <RatingKritikSaranSection
+              feedbackList={feedbackLayanan}
+              currentUser={dbState.currentUser}
+              anggotaList={anggota}
+              namaPerpustakaan={settings.namaPerpustakaan}
+            />
+          </Suspense>
         )}
 
         {/* ============================================================ */}
@@ -4228,39 +5253,117 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
       )}
 
       {/* 6. VIRTUAL E-BOOK DETAIL MODAL (IDENTIK DENGAN KATALOG RUANG BACA VIRTUAL) */}
-      {selectedVirtualEbook && (
-        <Suspense fallback={null}>
-          <RuangBacaVirtualSibi
-            settings={settings}
-            currentUser={dbState.currentUser || undefined}
-            userRole={dbState.currentUser?.role}
-            isStudent={dbState.currentUser?.role === 'SISWA'}
-            modalOnly
-            initialSelectedBook={{
-              id: selectedVirtualEbook.id,
-              title: selectedVirtualEbook.title,
-              writer: selectedVirtualEbook.writer || '-',
-              publisher: selectedVirtualEbook.publisher || '-',
-              published_year: selectedVirtualEbook.published_year || '2025',
-              category: selectedVirtualEbook.category || 'Umum',
-              subject: selectedVirtualEbook.subject || selectedVirtualEbook.category || 'Umum',
-              level: selectedVirtualEbook.level || 'SMA / Umum',
-              class: selectedVirtualEbook.class || '',
-              isbn: selectedVirtualEbook.isbn || '-',
-              curriculum: selectedVirtualEbook.curriculum || 'Kurikulum Merdeka',
-              book_type: selectedVirtualEbook.book_type || 'umum',
-              source: selectedVirtualEbook.source,
-              ddc: selectedVirtualEbook.ddc,
-              isCustom: selectedVirtualEbook.isCustom,
-              image: selectedVirtualEbook.image || '',
-              attachment: selectedVirtualEbook.attachment || selectedVirtualEbook.sourceUrl || '',
-              sibiUrl: selectedVirtualEbook.sibiUrl || selectedVirtualEbook.sourceUrl || selectedVirtualEbook.attachment || '',
-              description: selectedVirtualEbook.description || '',
-            }}
-            onCloseModalOnly={() => setSelectedVirtualEbook(null)}
-          />
-        </Suspense>
-      )}
+      {selectedVirtualEbook &&
+        (canReadVirtualEbook ? (
+          <Suspense fallback={null}>
+            <RuangBacaVirtualSibi
+              settings={settings}
+              currentUser={dbState.currentUser || undefined}
+              userRole={dbState.currentUser?.role}
+              isStudent={dbState.currentUser?.role === 'SISWA'}
+              modalOnly
+              initialSelectedBook={{
+                id: selectedVirtualEbook.id,
+                title: selectedVirtualEbook.title,
+                writer: selectedVirtualEbook.writer || '-',
+                publisher: selectedVirtualEbook.publisher || '-',
+                published_year: selectedVirtualEbook.published_year || '2025',
+                category: selectedVirtualEbook.category || 'Umum',
+                subject: selectedVirtualEbook.subject || selectedVirtualEbook.category || 'Umum',
+                level: selectedVirtualEbook.level || 'SMA / Umum',
+                class: selectedVirtualEbook.class || '',
+                isbn: selectedVirtualEbook.isbn || '-',
+                curriculum: selectedVirtualEbook.curriculum || 'Kurikulum Merdeka',
+                book_type: selectedVirtualEbook.book_type || 'umum',
+                source: selectedVirtualEbook.source,
+                ddc: selectedVirtualEbook.ddc,
+                isCustom: selectedVirtualEbook.isCustom,
+                image: selectedVirtualEbook.image || '',
+                attachment: selectedVirtualEbook.attachment || selectedVirtualEbook.sourceUrl || '',
+                sibiUrl: selectedVirtualEbook.sibiUrl || selectedVirtualEbook.sourceUrl || selectedVirtualEbook.attachment || '',
+                description: selectedVirtualEbook.description || '',
+              }}
+              onCloseModalOnly={() => setSelectedVirtualEbook(null)}
+            />
+          </Suspense>
+        ) : (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setSelectedVirtualEbook(null)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ebook-login-required-title"
+          >
+            <div
+              className="relative bg-white rounded-3xl border border-slate-200 max-w-md w-full p-6 sm:p-8 shadow-2xl text-center space-y-5"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={() => setSelectedVirtualEbook(null)}
+                aria-label="Tutup"
+                className="absolute top-4 right-4 w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+
+              <div className="w-24 aspect-[2/3] mx-auto rounded-xl overflow-hidden bg-slate-100 ring-1 ring-slate-200 shadow-md relative">
+                <BookCover
+                  coverUrl={selectedVirtualEbook.image}
+                  pdfUrl={selectedVirtualEbook.attachment}
+                  title={selectedVirtualEbook.title}
+                  author={selectedVirtualEbook.writer}
+                  category={selectedVirtualEbook.category || selectedVirtualEbook.subject}
+                  size="md"
+                  className="!w-full !h-full"
+                />
+                <div className="absolute inset-0 bg-slate-900/35 flex items-center justify-center">
+                  <div className="w-10 h-10 rounded-full bg-white/95 text-blue-700 flex items-center justify-center shadow-lg">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-extrabold uppercase tracking-wider">
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Wajib Login untuk Membaca E-Book</span>
+                </div>
+                <h3
+                  id="ebook-login-required-title"
+                  className="text-base sm:text-lg font-black text-slate-900 leading-snug line-clamp-2"
+                >
+                  {selectedVirtualEbook.title}
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  Untuk membaca dan mengunduh e-book ini, silakan{' '}
+                  <strong>Masuk (Login)</strong> terlebih dahulu menggunakan akun Anggota Perpustakaan (Siswa, Guru, Staff, atau Tamu).
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedVirtualEbook(null);
+                    onGoToLogin();
+                  }}
+                  className="w-full sm:flex-1 px-5 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl text-xs sm:text-sm font-black shadow-lg shadow-blue-600/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4" />
+                  <span>Masuk (Login)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedVirtualEbook(null)}
+                  className="w-full sm:w-auto px-5 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-2xl text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          </div>
+        ))}
 
       {/* Modal Pendaftaran Akun Mandiri Pemustaka */}
       {isDaftarModalOpen && (
@@ -4333,6 +5436,7 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                   { id: 'bukutamu' as const, label: 'Buku Tamu' },
                   { id: 'cekpinjam' as const, label: 'Cek Pinjaman' },
                   { id: 'requestbuku' as const, label: 'Request Buku' },
+                  { id: 'kritiksaran' as const, label: 'Kritik & Saran' },
                   { id: 'jejaring' as const, label: 'Jejaring Perpus' },
                   { id: 'info' as const, label: 'Informasi Layanan' },
                 ] as const).filter((link) => isPortalMenuVisible(link.id)).map((link) => (
@@ -4520,6 +5624,18 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
                         icon: MessageSquarePlus,
                         tone: 'bg-rose-50 text-rose-700 border-rose-200',
                         onClick: () => setActiveSection('requestbuku'),
+                      },
+                    ]
+                  : []),
+                ...(isPortalMenuVisible('kritiksaran')
+                  ? [
+                      {
+                        id: 'kritiksaran' as const,
+                        label: 'Kritik & Saran',
+                        desc: 'Nilai layanan, kritik & saran',
+                        icon: Star,
+                        tone: 'bg-amber-50 text-amber-700 border-amber-200',
+                        onClick: () => setActiveSection('kritiksaran'),
                       },
                     ]
                   : []),
@@ -4739,14 +5855,14 @@ export const PortalPublikView: React.FC<PortalPublikViewProps> = ({
             type="button"
             onClick={() => setIsMobileMoreOpen((prev) => !prev)}
             className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl active:scale-95 transition-transform cursor-pointer ${
-              isMobileMoreOpen || ['karya', 'cekpinjam', 'requestbuku', 'jejaring', 'info'].includes(activeSection)
+              isMobileMoreOpen || ['karya', 'cekpinjam', 'requestbuku', 'kritiksaran', 'jejaring', 'info'].includes(activeSection)
                 ? 'text-[#2563EB]'
                 : 'text-slate-500'
             }`}
           >
             <span
               className={`w-9 h-7 rounded-lg flex items-center justify-center transition-colors ${
-                isMobileMoreOpen || ['karya', 'cekpinjam', 'requestbuku', 'jejaring', 'info'].includes(activeSection)
+                isMobileMoreOpen || ['karya', 'cekpinjam', 'requestbuku', 'kritiksaran', 'jejaring', 'info'].includes(activeSection)
                   ? 'bg-blue-50 text-[#2563EB]'
                   : ''
               }`}

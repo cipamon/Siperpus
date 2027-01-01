@@ -14,6 +14,7 @@ import {
   Filter,
 } from 'lucide-react';
 import { Anggota, Denda, Peminjaman, Settings } from '../types';
+import { normalizeKelasUnitOption, matchesKelasUnitOption } from '../utils/kelasUnitOption';
 
 interface OverdueWhatsAppCenterProps {
   peminjaman: Peminjaman[];
@@ -145,16 +146,17 @@ export const OverdueWhatsAppCenter: React.FC<OverdueWhatsAppCenterProps> = ({
   const uniqueClasses = useMemo(() => {
     const set = new Set<string>();
     overdueGroups.forEach((g) => {
-      if (g.kelas && g.kelas !== '-') set.add(g.kelas);
+      const normalized = normalizeKelasUnitOption(g.kelas);
+      if (normalized) set.add(normalized);
     });
-    return Array.from(set).sort();
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id-ID', { numeric: true, sensitivity: 'base' }));
   }, [overdueGroups]);
 
   const filteredGroups = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return overdueGroups
       .filter((g) => {
-        if (classFilter !== 'ALL' && g.kelas !== classFilter) return false;
+        if (classFilter !== 'ALL' && !matchesKelasUnitOption(classFilter, g.kelas)) return false;
         if (!q) return true;
         return (
           g.nama.toLowerCase().includes(q) ||

@@ -59,6 +59,8 @@ import { ProgressivePdfReader } from './ProgressivePdfReader';
 import { EpubReader } from './EpubReader';
 import { formatDriveCoverUrl, loadPdfJs, prewarmPdfUrl } from '../services/pdfThumbnailService';
 import { loadSibiCatalogCached, getSibiCatalogSnapshot } from '../services/sibiCatalogCache';
+import { recordBookSearch } from '../utils/searchTracker';
+import { prepareSensitiveQuery, scoreSensitiveMatch } from '../utils/sensitiveSearch';
 import { isFlipbookUrl, normalizeFlipbookEmbedUrl } from '../utils/karyaEmbedHelper';
 import { Settings, User, UserRole, CustomEbookRuangBaca } from '../types';
 import { db } from '../services/db';
@@ -497,6 +499,9 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
 
   // Filters
   const [searchQuery, setSearchQuery] = useState(externalSearchQuery);
+  const [detailCategory, setDetailCategory] = useState<string>('ALL');
+  const [formatFilter, setFormatFilter] = useState<'ALL' | 'FISIK' | 'PDF' | 'EPUB' | 'MOBI'>('ALL');
+  const [sortBy, setSortBy] = useState<'TERBARU' | 'JUDUL_ASC' | 'TAHUN_DESC'>('TERBARU');
   const [topicCategory, setTopicCategory] = useState<UnifiedTopicCategoryId>('ALL');
   const [levelFilter, setLevelFilter] = useState<
     'ALL' | 'DBUKU_ISPARMO' | 'SEJARAH_INDONESIA' | 'DRIVE_EBOOK' | 'DRIVE_EBOOK_INTL' | 'EBOOK_SUNNAH' | 'SMA_SMK' | 'SMADA' | 'UIMEDAN' | 'ROWLAND' | 'NONTEKS' | 'SMP' | 'SD'
@@ -1198,10 +1203,99 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     return { name: found?.name || `DDC ${sorted[0][0]}`, count: sorted[0][1] };
   }, [readStatsMap]);
 
+  const detailCategoryOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const b of combinedBooks) {
+      if (!matchesLevel(b, levelFilter)) continue;
+      if (isSiswa) {
+        const bt = (b.book_type || '').toLowerCase();
+        const title = (b.title || '').toLowerCase();
+        if (bt.includes('guru') || title.includes('panduan guru') || title.includes('buku guru')) continue;
+      }
+      const cat = (b.category || '').trim() || 'Umum';
+      counts.set(cat, (counts.get(cat) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'id-ID'));
+  }, [combinedBooks, levelFilter, isSiswa]);
+
+  useEffect(() => {
+    if (detailCategory !== 'ALL' && !detailCategoryOptions.some((o) => o.name === detailCategory)) {
+      setDetailCategory('ALL');
+    }
+  }, [detailCategory, detailCategoryOptions]);
+
+  const hasActiveRuangBacaFilters =
+    searchQuery.trim().length > 0 ||
+    detailCategory !== 'ALL' ||
+    formatFilter !== 'ALL' ||
+    sortBy !== 'TERBARU' ||
+    topicCategory !== 'ALL' ||
+    ddcFilter !== 'ALL' ||
+    driveIntlFormat !== 'ALL' ||
+    dbukuCurriculum !== 'ALL' ||
+    dbukuJenjang !== 'ALL' ||
+    dbukuKelas !== 'ALL' ||
+    dbukuTipe !== 'ALL' ||
+    sejarahSubSeries !== 'ALL' ||
+    rowlandSubCategory !== 'ALL' ||
+    smadaSubCategory !== 'ALL' ||
+    uiMedanSubCategory !== 'ALL' ||
+    classFilter !== 'ALL' ||
+    bookTypeFilter !== 'ALL' ||
+    curriculumFilter !== 'ALL';
+
+  const resetAllRuangBacaFilters = (includeLevel = false) => {
+    setSearchQuery('');
+    setDetailCategory('ALL');
+    setFormatFilter('ALL');
+    setSortBy('TERBARU');
+    setTopicCategory('ALL');
+    setDdcFilter('ALL');
+    if (includeLevel) setLevelFilter('ALL');
+    setDriveIntlFormat('ALL');
+    setDbukuCurriculum('ALL');
+    setDbukuJenjang('ALL');
+    setDbukuKelas('ALL');
+    setDbukuTipe('ALL');
+    setSejarahSubSeries('ALL');
+    setRowlandSubCategory('ALL');
+    setSmadaSubCategory('ALL');
+    setUiMedanSubCategory('ALL');
+    setClassFilter('ALL');
+    setBookTypeFilter('ALL');
+    setCurriculumFilter('ALL');
+    setCurrentPage(1);
+  };
+
   const filteredBooks = useMemo(() => {
+    const preparedQ = prepareSensitiveQuery(searchQuery);
+    const searchScores = new Map<string, number>();
+    const q = searchQuery.toLowerCase().trim();
+    const isSunnahQuery =
+      q.includes('ebooksunnah') ||
+      q.includes('ebook sunnah') ||
+      q === 'sunnah' ||
+      q.includes('categories') ||
+      q.includes('https://ebooksunnah.com');
+    const allowFuzzy = Boolean(preparedQ && preparedQ.tokens.some((t) => t.length >= 4));
+    const unifiedLabelMap = new Map(UNIFIED_TOPIC_CATEGORIES.map((c) => [c.id, c.label]));
+
     return combinedBooks
       .filter((b) => {
         if (!matchesLevel(b, levelFilter)) return false;
+
+        if (detailCategory !== 'ALL') {
+          const cat = (b.category || '').trim() || 'Umum';
+          if (cat !== detailCategory) return false;
+        }
+
+        if (formatFilter !== 'ALL') {
+          if (formatFilter === 'FISIK') return false;
+          const fileType = String(b.type || 'pdf').trim().toUpperCase();
+          if (fileType !== formatFilter) return false;
+        }
 
         if (topicCategory !== 'ALL' && levelFilter !== 'EBOOK_SUNNAH') {
           if (getUnifiedBookCategory(b) !== topicCategory) return false;
@@ -1296,50 +1390,57 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
           if (ddcInfo.mainClass !== ddcFilter) return false;
         }
 
-        if (!searchQuery.trim()) return true;
-        const q = searchQuery.toLowerCase().trim();
+        if (!preparedQ) return true;
 
         // Smart query handling: if searching for URL or Ebook Sunnah / D-Buku Isparmo keywords
-        const isSunnahQuery =
-          q.includes('ebooksunnah') ||
-          q.includes('ebook sunnah') ||
-          q === 'sunnah' ||
-          q.includes('categories') ||
-          q.includes('https://ebooksunnah.com');
-
         if (q.includes('dbuku') || q.includes('isparmo')) {
-          if (isDbukuIsparmoBook(b)) return true;
+          if (isDbukuIsparmoBook(b)) {
+            searchScores.set(b.id, 300);
+            return true;
+          }
         }
         if (q.includes('dedewijaya') || q.includes('sejarah nasional') || q.includes('dinamika kebangsaan')) {
-          if (isSejarahIndonesiaBook(b)) return true;
+          if (isSejarahIndonesiaBook(b)) {
+            searchScores.set(b.id, 300);
+            return true;
+          }
         }
         if (isSunnahQuery && isEbookSunnahBook(b)) {
+          searchScores.set(b.id, 300);
           return true;
         }
 
-        const unifiedDef = UNIFIED_TOPIC_CATEGORIES.find(
-          (c) => c.id === getUnifiedBookCategory(b)
-        );
+        const unifiedLabel = unifiedLabelMap.get(getUnifiedBookCategory(b)) || '';
         const ddcInfo = resolveBookDdc(b);
-        return (
-          b.title.toLowerCase().includes(q) ||
-          b.writer.toLowerCase().includes(q) ||
-          b.subject.toLowerCase().includes(q) ||
-          b.isbn.toLowerCase().includes(q) ||
-          b.publisher.toLowerCase().includes(q) ||
-          b.class.toLowerCase().includes(q) ||
-          b.level.toLowerCase().includes(q) ||
-          (b.category && b.category.toLowerCase().includes(q)) ||
-          (b.sibiUrl && b.sibiUrl.toLowerCase().includes(q)) ||
-          (b.attachment && b.attachment.toLowerCase().includes(q)) ||
-          (b.description && b.description.toLowerCase().includes(q)) ||
-          ddcInfo.code.toLowerCase().includes(q) ||
-          ddcInfo.name.toLowerCase().includes(q) ||
-          ddcInfo.mainClassName.toLowerCase().includes(q) ||
-          (unifiedDef?.label.toLowerCase().includes(q) ?? false)
-        );
+        const secondary = `${b.writer || ''} ${b.subject || ''} ${b.isbn || ''} ${b.publisher || ''} ${b.class || ''} ${b.level || ''} ${b.category || ''} ${b.published_year || ''} ${ddcInfo.code} ${ddcInfo.name} ${ddcInfo.mainClassName} ${unifiedLabel} ${b.description || ''} ${b.sibiUrl || ''}`;
+        const score = scoreSensitiveMatch(preparedQ, b.title || '', secondary, allowFuzzy);
+        if (score > 0) {
+          searchScores.set(b.id, score);
+          return true;
+        }
+        return false;
       })
       .sort((a, b) => {
+        if (preparedQ) {
+          const sDiff = (searchScores.get(b.id) || 0) - (searchScores.get(a.id) || 0);
+          if (sDiff !== 0) return sDiff;
+        }
+
+        const parseYear = (y?: string) => {
+          const m = String(y || '').match(/\d{4}/);
+          return m ? parseInt(m[0], 10) : 0;
+        };
+
+        if (sortBy === 'JUDUL_ASC') {
+          return (a.title || '').localeCompare(b.title || '', 'id-ID');
+        }
+
+        if (sortBy === 'TAHUN_DESC') {
+          const yearDiff = parseYear(b.published_year) - parseYear(a.published_year);
+          if (yearDiff !== 0) return yearDiff;
+          return (a.title || '').localeCompare(b.title || '', 'id-ID');
+        }
+
         // Prioritaskan koleksi terbaru di urutan paling depan:
         // 0: E-book manual/impor baru oleh Admin Sekolah
         // 1: Koleksi Sejarah Indonesia (terbaru ditambahkan)
@@ -1366,10 +1467,6 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
         }
 
         // Untuk D-Buku Isparmo, SIBI, dan preset lainnya: urutkan berdasarkan tahun terbit terbaru dahulu
-        const parseYear = (y?: string) => {
-          const m = String(y || '').match(/\d{4}/);
-          return m ? parseInt(m[0], 10) : 0;
-        };
         const yearDiff = parseYear(b.published_year) - parseYear(a.published_year);
         if (yearDiff !== 0) return yearDiff;
 
@@ -1382,6 +1479,9 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
       });
   }, [
     combinedBooks,
+    detailCategory,
+    formatFilter,
+    sortBy,
     topicCategory,
     ddcFilter,
     levelFilter,
@@ -1406,6 +1506,20 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
   const startIndex = (validCurrentPage - 1) * ITEMS_PER_PAGE;
   const endIndex = Math.min(startIndex + ITEMS_PER_PAGE, filteredBooks.length);
   const paginatedBooks = filteredBooks.slice(startIndex, endIndex);
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 3 || modalOnly) return;
+    const t = setTimeout(() => {
+      recordBookSearch({
+        query: q,
+        source: 'RUANG_BACA',
+        resultCount: filteredBooks.length,
+        readerName: currentUser?.nama,
+      });
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [searchQuery, filteredBooks.length, modalOnly, currentUser?.nama]);
 
   // Count how many books in current filter lack real photographic cover
   const booksWithoutRealCover = useMemo(
@@ -1667,6 +1781,7 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
       rawUrl.endsWith('.html') ||
       rawUrl.includes('/view/subjects/') ||
       rawUrl.includes('repositori.kemendikdasmen.go.id') ||
+      rawUrl.includes('perpus.org') ||
       isEbookSunnahBook(book)
     ) {
       return 'gview';
@@ -1699,9 +1814,15 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
     }
 
     const rawUrl = String(book.attachment || '').trim();
-    if (rawUrl.endsWith('.html') || rawUrl.includes('/view/subjects/') || rawUrl.includes('repositori.kemendikdasmen.go.id')) {
+    if (
+      rawUrl.endsWith('.html') ||
+      rawUrl.includes('/view/subjects/') ||
+      rawUrl.includes('repositori.kemendikdasmen.go.id') ||
+      rawUrl.includes('perpus.org')
+    ) {
       return rawUrl;
     }
+    const isLocalSameOrigin = rawUrl.startsWith('/') && !rawUrl.startsWith('//');
     if (engine === 'gview') {
       const fullUrl =
         rawUrl.startsWith('http://') || rawUrl.startsWith('https://')
@@ -1712,8 +1833,13 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
       return `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(fullUrl)}`;
     }
     if (engine === 'pdfjs') {
-      const streamUrl = `/api/sibi/pdf?url=${encodeURIComponent(rawUrl)}&mode=inline&title=${encodeURIComponent(book.title)}`;
+      const streamUrl = isLocalSameOrigin
+        ? rawUrl
+        : `/api/sibi/pdf?url=${encodeURIComponent(rawUrl)}&mode=inline&title=${encodeURIComponent(book.title)}`;
       return `https://mozilla.github.io/pdf.js/web/viewer.html?file=${encodeURIComponent(window.location.origin + streamUrl)}`;
+    }
+    if (isLocalSameOrigin) {
+      return rawUrl;
     }
     if (engine === 'proxy') {
       return `/api/sibi/pdf?url=${encodeURIComponent(rawUrl)}&mode=inline&title=${encodeURIComponent(book.title)}`;
@@ -1734,12 +1860,16 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
       return `https://drive.usercontent.google.com/download?id=${driveId}${rkParam}&export=download&confirm=t`;
     }
     const raw = String(book.attachment || '').trim();
+    if (raw.startsWith('/') && !raw.startsWith('//')) {
+      return `${raw}${raw.includes('?') ? '&' : '?'}download=1`;
+    }
     if (
       isEbookSunnahBook(book) ||
       raw.includes('ebooksunnah.com') ||
       raw.endsWith('.html') ||
       raw.includes('/view/subjects/') ||
-      raw.includes('repositori.kemendikdasmen.go.id')
+      raw.includes('repositori.kemendikdasmen.go.id') ||
+      raw.includes('perpus.org')
     ) {
       return raw || book.sibiUrl || '#';
     }
@@ -2480,29 +2610,49 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
         {/* Top Row: Search Input, Quick Tags & View Mode Toggle */}
         <div className="space-y-3">
           <div className="flex flex-col lg:flex-row gap-3">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setCurrentPage(1);
-                }}
-                placeholder="Pencarian langsung: judul e-book, nomor DDC (510, 530, 899), penulis, topik (Matematika, Tere Liye, Fisika, Sejarah, Filsafat)..."
-                className="w-full pl-10 pr-9 py-2.5 bg-slate-50 border border-slate-300 rounded-2xl text-xs sm:text-sm font-medium text-slate-900 focus:bg-white focus:outline-blue-600 transition-all"
-              />
-              {searchQuery && (
-                <button
-                  onClick={() => {
-                    setSearchQuery('');
+            <div className="flex flex-col sm:flex-row gap-2 flex-1 min-w-0">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
                     setCurrentPage(1);
                   }}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
+                  placeholder="Pencarian langsung: judul e-book, nomor DDC (510, 530, 899), penulis, topik (Matematika, Tere Liye, Fisika, Sejarah, Filsafat)..."
+                  className="w-full pl-10 pr-9 py-2.5 bg-slate-50 border border-slate-300 rounded-2xl text-xs sm:text-sm font-medium text-slate-900 focus:bg-white focus:outline-blue-600 transition-all"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setCurrentPage(1);
+                    }}
+                    aria-label="Hapus pencarian"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              <select
+                aria-label="Pilih kategori langsung di bilah pencarian Ruang Baca Virtual"
+                value={detailCategory}
+                onChange={(e) => {
+                  setDetailCategory(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="sm:w-56 md:w-64 px-3 py-2.5 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-2xl text-xs font-semibold text-slate-700 focus:bg-white focus:outline-blue-600 transition-all shrink-0 cursor-pointer"
+              >
+                <option value="ALL">Semua Kategori ({detailCategoryOptions.length})</option>
+                {detailCategoryOptions.map((opt) => (
+                  <option key={opt.name} value={opt.name}>
+                    {opt.name} ({opt.count.toLocaleString('id-ID')})
+                  </option>
+                ))}
+              </select>
             </div>
 
             {/* View Mode Switcher + Action Buttons */}
@@ -2617,6 +2767,71 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                 {kw}
               </button>
             ))}
+          </div>
+
+          {/* All-Collection Dropdown Filters (Kategori, Format, Urutkan + Reset Filter) */}
+          <div className="bg-slate-50/90 border border-slate-200/80 rounded-2xl p-3 space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5">
+              <select
+                aria-label="Filter kategori semua koleksi Ruang Baca Virtual"
+                value={detailCategory}
+                onChange={(e) => {
+                  setDetailCategory(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="lg:col-span-5 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+              >
+                <option value="ALL">Semua Kategori ({detailCategoryOptions.length})</option>
+                {detailCategoryOptions.map((opt) => (
+                  <option key={opt.name} value={opt.name}>
+                    {opt.name} ({opt.count.toLocaleString('id-ID')})
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter format koleksi Ruang Baca Virtual"
+                value={formatFilter}
+                onChange={(e) => {
+                  setFormatFilter(e.target.value as 'ALL' | 'FISIK' | 'PDF' | 'EPUB' | 'MOBI');
+                  setCurrentPage(1);
+                }}
+                className="lg:col-span-3 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+              >
+                <option value="ALL">Semua Format</option>
+                <option value="FISIK">Buku Fisik</option>
+                <option value="PDF">E-Book PDF</option>
+                <option value="EPUB">E-Book EPUB</option>
+                <option value="MOBI">E-Book MOBI</option>
+              </select>
+
+              <select
+                aria-label="Urutkan koleksi Ruang Baca Virtual"
+                value={sortBy}
+                onChange={(e) => {
+                  setSortBy(e.target.value as 'TERBARU' | 'JUDUL_ASC' | 'TAHUN_DESC');
+                  setCurrentPage(1);
+                }}
+                className="lg:col-span-2 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+              >
+                <option value="TERBARU">Terbaru</option>
+                <option value="JUDUL_ASC">Judul A–Z</option>
+                <option value="TAHUN_DESC">Tahun Terbaru</option>
+              </select>
+
+              <button
+                type="button"
+                disabled={!hasActiveRuangBacaFilters}
+                onClick={() => resetAllRuangBacaFilters(false)}
+                className={`lg:col-span-2 px-3 py-2 rounded-xl text-xs font-bold border transition-colors ${
+                  hasActiveRuangBacaFilters
+                    ? 'bg-white border-blue-200 text-[#2563EB] hover:bg-blue-50 hover:text-[#1D4ED8] cursor-pointer'
+                    : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                }`}
+              >
+                Reset Filter
+              </button>
+            </div>
           </div>
 
           {/* Repository & Source Filter Tabs (Hanya tampil di Panel Admin/Petugas, disembunyikan di Tampilan Publik) */}
@@ -3096,6 +3311,18 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
                 <span>
                   Menampilkan <strong className="text-slate-900">{startIndex + 1} - {endIndex}</strong> dari{' '}
                   <strong className="text-slate-900">{filteredBooks.length.toLocaleString('id-ID')}</strong> e-book
+                  {detailCategory !== 'ALL' && (
+                    <span>
+                      {' '}
+                      pada kategori <strong className="text-blue-700">{detailCategory}</strong>
+                    </span>
+                  )}
+                  {formatFilter !== 'ALL' && (
+                    <span>
+                      {' '}
+                      format <strong className="text-blue-700">{formatFilter === 'FISIK' ? 'Buku Fisik' : `E-Book ${formatFilter}`}</strong>
+                    </span>
+                  )}
                   {topicCategory !== 'ALL' && (
                     <span>
                       {' '}
@@ -3565,22 +3792,14 @@ export const RuangBacaVirtualSibi: React.FC<RuangBacaVirtualSibiProps> = ({
               <Search className="w-12 h-12 text-slate-300 mx-auto mb-3" />
               <h4 className="font-extrabold text-base text-slate-900">E-Book Tidak Ditemukan</h4>
               <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto leading-relaxed">
-                Tidak ditemukan buku elektronik dengan kata kunci "{searchQuery}". Coba gunakan kata kunci pencarian yang lain.
+                {formatFilter === 'FISIK'
+                  ? 'Ruang Baca Virtual hanya menampilkan koleksi digital (PDF, EPUB, MOBI). Untuk buku fisik, silakan buka Katalog OPAC.'
+                  : searchQuery.trim()
+                  ? `Tidak ditemukan buku elektronik dengan kata kunci "${searchQuery}". Coba gunakan kata kunci atau filter lain.`
+                  : 'Tidak ditemukan buku elektronik yang sesuai dengan filter kategori atau format yang dipilih.'}
               </p>
               <button
-                onClick={() => {
-                  setSearchQuery('');
-                  setTopicCategory('ALL');
-                  setDdcFilter('ALL');
-                  setLevelFilter('ALL');
-                  setRowlandSubCategory('ALL');
-                  setSmadaSubCategory('ALL');
-                  setUiMedanSubCategory('ALL');
-                  setClassFilter('ALL');
-                  setBookTypeFilter('ALL');
-                  setCurriculumFilter('ALL');
-                  setCurrentPage(1);
-                }}
+                onClick={() => resetAllRuangBacaFilters(true)}
                 className="mt-4 px-4 py-2 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 cursor-pointer shadow-xs"
               >
                 Tampilkan Semua Koleksi E-Book ({combinedBooks.length.toLocaleString('id-ID')})
